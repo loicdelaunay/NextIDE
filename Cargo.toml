@@ -1,0 +1,51 @@
+[package]
+name = "nextide"
+version = "0.1.0"
+edition = "2024"
+description = "NextIDE — a fast, standalone C# / .NET IDE written in Rust"
+license = "MIT"
+
+[[bin]]
+name = "NextIDE"
+path = "src/main.rs"
+
+[lib]
+name = "nextide"
+path = "src/lib.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "glow", "x11", "wayland", "default_fonts"] }
+egui = "0.38"
+egui_material_icons = "0.9"
+material-colors = "0.5"
+rusqlite = { version = "0.43", features = ["bundled"] }
+ropey = "1.6"
+tree-sitter = "0.27"
+tree-sitter-c-sharp = "0.24"
+tree-sitter-json = "0.24"
+tree-sitter-xml = "0.7"
+ureq = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+roxmltree = "0.21"
+regex = "1"
+crossbeam-channel = "0.5"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

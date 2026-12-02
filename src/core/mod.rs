@@ -1,0 +1,21 @@
+//! UI-independent core of NextIDE: storage, project model, SDK management, builds,
+//! code index, syntax highlighting and the language-server client.
+
+pub mod build;
+pub mod db;
+pub mod index;
+pub mod lsp;
+pub mod nuget;
+pub mod paths;
+pub mod process;
+pub mod project;
+pub mod sdk;
+pub mod syntax;
+pub mod templates;
+
+/// Errors are reported to the user as text; a plain string keeps every layer simple.
+pub type Res<T> = Result<T, String>;
+
+pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}

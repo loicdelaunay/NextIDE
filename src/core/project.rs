@@ -1,0 +1,630 @@
+//! Solution and project model. Project files are read without evaluating MSBuild so the
+//! solution explorer appears instantly; precise semantics come from the language server.
+
+use super::paths::is_ignored_dir;
+use super::{Res, err};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectKind {
+    Library,
+    Console,
+    AspNetCore,
+    Blazor,
+    BlazorWebAssembly,
+    Maui,
+    MauiBlazor,
+    Worker,
+    Test,
+    Desktop,
+    Other,
+}
+
+impl ProjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Library => "Class library",
+            Self::Console => "Console",
+            Self::AspNetCore => "ASP.NET Core",
+            Self::Blazor => "Blazor",
+            Self::BlazorWebAssembly => "Blazor WebAssembly",
+            Self::Maui => ".NET MAUI",
+            Self::MauiBlazor => "MAUI Blazor Hybrid",
+            Self::Worker => "Worker service",
+            Self::Test => "Tests",
+            Self::Desktop => "Desktop",
+            Self::Other => "Project",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageRef {
+    pub id: String,
+    pub version: Option<String>,
+}
+
+/// What NextIDE knows about a project from reading the project file.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub name: String,
+    pub path: PathBuf,
+    pub sdk: String,
+    pub target_frameworks: Vec<String>,
+    pub output_type: String,
+    pub kind: ProjectKind,
+    pub packages: Vec<PackageRef>,
+    pub project_refs: Vec<PathBuf>,
+    /// Solution folder path such as "src/Services", empty at the solution root.
+    pub solution_folder: String,
+    pub load_error: Option<String>,
+}
+
+impl Project {
+    pub fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    pub fn is_runnable(&self) -> bool {
+        use ProjectKind::*;
+        matches!(self.kind, Console | AspNetCore | Blazor | BlazorWebAssembly | Worker | Desktop | Maui | MauiBlazor)
+    }
+
+    pub fn is_web(&self) -> bool {
+        matches!(self.kind, ProjectKind::AspNetCore | ProjectKind::Blazor | ProjectKind::BlazorWebAssembly)
+    }
+
+    /// ".NET 8", ".NET 10 · Android, iOS"… for display.
+    pub fn framework_display(&self) -> String {
+        let parsed: Vec<_> = self.target_frameworks.iter().map(|f| TargetFramework::parse(f)).collect();
+        let mut versions: Vec<String> = Vec::new();
+        let mut platforms: Vec<&str> = Vec::new();
+        for tfm in &parsed {
+            let version = tfm.display_version();
+            if !version.is_empty() && !versions.contains(&version) {
+                versions.push(version);
+            }
+            let platform = tfm.platform_display();
+            if !platform.is_empty() && !platforms.contains(&platform) {
+                platforms.push(platform);
+            }
+        }
+        let text = versions.join(", ");
+        if platforms.is_empty() { text } else { format!("{text} · {}", platforms.join(", ")) }
+    }
+
+    /// The framework passed to `dotnet run -f` for multi-targeted projects: the newest
+    /// platform-neutral one, else the one matching this OS.
+    pub fn default_run_framework(&self) -> Option<String> {
+        if self.target_frameworks.len() < 2 {
+            return None;
+        }
+        let parsed: Vec<_> = self.target_frameworks.iter().map(|f| TargetFramework::parse(f)).collect();
+        let neutral = parsed.iter().filter(|f| f.platform.is_empty() && f.family == "net").max_by_key(|f| f.major);
+        if let Some(tfm) = neutral {
+            return Some(tfm.moniker.clone());
+        }
+        let host = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "maccatalyst" } else { "android" };
+        parsed.iter().find(|f| f.platform == host).or(parsed.first()).map(|f| f.moniker.clone())
+    }
+}
+
+/// Parsed target framework moniker (net8.0, net10.0-android, netstandard2.0…).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetFramework {
+    pub moniker: String,
+    pub family: String,
+    pub major: u32,
+    pub minor: u32,
+    pub platform: String,
+}
+
+impl TargetFramework {
+    pub fn parse(moniker: &str) -> Self {
+        let moniker = moniker.trim();
+        let lower = moniker.to_ascii_lowercase();
+        let (head, platform) = match lower.split_once('-') {
+            Some((head, rest)) => (head.to_string(), rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>()),
+            None => (lower.clone(), String::new()),
+        };
+        let (family, version) = if let Some(v) = head.strip_prefix("netstandard") {
+            ("netstandard", v.to_string())
+        } else if let Some(v) = head.strip_prefix("netcoreapp") {
+            ("netcoreapp", v.to_string())
+        } else if let Some(v) = head.strip_prefix("net") {
+            // net48 / net472 are .NET Framework; net5.0+ always contain a dot.
+            if v.contains('.') { ("net", v.to_string()) } else { ("netframework", v.chars().map(String::from).collect::<Vec<_>>().join(".")) }
+        } else {
+            ("", String::new())
+        };
+        let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        Self {
+            moniker: moniker.to_string(),
+            family: if family.is_empty() { head } else { family.to_string() },
+            major: parts.next().unwrap_or(0),
+            minor: parts.next().unwrap_or(0),
+            platform,
+        }
+    }
+
+    /// The .NET major version needed to build this framework, when it is modern .NET.
+    pub fn required_major(&self) -> Option<u32> {
+        (self.family == "net" && self.major >= 5).then_some(self.major)
+    }
+
+    pub fn display_version(&self) -> String {
+        match self.family.as_str() {
+            "net" => format!(".NET {}", self.major),
+            "netstandard" => format!(".NET Standard {}.{}", self.major, self.minor),
+            "netcoreapp" => format!(".NET Core {}.{}", self.major, self.minor),
+            "netframework" => format!(".NET Framework {}.{}", self.major, self.minor),
+            _ => self.moniker.clone(),
+        }
+    }
+
+    pub fn platform_display(&self) -> &str {
+        match self.platform.as_str() {
+            "android" => "Android",
+            "ios" => "iOS",
+            "maccatalyst" => "Mac Catalyst",
+            "macos" => "macOS",
+            "windows" => "Windows",
+            "tizen" => "Tizen",
+            "browser" => "Browser",
+            other => other,
+        }
+    }
+}
+
+pub fn is_project_file(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "csproj" | "fsproj" | "vbproj")
+}
+
+pub fn is_solution_file(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "sln" | "slnx")
+}
+
+fn extension(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
+fn resolve(base: &Path, relative: &str) -> PathBuf {
+    let normalized = relative.replace('\\', std::path::MAIN_SEPARATOR_STR).replace('/', std::path::MAIN_SEPARATOR_STR);
+    normalize(&base.join(normalized))
+}
+
+/// Lexically removes `.` and `..` components (the file may not exist yet).
+pub fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Reads an SDK-style project file.
+pub fn read_project(path: &Path, solution_folder: &str) -> Project {
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("project").to_string();
+    let failed = |error: String| Project {
+        name: name.clone(),
+        path: path.to_path_buf(),
+        sdk: String::new(),
+        target_frameworks: vec![],
+        output_type: "Library".into(),
+        kind: ProjectKind::Other,
+        packages: vec![],
+        project_refs: vec![],
+        solution_folder: solution_folder.to_string(),
+        load_error: Some(error),
+    };
+
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return failed(e.to_string()),
+    };
+    let document = match roxmltree::Document::parse(&text) {
+        Ok(document) => document,
+        Err(e) => return failed(e.to_string()),
+    };
+    let root = document.root_element();
+    let elements = |name: &'static str| root.descendants().filter(move |n| n.is_element() && n.tag_name().name() == name);
+    let property = |name: &'static str| -> Option<String> {
+        elements(name)
+            .filter(|n| n.parent().map(|p| p.tag_name().name() == "PropertyGroup").unwrap_or(false))
+            .filter_map(|n| n.text().map(|t| t.trim().to_string()))
+            .filter(|t| !t.is_empty())
+            .last()
+    };
+    let is_true = |value: Option<String>| value.map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
+
+    let sdk = root
+        .attribute("Sdk")
+        .map(str::to_string)
+        .or_else(|| elements("Sdk").find_map(|n| n.attribute("Name").map(str::to_string)))
+        .or_else(|| elements("Import").find_map(|n| n.attribute("Sdk").map(str::to_string)))
+        .unwrap_or_default();
+
+    // Multi-targeted projects often append to TargetFrameworks conditionally
+    // (MAUI: "$(TargetFrameworks);net10.0-windows10.0.19041.0"), so collect every occurrence.
+    let mut frameworks: Vec<String> = Vec::new();
+    for node in elements("TargetFrameworks") {
+        for tfm in node.text().unwrap_or("").split(';').map(str::trim) {
+            if !tfm.is_empty() && !tfm.starts_with("$(") && !frameworks.iter().any(|f| f.eq_ignore_ascii_case(tfm)) {
+                frameworks.push(tfm.to_string());
+            }
+        }
+    }
+    if frameworks.is_empty() {
+        if let Some(single) = property("TargetFramework") {
+            frameworks.push(single);
+        }
+    }
+
+    let packages: Vec<PackageRef> = elements("PackageReference")
+        .filter_map(|n| {
+            let id = n.attribute("Include").or(n.attribute("Update"))?.to_string();
+            let version = n
+                .attribute("Version")
+                .map(str::to_string)
+                .or_else(|| n.children().find(|c| c.tag_name().name() == "Version").and_then(|c| c.text()).map(str::to_string));
+            Some(PackageRef { id, version })
+        })
+        .collect();
+
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let project_refs: Vec<PathBuf> =
+        elements("ProjectReference").filter_map(|n| n.attribute("Include")).map(|include| resolve(dir, include)).collect();
+
+    let output_type = property("OutputType").unwrap_or_else(|| "Library".into());
+    let is_exe = output_type.eq_ignore_ascii_case("Exe") || output_type.eq_ignore_ascii_case("WinExe");
+    let has = |prefix: &str| packages.iter().any(|p| p.id.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()));
+    let sdk_lower = sdk.to_ascii_lowercase();
+
+    let mut kind = if is_true(property("UseMaui")) {
+        if sdk_lower.contains("razor") || has("Microsoft.AspNetCore.Components.WebView.Maui") { ProjectKind::MauiBlazor } else { ProjectKind::Maui }
+    } else if sdk_lower.contains("blazorwebassembly") {
+        ProjectKind::BlazorWebAssembly
+    } else if has("Microsoft.NET.Test.Sdk") || has("xunit") || has("NUnit") || has("MSTest") || is_true(property("IsTestProject")) {
+        ProjectKind::Test
+    } else if sdk_lower.contains("microsoft.net.sdk.web") {
+        ProjectKind::AspNetCore
+    } else if sdk_lower.contains("microsoft.net.sdk.razor") {
+        ProjectKind::Blazor
+    } else if sdk_lower.contains("microsoft.net.sdk.worker") {
+        ProjectKind::Worker
+    } else if is_true(property("UseWPF")) || is_true(property("UseWindowsForms")) || has("Avalonia") {
+        if is_exe { ProjectKind::Desktop } else { ProjectKind::Library }
+    } else if is_exe {
+        ProjectKind::Console
+    } else if sdk.is_empty() {
+        ProjectKind::Other
+    } else {
+        ProjectKind::Library
+    };
+
+    // Web projects that contain Razor components are shown as Blazor apps.
+    if kind == ProjectKind::AspNetCore && (dir.join("Components").is_dir() || dir.join("App.razor").is_file()) {
+        kind = ProjectKind::Blazor;
+    }
+
+    Project {
+        name,
+        path: path.to_path_buf(),
+        sdk,
+        target_frameworks: frameworks,
+        output_type,
+        kind,
+        packages,
+        project_refs,
+        solution_folder: solution_folder.to_string(),
+        load_error: None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolutionSource {
+    SolutionFile,
+    ProjectFile,
+    Folder,
+}
+
+/// A loaded solution: a .sln / .slnx file, a single project, or a plain folder.
+#[derive(Debug, Clone)]
+pub struct Solution {
+    pub name: String,
+    /// The file or folder the user opened; the identity of the solution.
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub source: SolutionSource,
+    pub projects: Vec<Project>,
+}
+
+impl Solution {
+    /// Opens a .sln, .slnx, project file or folder.
+    pub fn load(path: &Path) -> Res<Self> {
+        let path = std::path::absolute(path).map_err(err)?;
+        if path.is_dir() {
+            return Self::load_folder(&path);
+        }
+        if !path.is_file() {
+            return Err(format!("'{}' does not exist.", path.display()));
+        }
+        match extension(&path).as_str() {
+            "sln" => Self::load_sln(&path),
+            "slnx" => Self::load_slnx(&path),
+            _ if is_project_file(&path) => {
+                let project = read_project(&path, "");
+                Ok(Self {
+                    name: project.name.clone(),
+                    root: project.dir().to_path_buf(),
+                    path,
+                    source: SolutionSource::ProjectFile,
+                    projects: vec![project],
+                })
+            }
+            _ => Err(format!("'{}' is not a solution or project file.", path.display())),
+        }
+    }
+
+    /// The file or folder to hand to `dotnet build`.
+    pub fn build_target(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn project_for_file(&self, file: &Path) -> Option<&Project> {
+        self.projects.iter().filter(|p| file.starts_with(p.dir())).max_by_key(|p| p.dir().as_os_str().len())
+    }
+
+    fn load_folder(dir: &Path) -> Res<Self> {
+        // A folder containing exactly one solution opens that solution, like `dotnet build` does.
+        let solutions: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(err)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && is_solution_file(p))
+            .collect();
+        if solutions.len() == 1 {
+            return Self::load(&solutions[0]);
+        }
+
+        let mut files = Vec::new();
+        let mut pending = vec![(dir.to_path_buf(), 0)];
+        while let Some((current, depth)) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&current) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if path.is_dir() {
+                    if depth < 6 && !is_ignored_dir(&name) && !name.starts_with('.') {
+                        pending.push((path, depth + 1));
+                    }
+                } else if is_project_file(&path) {
+                    files.push(path);
+                }
+            }
+        }
+        let mut projects: Vec<Project> = files.iter().map(|f| read_project(f, "")).collect();
+        projects.sort_by_key(|p| p.name.to_ascii_lowercase());
+        Ok(Self {
+            name: dir.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string(),
+            path: dir.to_path_buf(),
+            root: dir.to_path_buf(),
+            source: SolutionSource::Folder,
+            projects,
+        })
+    }
+
+    fn load_sln(file: &Path) -> Res<Self> {
+        const FOLDER_TYPE: &str = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+        let dir = file.parent().unwrap_or(Path::new("."));
+        let text = std::fs::read_to_string(file).map_err(err)?;
+        let project_line = regex::Regex::new(r#"^Project\("\{([^}]+)\}"\)\s*=\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"\{([^}]+)\}""#).unwrap();
+        let nested_line = regex::Regex::new(r"^\{([^}]+)\}\s*=\s*\{([^}]+)\}").unwrap();
+
+        let mut entries: Vec<(String, String, String, String)> = Vec::new(); // type, name, path, id
+        let mut parents: std::collections::HashMap<String, String> = Default::default();
+        let mut in_nested = false;
+        for line in text.lines().map(str::trim) {
+            if let Some(c) = project_line.captures(line) {
+                entries.push((c[1].to_uppercase(), c[2].to_string(), c[3].to_string(), c[4].to_uppercase()));
+            } else if line.starts_with("GlobalSection(NestedProjects)") {
+                in_nested = true;
+            } else if line.starts_with("EndGlobalSection") {
+                in_nested = false;
+            } else if in_nested {
+                if let Some(c) = nested_line.captures(line) {
+                    parents.insert(c[1].to_uppercase(), c[2].to_uppercase());
+                }
+            }
+        }
+
+        let folder_names: std::collections::HashMap<&str, &str> =
+            entries.iter().filter(|e| e.0 == FOLDER_TYPE).map(|e| (e.3.as_str(), e.1.as_str())).collect();
+        let folder_path = |id: &str| {
+            let mut parts = Vec::new();
+            let mut current = id.to_string();
+            for _ in 0..32 {
+                let Some(parent) = parents.get(&current) else { break };
+                if let Some(name) = folder_names.get(parent.as_str()) {
+                    parts.insert(0, *name);
+                }
+                current = parent.clone();
+            }
+            parts.join("/")
+        };
+
+        let projects = entries
+            .iter()
+            .filter(|e| e.0 != FOLDER_TYPE)
+            .map(|e| (resolve(dir, &e.2), folder_path(&e.3)))
+            .filter(|(path, _)| is_project_file(path))
+            .map(|(path, folder)| read_project(&path, &folder))
+            .collect();
+
+        Ok(Self {
+            name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("solution").to_string(),
+            path: file.to_path_buf(),
+            root: dir.to_path_buf(),
+            source: SolutionSource::SolutionFile,
+            projects,
+        })
+    }
+
+    fn load_slnx(file: &Path) -> Res<Self> {
+        let dir = file.parent().unwrap_or(Path::new("."));
+        let text = std::fs::read_to_string(file).map_err(err)?;
+        let document = roxmltree::Document::parse(&text).map_err(|e| format!("Invalid .slnx file: {e}"))?;
+        let projects = document
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "Project")
+            .filter_map(|n| {
+                let relative = n.attribute("Path")?;
+                let folder = n
+                    .parent()
+                    .filter(|p| p.tag_name().name() == "Folder")
+                    .and_then(|p| p.attribute("Name"))
+                    .unwrap_or("")
+                    .trim_matches('/');
+                Some(read_project(&resolve(dir, relative), folder))
+            })
+            .collect();
+        Ok(Self {
+            name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("solution").to_string(),
+            path: file.to_path_buf(),
+            root: dir.to_path_buf(),
+            source: SolutionSource::SolutionFile,
+            projects,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::db::tests::TempDir;
+
+    const CONSOLE: &str = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#;
+    const LIBRARY: &str = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"#;
+
+    #[test]
+    fn target_frameworks_are_parsed() {
+        let cases = [
+            ("net8.0", "net", 8, "", Some(8)),
+            ("net11.0", "net", 11, "", Some(11)),
+            ("net10.0-android", "net", 10, "android", Some(10)),
+            ("net9.0-windows10.0.19041.0", "net", 9, "windows", Some(9)),
+            ("netstandard2.0", "netstandard", 2, "", None),
+            ("net48", "netframework", 4, "", None),
+        ];
+        for (moniker, family, major, platform, required) in cases {
+            let tfm = TargetFramework::parse(moniker);
+            assert_eq!((tfm.family.as_str(), tfm.major, tfm.platform.as_str(), tfm.required_major()), (family, major, platform, required), "{moniker}");
+        }
+    }
+
+    #[test]
+    fn project_kinds_are_detected() {
+        let dir = TempDir::new();
+        let web = dir.file("Web/Web.csproj", r#"<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>"#);
+        let blazor = dir.file("Blazor/Blazor.csproj", r#"<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#);
+        dir.file("Blazor/Components/App.razor", "<h1>Hi</h1>");
+        let wasm = dir.file("Wasm/Wasm.csproj", r#"<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"#);
+        let maui = dir.file(
+            "Mobile/Mobile.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFrameworks>net10.0-android;net10.0-ios;net10.0-maccatalyst</TargetFrameworks>
+                <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('windows'))">$(TargetFrameworks);net10.0-windows10.0.19041.0</TargetFrameworks>
+                <OutputType>Exe</OutputType>
+                <UseMaui>true</UseMaui>
+              </PropertyGroup>
+            </Project>"#,
+        );
+        let tests = dir.file(
+            "Tests/Tests.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="xunit" Version="2.9.3" />
+                <ProjectReference Include="..\Web\Web.csproj" />
+              </ItemGroup>
+            </Project>"#,
+        );
+        let console = dir.file("Cli/Cli.csproj", CONSOLE);
+
+        assert_eq!(read_project(&web, "").kind, ProjectKind::AspNetCore);
+        assert_eq!(read_project(&blazor, "").kind, ProjectKind::Blazor);
+        assert_eq!(read_project(&wasm, "").kind, ProjectKind::BlazorWebAssembly);
+        assert_eq!(read_project(&console, "").kind, ProjectKind::Console);
+
+        let mobile = read_project(&maui, "");
+        assert_eq!(mobile.kind, ProjectKind::Maui);
+        assert_eq!(mobile.target_frameworks, ["net10.0-android", "net10.0-ios", "net10.0-maccatalyst", "net10.0-windows10.0.19041.0"]);
+        assert_eq!(mobile.framework_display(), ".NET 10 · Android, iOS, Mac Catalyst, Windows");
+
+        let test = read_project(&tests, "");
+        assert_eq!(test.kind, ProjectKind::Test);
+        assert_eq!(test.packages, [PackageRef { id: "xunit".into(), version: Some("2.9.3".into()) }]);
+        assert_eq!(test.project_refs, [web]);
+    }
+
+    #[test]
+    fn sln_files_are_parsed_with_solution_folders() {
+        let dir = TempDir::new();
+        dir.file("src/App/App.csproj", CONSOLE);
+        dir.file("src/Lib/Lib.csproj", LIBRARY);
+        let sln = dir.file(
+            "Demo.sln",
+            r#"Microsoft Visual Studio Solution File, Format Version 12.00
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{11111111-1111-1111-1111-111111111111}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "src\App\App.csproj", "{22222222-2222-2222-2222-222222222222}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lib", "src\Lib\Lib.csproj", "{33333333-3333-3333-3333-333333333333}"
+EndProject
+Global
+	GlobalSection(NestedProjects) = preSolution
+		{22222222-2222-2222-2222-222222222222} = {11111111-1111-1111-1111-111111111111}
+	EndGlobalSection
+EndGlobal
+"#,
+        );
+        let solution = Solution::load(&sln).unwrap();
+        assert_eq!(solution.name, "Demo");
+        assert_eq!(solution.projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["App", "Lib"]);
+        assert_eq!(solution.projects[0].solution_folder, "src");
+        assert_eq!(solution.projects[1].solution_folder, "");
+        assert_eq!(solution.projects[0].kind, ProjectKind::Console);
+        assert_eq!(solution.project_for_file(&dir.0.join("src/App/Program.cs")).map(|p| p.name.as_str()), Some("App"));
+    }
+
+    #[test]
+    fn slnx_files_and_folders_are_supported() {
+        let dir = TempDir::new();
+        dir.file("src/App/App.csproj", CONSOLE);
+        dir.file("tests/App.Tests/App.Tests.csproj", LIBRARY);
+        let slnx = dir.file(
+            "Demo.slnx",
+            r#"<Solution><Folder Name="/tests/"><Project Path="tests/App.Tests/App.Tests.csproj" /></Folder><Project Path="src/App/App.csproj" /></Solution>"#,
+        );
+        let solution = Solution::load(&slnx).unwrap();
+        assert_eq!(solution.projects.len(), 2);
+        assert_eq!(solution.projects.iter().find(|p| p.name == "App.Tests").unwrap().solution_folder, "tests");
+
+        // Opening the folder that contains a single solution opens that solution.
+        assert_eq!(Solution::load(&dir.0).unwrap().path, slnx);
+
+        // Without a solution the projects are discovered (bin/obj excluded).
+        std::fs::remove_file(&slnx).unwrap();
+        dir.file("src/App/obj/Fake.csproj", "<Project/>");
+        let folder = Solution::load(&dir.0).unwrap();
+        assert_eq!(folder.source, SolutionSource::Folder);
+        assert_eq!(folder.projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["App", "App.Tests"]);
+    }
+}
