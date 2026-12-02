@@ -302,6 +302,8 @@ pub mod keys {
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";
     pub const THEME_PRESET: &str = "ui.theme.preset";
     pub const COMPLETION_SMART: &str = "editor.completion.smart";
+    pub const UI_FONT: &str = "ui.font";
+    pub const EDITOR_FONT: &str = "editor.font";
     pub const AI_ENABLED: &str = "ai.enabled";
     pub const AI_PROVIDER: &str = "ai.provider";
     pub const AI_BASE_URL: &str = "ai.baseUrl";

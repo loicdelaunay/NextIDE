@@ -1,7 +1,7 @@
 //! Tool windows: the side panels (search, NuGet, SDK manager) and the bottom panels
 //! (problems, build / run / tools output, usages).
 
-use super::app::{App, Bottom, Log, LspState, Usage};
+use super::app::{App, Bottom, Log, LspState, NuGetView, Usage};
 use super::explorer::file_icon;
 use super::icons;
 use super::theme::Theme;
@@ -174,6 +174,14 @@ impl App {
                         if response.clicked() {
                             open = Some((path.to_path_buf(), 1, 0, 0));
                         }
+                        response.context_menu(|ui| {
+                            if widgets::menu_item(ui, &th, icons::OPEN_IN_NEW, "Open", "", true) {
+                                open = Some((path.to_path_buf(), 1, 0, 0));
+                            }
+                            if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy path", "", true) {
+                                ui.ctx().copy_text(path.to_string_lossy().to_string());
+                            }
+                        });
                     }
                     Row::Hit(hit) => {
                         let trimmed = hit.text.trim_start();
@@ -194,6 +202,17 @@ impl App {
                         if response.clicked() {
                             open = Some((hit.path.clone(), hit.line, hit.column, hit.length));
                         }
+                        response.context_menu(|ui| {
+                            if widgets::menu_item(ui, &th, icons::OPEN_IN_NEW, "Open at this line", "", true) {
+                                open = Some((hit.path.clone(), hit.line, hit.column, hit.length));
+                            }
+                            if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy line", "", true) {
+                                ui.ctx().copy_text(hit.text.trim().to_string());
+                            }
+                            if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy location", "", true) {
+                                ui.ctx().copy_text(format!("{}:{}", hit.path.display(), hit.line));
+                            }
+                        });
                     }
                 }
             }
@@ -208,40 +227,52 @@ impl App {
     pub(super) fn nuget_panel(&mut self, ui: &mut Ui) {
         let th = self.th.clone();
         let c = th.c;
-        panel_header(ui, &th, "NuGet packages", |_| {});
+        let mut recheck = false;
+        panel_header(ui, &th, "NuGet packages", |ui| {
+            recheck = widgets::icon_button(ui, &th, icons::REFRESH, "Check for updates").clicked();
+        });
+        if recheck {
+            self.check_nuget_updates();
+        }
         let Some(solution) = self.solution.clone().filter(|s| !s.projects.is_empty()) else {
             empty_state(ui, &th, icons::PACKAGE_2, "No project open", "Open a solution to manage its packages.");
             return;
         };
         self.nuget.project = self.nuget.project.min(solution.projects.len() - 1);
         let project = solution.projects[self.nuget.project].clone();
+        let updates: Vec<crate::core::nuget::PackageUpdate> = self.nuget.updates.get(&project.path).cloned().unwrap_or_default();
 
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             egui::ComboBox::from_id_salt("nuget-project").width(ui.available_width() - 24.0).selected_text(egui::RichText::new(&project.name).font(widgets::label())).show_ui(ui, |ui| {
                 for (index, candidate) in solution.projects.iter().enumerate() {
-                    ui.selectable_value(&mut self.nuget.project, index, &candidate.name);
+                    let count = self.nuget.updates.get(&candidate.path).map(Vec::len).unwrap_or(0);
+                    let label = if count > 0 { format!("{}   ({count} update{})", candidate.name, if count > 1 { "s" } else { "" }) } else { candidate.name.clone() };
+                    ui.selectable_value(&mut self.nuget.project, index, label);
                 }
             });
         });
-        ui.add_space(4.0);
-        let mut run = false;
+        ui.add_space(2.0);
+
+        // Installed / Updates / Browse, like Visual Studio's package manager.
         ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            let response = widgets::text_field(ui, &th, &mut self.nuget.query, "Search nuget.org", Some(icons::SEARCH), ui.available_width() - 10.0, true);
-            run = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            if widgets::chip(ui, &th, None, "Include prerelease", self.nuget.prerelease).clicked() {
-                self.nuget.prerelease = !self.nuget.prerelease;
-                run = !self.nuget.query.is_empty();
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(6.0);
+            let views = [
+                (NuGetView::Installed, icons::INVENTORY_2, "Installed", Some((project.packages.len(), c.on_surface_variant))),
+                (NuGetView::Updates, icons::UPGRADE, "Updates", (!updates.is_empty()).then_some((updates.len(), c.tertiary))),
+                (NuGetView::Browse, icons::SEARCH, "Browse", None),
+            ];
+            for (view, glyph, title, badge) in views {
+                if widgets::tab(ui, &th, Some(glyph), title, badge, self.nuget.view == view).clicked() {
+                    self.nuget.view = view;
+                }
             }
         });
-        if run {
-            self.search_nuget();
-        }
-        if self.nuget.busy || self.sdk.busy_tool.is_some() {
+        widgets::divider(ui, &th);
+        ui.add_space(4.0);
+
+        if self.nuget.busy || self.sdk.busy_tool.is_some() || self.nuget.updates_busy {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 widgets::progress(ui, &th, None, ui.available_width() - 12.0);
@@ -250,81 +281,200 @@ impl App {
 
         let mut add: Option<(String, String)> = None;
         let mut remove: Option<String> = None;
-        ui.spacing_mut().item_spacing.y = 2.0;
-        egui::ScrollArea::vertical().id_salt("nuget").auto_shrink([false, false]).show(ui, |ui| {
-            widgets::section(ui, &th, &format!("Installed in {} ({})", project.name, project.packages.len()));
-            if project.packages.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    widgets::text(ui, "No package references.", widgets::small(), c.outline);
-                });
-            }
-            for package in &project.packages {
-                let (rect, _) = widgets::row(ui, &th, ("installed", &package.id), 34.0, false);
-                widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 7.0), egui::Vec2::splat(20.0)), icons::PACKAGE_2, 17.0, c.tertiary);
-                widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.center().y), rect.width() - 150.0, &package.id, widgets::label(), c.on_surface);
-                let delete = egui::Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), egui::Vec2::splat(26.0));
-                widgets::paint_badge(ui, pos2(delete.left() - 4.0, rect.center().y), package.version.as_deref().unwrap_or("central"), c.surface_container_highest, c.on_surface_variant);
-                let response = ui.interact(delete, ui.scope_id().with(("remove", &package.id)), Sense::click());
-                widgets::paint_icon(ui, delete, icons::DELETE, 16.0, if response.hovered() { c.error } else { c.outline });
-                if response.on_hover_text("Remove package").clicked() {
-                    remove = Some(package.id.clone());
-                }
-            }
+        let mut update: Vec<(String, String)> = Vec::new();
+        let open_page = |ui: &Ui, id: &str| ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://www.nuget.org/packages/{id}")));
 
-            match &self.nuget.results {
-                None => {}
-                Some(Err(error)) => {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.add(egui::Label::new(egui::RichText::new(format!("Search failed: {error}")).font(widgets::small()).color(c.error)).wrap());
-                    });
-                }
-                Some(Ok(packages)) => {
-                    ui.add_space(8.0);
-                    widgets::section(ui, &th, &format!("nuget.org — “{}”", self.nuget.searched));
-                    if packages.is_empty() {
+        match self.nuget.view {
+            NuGetView::Installed => {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                egui::ScrollArea::vertical().id_salt("nuget-installed").auto_shrink([false, false]).show(ui, |ui| {
+                    if project.packages.is_empty() {
                         ui.horizontal(|ui| {
                             ui.add_space(14.0);
-                            widgets::text(ui, "No packages found.", widgets::small(), c.outline);
+                            widgets::text(ui, "No package references. Browse nuget.org to add one.", widgets::small(), c.outline);
                         });
                     }
-                    for package in packages {
-                        let installed = project.packages.iter().any(|p| p.id.eq_ignore_ascii_case(&package.id));
-                        let (rect, _) = widgets::row(ui, &th, ("result", &package.id), 62.0, false);
-                        let button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.top() + 20.0), egui::Vec2::splat(30.0));
-                        let text_width = rect.width() - 70.0;
-                        let mut x = rect.left() + 14.0;
-                        x += widgets::paint_text_clipped(ui, pos2(x, rect.top() + 14.0), text_width - 80.0, &package.id, widgets::label(), c.on_surface) + 6.0;
-                        if package.verified {
-                            ui.painter().text(pos2(x + 6.0, rect.top() + 14.0), Align2::CENTER_CENTER, icons::VERIFIED, widgets::icon_font(14.0), c.primary);
+                    for package in &project.packages {
+                        let available = updates.iter().find(|u| u.id.eq_ignore_ascii_case(&package.id));
+                        let (rect, response) = widgets::row(ui, &th, ("installed", &package.id), 34.0, false);
+                        widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 7.0), egui::Vec2::splat(20.0)), icons::PACKAGE_2, 17.0, c.tertiary);
+                        let delete = egui::Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), egui::Vec2::splat(26.0));
+                        let mut right = delete.left() - 4.0;
+                        if let Some(available) = available {
+                            let button = egui::Rect::from_center_size(pos2(right - 12.0, rect.center().y), egui::Vec2::splat(26.0));
+                            let hit = ui.interact(button, ui.scope_id().with(("update", &package.id)), Sense::click());
+                            if hit.hovered() {
+                                ui.painter().circle_filled(button.center(), 13.0, Theme::alpha(c.tertiary, 0.16));
+                            }
+                            widgets::paint_icon(ui, button, icons::UPGRADE, 17.0, c.tertiary);
+                            if hit.on_hover_text(format!("Update to {}", available.latest)).clicked() {
+                                update.push((available.id.clone(), available.latest.clone()));
+                            }
+                            right = button.left() - 4.0;
+                            right -= widgets::paint_badge(ui, pos2(right, rect.center().y), &available.latest, c.tertiary_container, c.on_tertiary_container) + 4.0;
                         }
-                        widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 32.0), text_width, &package.description.replace('\n', " "), widgets::small(), c.on_surface_variant);
-                        widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 49.0), text_width, &format!("{} · {} downloads · {}", package.version, package.downloads_display(), package.authors), widgets::small(), c.outline);
-                        let response = ui.interact(button, ui.scope_id().with(("add", &package.id)), Sense::click());
-                        let (glyph, color) = if installed { (icons::CHECK_CIRCLE, c.success) } else { (icons::DOWNLOAD, c.primary) };
-                        if response.hovered() && !installed {
+                        right -= widgets::paint_badge(ui, pos2(right, rect.center().y), package.version.as_deref().unwrap_or("central"), c.surface_container_highest, c.on_surface_variant);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.center().y), right - rect.left() - 44.0, &package.id, widgets::label(), c.on_surface);
+                        let hit = ui.interact(delete, ui.scope_id().with(("remove", &package.id)), Sense::click());
+                        widgets::paint_icon(ui, delete, icons::DELETE, 16.0, if hit.hovered() { c.error } else { c.outline });
+                        if hit.on_hover_text("Remove package").clicked() {
+                            remove = Some(package.id.clone());
+                        }
+                        response.context_menu(|ui| {
+                            if let Some(available) = available {
+                                if widgets::menu_item(ui, &th, icons::UPGRADE, &format!("Update to {}", available.latest), "", true) {
+                                    update.push((available.id.clone(), available.latest.clone()));
+                                }
+                            }
+                            if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, "Open on nuget.org", "", true) {
+                                open_page(ui, &package.id);
+                            }
+                            if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy package id", "", true) {
+                                ui.ctx().copy_text(package.id.clone());
+                            }
+                            ui.separator();
+                            if widgets::menu_item(ui, &th, icons::DELETE, "Remove", "", true) {
+                                remove = Some(package.id.clone());
+                            }
+                        });
+                    }
+                    ui.add_space(12.0);
+                });
+            }
+            NuGetView::Updates => {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    let summary = if self.nuget.updates_busy && updates.is_empty() {
+                        "Checking nuget.org for newer versions…".to_string()
+                    } else if updates.is_empty() {
+                        "Every package is up to date.".to_string()
+                    } else {
+                        format!("{} package(s) can be updated.", updates.len())
+                    };
+                    widgets::text(ui, summary, widgets::small(), c.on_surface_variant);
+                    if !updates.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(8.0);
+                            ui.add_enabled_ui(self.sdk.busy_tool.is_none(), |ui| {
+                                if widgets::button(ui, &th, Btn::Tonal, Some(icons::UPGRADE), "Update all").clicked() {
+                                    update.extend(updates.iter().map(|u| (u.id.clone(), u.latest.clone())));
+                                }
+                            });
+                        });
+                    }
+                });
+                ui.spacing_mut().item_spacing.y = 2.0;
+                egui::ScrollArea::vertical().id_salt("nuget-updates").auto_shrink([false, false]).show(ui, |ui| {
+                    for available in &updates {
+                        let (rect, response) = widgets::row(ui, &th, ("update-row", &available.id), 44.0, false);
+                        widgets::paint_icon(ui, egui::Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 10.0), egui::Vec2::splat(20.0)), icons::UPGRADE, 17.0, c.tertiary);
+                        let button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(30.0));
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.top() + 14.0), rect.width() - 90.0, &available.id, widgets::label(), c.on_surface);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.top() + 31.0), rect.width() - 90.0, &format!("{}  →  {}", available.current, available.latest), widgets::mono(11.5), c.on_surface_variant);
+                        let hit = ui.interact(button, ui.scope_id().with(("update-one", &available.id)), Sense::click());
+                        if hit.hovered() {
                             ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(c.primary, 0.12));
                         }
-                        widgets::paint_icon(ui, button, glyph, 19.0, color);
-                        if response.on_hover_text(if installed { "Already referenced" } else { "Add to project" }).clicked() && !installed {
-                            add = Some((package.id.clone(), package.version.clone()));
+                        widgets::paint_icon(ui, button, icons::DOWNLOAD, 19.0, c.primary);
+                        if hit.on_hover_text(format!("Update to {}", available.latest)).clicked() {
+                            update.push((available.id.clone(), available.latest.clone()));
                         }
+                        response.context_menu(|ui| {
+                            if widgets::menu_item(ui, &th, icons::UPGRADE, &format!("Update to {}", available.latest), "", true) {
+                                update.push((available.id.clone(), available.latest.clone()));
+                            }
+                            if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, "Release notes on nuget.org", "", true) {
+                                open_page(ui, &format!("{}/{}", available.id, available.latest));
+                            }
+                        });
                     }
-                }
+                    ui.add_space(12.0);
+                });
             }
-            ui.add_space(12.0);
-        });
+            NuGetView::Browse => {
+                let mut run = false;
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    let response = widgets::text_field(ui, &th, &mut self.nuget.query, "Search nuget.org", Some(icons::SEARCH), ui.available_width() - 10.0, true);
+                    run = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    if widgets::chip(ui, &th, None, "Include prerelease", self.nuget.prerelease).clicked() {
+                        self.nuget.prerelease = !self.nuget.prerelease;
+                        run = !self.nuget.query.is_empty();
+                    }
+                });
+                if run {
+                    self.search_nuget();
+                }
+                ui.spacing_mut().item_spacing.y = 2.0;
+                egui::ScrollArea::vertical().id_salt("nuget-browse").auto_shrink([false, false]).show(ui, |ui| match &self.nuget.results {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            widgets::text(ui, "Search nuget.org, then add a package with one click.", widgets::small(), c.outline);
+                        });
+                    }
+                    Some(Err(error)) => {
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.add(egui::Label::new(egui::RichText::new(format!("Search failed: {error}")).font(widgets::small()).color(c.error)).wrap());
+                        });
+                    }
+                    Some(Ok(packages)) => {
+                        if packages.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                widgets::text(ui, "No packages found.", widgets::small(), c.outline);
+                            });
+                        }
+                        for package in packages {
+                            let installed = project.packages.iter().any(|p| p.id.eq_ignore_ascii_case(&package.id));
+                            let (rect, response) = widgets::row(ui, &th, ("result", &package.id), 62.0, false);
+                            let button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.top() + 20.0), egui::Vec2::splat(30.0));
+                            let text_width = rect.width() - 70.0;
+                            let mut x = rect.left() + 14.0;
+                            x += widgets::paint_text_clipped(ui, pos2(x, rect.top() + 14.0), text_width - 80.0, &package.id, widgets::label(), c.on_surface) + 6.0;
+                            if package.verified {
+                                ui.painter().text(pos2(x + 6.0, rect.top() + 14.0), Align2::CENTER_CENTER, icons::VERIFIED, widgets::icon_font(14.0), c.primary);
+                            }
+                            widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 32.0), text_width, &package.description.replace('\n', " "), widgets::small(), c.on_surface_variant);
+                            widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 49.0), text_width, &format!("{} · {} downloads · {}", package.version, package.downloads_display(), package.authors), widgets::small(), c.outline);
+                            let hit = ui.interact(button, ui.scope_id().with(("add", &package.id)), Sense::click());
+                            let (glyph, color) = if installed { (icons::CHECK_CIRCLE, c.success) } else { (icons::DOWNLOAD, c.primary) };
+                            if hit.hovered() && !installed {
+                                ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(c.primary, 0.12));
+                            }
+                            widgets::paint_icon(ui, button, glyph, 19.0, color);
+                            if hit.on_hover_text(if installed { "Already referenced" } else { "Add to project" }).clicked() && !installed {
+                                add = Some((package.id.clone(), package.version.clone()));
+                            }
+                            response.context_menu(|ui| {
+                                if widgets::menu_item(ui, &th, icons::ADD, &format!("Add {} to {}", package.version, project.name), "", !installed) {
+                                    add = Some((package.id.clone(), package.version.clone()));
+                                }
+                                if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, "Open on nuget.org", "", true) {
+                                    open_page(ui, &package.id);
+                                }
+                            });
+                        }
+                        ui.add_space(12.0);
+                    }
+                });
+            }
+        }
+
         if let Some((id, version)) = add {
             self.add_package(project.path.clone(), id, Some(version));
         }
         if let Some(id) = remove {
             self.remove_package(project.path.clone(), id);
         }
+        if !update.is_empty() {
+            self.update_packages(project.path.clone(), update);
+        }
     }
-
-    // ----------------------------------------------------------------- side: SDK
 
     /// The "SDKs & tools" page of the settings.
     pub(super) fn sdk_settings(&mut self, ui: &mut Ui) {
@@ -682,11 +832,28 @@ impl App {
                 ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, &problem.code, widgets::mono(11.5), c.on_surface_variant);
                 widgets::paint_text_clipped(ui, pos2(rect.left() + 100.0, rect.center().y), rect.width() - 124.0 - location_width, &problem.message, widgets::body(), c.on_surface);
                 widgets::paint_text_clipped(ui, pos2(rect.right() - 12.0 - location_width, rect.center().y), location_width, &location, widgets::small(), c.outline);
-                if response.on_hover_text(&problem.message).clicked() {
+                let response = response.on_hover_text(&problem.message);
+                if response.clicked() {
                     if let Some(path) = &problem.path {
                         open = Some((path.clone(), problem.line.max(1), problem.column, problem.length));
                     }
                 }
+                response.context_menu(|ui| {
+                    if widgets::menu_item(ui, &th, icons::OPEN_IN_NEW, "Go to the problem", "", problem.path.is_some()) {
+                        if let Some(path) = &problem.path {
+                            open = Some((path.clone(), problem.line.max(1), problem.column, problem.length));
+                        }
+                    }
+                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy message", "", true) {
+                        ui.ctx().copy_text(problem.message.clone());
+                    }
+                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy with code and location", "", true) {
+                        ui.ctx().copy_text(format!("{} {}: {}", location, problem.code, problem.message));
+                    }
+                    if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, &format!("Look up {} online", problem.code), "", !problem.code.is_empty()) {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://www.bing.com/search?q={}+C%23", problem.code)));
+                    }
+                });
             }
         });
         if let Some((path, line, column, length)) = open {
@@ -713,6 +880,8 @@ impl App {
         }
         let font = widgets::mono(12.0);
         let mut open = None;
+        let mut copy_all = false;
+        let mut clear = false;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::both().id_salt(("log", log as u8)).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, 18.0, lines.len(), |ui, range| {
             for (text, kind) in &lines[range] {
@@ -727,6 +896,17 @@ impl App {
                 let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), color);
                 let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 18.0), Sense::click());
                 ui.painter().galley(pos2(rect.left() + 14.0, rect.top() + 1.0), galley, color);
+                response.context_menu(|ui| {
+                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy line", "", true) {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy all", "", true) {
+                        copy_all = true;
+                    }
+                    if widgets::menu_item(ui, &th, icons::DELETE_SWEEP, "Clear", "", true) {
+                        clear = true;
+                    }
+                });
                 // Diagnostics in build output are clickable.
                 if matches!(kind, OutputKind::Error | OutputKind::Warning) {
                     if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -739,6 +919,13 @@ impl App {
                 }
             }
         });
+        if copy_all {
+            let text = self.log(log).iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n");
+            self.ctx.copy_text(text);
+        }
+        if clear {
+            self.log(log).clear();
+        }
         if let Some((path, line, column)) = open {
             self.open_at(&path, line, column, 0);
         }
@@ -768,6 +955,17 @@ impl App {
                 if response.clicked() {
                     open = Some(usage.clone());
                 }
+                response.context_menu(|ui| {
+                    if widgets::menu_item(ui, &th, icons::OPEN_IN_NEW, "Open", "", true) {
+                        open = Some(usage.clone());
+                    }
+                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy location", "", true) {
+                        ui.ctx().copy_text(format!("{}:{}", usage.path.display(), usage.line));
+                    }
+                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy line", "", true) {
+                        ui.ctx().copy_text(usage.text.trim().to_string());
+                    }
+                });
             }
         });
         if let Some(usage) = open {

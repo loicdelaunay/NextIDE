@@ -578,6 +578,45 @@ impl App {
             self.set_theme(preset, seed, dark);
         }
 
+        // Fonts: bundled ones, or any regular font installed on the machine.
+        self.scan_fonts();
+        let fonts = self.system_fonts.clone().unwrap_or_default();
+        for (key, title, detail, builtin, monospace_only) in [
+            (keys::UI_FONT, "Interface font", "Menus, panels and dialogs.", "Roboto (built-in)", false),
+            (keys::EDITOR_FONT, "Editor font", "Monospaced fonts are listed first.", "JetBrains Mono (built-in)", true),
+        ] {
+            let current = self.db.setting(key).filter(|p| !p.is_empty());
+            let current_name = current
+                .as_ref()
+                .map(|path| fonts.iter().find(|f| f.path.to_string_lossy() == path.as_str()).map(|f| f.family.clone()).unwrap_or_else(|| std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()))
+                .unwrap_or_else(|| builtin.to_string());
+            let mut chosen: Option<Option<std::path::PathBuf>> = None;
+            setting_row(ui, title, detail, &mut |ui| {
+                egui::ComboBox::from_id_salt(("font", key)).width(240.0).selected_text(egui::RichText::new(&current_name).font(widgets::body())).height(420.0).show_ui(ui, |ui| {
+                    if ui.selectable_label(current.is_none(), builtin).clicked() {
+                        chosen = Some(None);
+                    }
+                    if self.fonts_scanning {
+                        ui.label(egui::RichText::new("Looking for installed fonts…").font(widgets::small()).color(c.outline));
+                    }
+                    let mut list: Vec<&crate::core::fonts::SystemFont> = fonts.iter().collect();
+                    if monospace_only {
+                        list.sort_by_key(|f| (!f.monospace, f.family.to_lowercase()));
+                    }
+                    for font in list {
+                        let label = if monospace_only && font.monospace { format!("{}  ·  monospace", font.family) } else { font.family.clone() };
+                        let selected = current.as_deref() == Some(font.path.to_string_lossy().as_ref());
+                        if ui.selectable_label(selected, label).clicked() {
+                            chosen = Some(Some(font.path.clone()));
+                        }
+                    }
+                });
+            });
+            if let Some(choice) = chosen {
+                self.set_font(key, choice.as_deref());
+            }
+        }
+
         let mut scale = self.db.setting_f32(keys::UI_SCALE, 1.0);
         setting_row(ui, "Interface scale", "", &mut |ui| {
             let options = [("", "90%"), ("", "100%"), ("", "110%"), ("", "125%"), ("", "150%")];

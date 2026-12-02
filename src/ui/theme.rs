@@ -486,24 +486,36 @@ pub fn mono_bold() -> FontFamily {
     FontFamily::Name("mono-bold".into())
 }
 
-/// Registers the bundled fonts: Roboto for the UI, JetBrains Mono for code, Material Symbols for icons.
-pub fn install_fonts(ctx: &egui::Context) {
+/// Registers the fonts: Roboto for the UI and JetBrains Mono for code (or the fonts the user
+/// picked, already validated), plus Material Symbols for icons.
+pub fn install_fonts(ctx: &egui::Context, ui_font: Option<Vec<u8>>, code_font: Option<Vec<u8>>) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut add = |name: &str, bytes: &'static [u8]| {
+    let mut add_static = |name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_static(bytes)));
     };
-    add("roboto", include_bytes!("../../assets/fonts/Roboto-Regular.ttf"));
-    add("roboto-medium", include_bytes!("../../assets/fonts/Roboto-Medium.ttf"));
-    add("jetbrains-mono", include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"));
-    add("jetbrains-mono-bold", include_bytes!("../../assets/fonts/JetBrainsMono-Bold.ttf"));
-    add("material-symbols", include_bytes!("../../assets/fonts/MaterialSymbolsRounded.ttf"));
+    add_static("roboto", include_bytes!("../../assets/fonts/Roboto-Regular.ttf"));
+    add_static("roboto-medium", include_bytes!("../../assets/fonts/Roboto-Medium.ttf"));
+    add_static("jetbrains-mono", include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"));
+    add_static("jetbrains-mono-bold", include_bytes!("../../assets/fonts/JetBrainsMono-Bold.ttf"));
+    add_static("material-symbols", include_bytes!("../../assets/fonts/MaterialSymbolsRounded.ttf"));
+    let custom_ui = ui_font.is_some();
+    let custom_code = code_font.is_some();
+    if let Some(bytes) = ui_font {
+        fonts.font_data.insert("custom-ui".into(), Arc::new(egui::FontData::from_owned(bytes)));
+    }
+    if let Some(bytes) = code_font {
+        fonts.font_data.insert("custom-code".into(), Arc::new(egui::FontData::from_owned(bytes)));
+    }
 
+    // The bundled fonts stay as fallbacks so that no glyph goes missing.
     let fallback: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let with_fallback = |first: &[&str]| first.iter().map(|s| s.to_string()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
-    fonts.families.insert(FontFamily::Proportional, with_fallback(&["roboto"]));
-    fonts.families.insert(FontFamily::Monospace, with_fallback(&["jetbrains-mono"]));
-    fonts.families.insert(medium(), with_fallback(&["roboto-medium"]));
-    fonts.families.insert(mono_bold(), with_fallback(&["jetbrains-mono-bold"]));
+    let chain = |first: &[&str]| first.iter().map(|s| s.to_string()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
+    let (regular, medium_face): (&[&str], &[&str]) = if custom_ui { (&["custom-ui", "roboto"], &["custom-ui", "roboto-medium"]) } else { (&["roboto"], &["roboto-medium"]) };
+    let (code, code_bold): (&[&str], &[&str]) = if custom_code { (&["custom-code", "jetbrains-mono"], &["custom-code", "jetbrains-mono-bold"]) } else { (&["jetbrains-mono"], &["jetbrains-mono-bold"]) };
+    fonts.families.insert(FontFamily::Proportional, chain(regular));
+    fonts.families.insert(medium(), chain(medium_face));
+    fonts.families.insert(FontFamily::Monospace, chain(code));
+    fonts.families.insert(mono_bold(), chain(code_bold));
     fonts.families.insert(icon_family(), vec!["material-symbols".to_string()]);
     ctx.set_fonts(fonts);
 }

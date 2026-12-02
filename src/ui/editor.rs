@@ -272,6 +272,44 @@ impl Doc {
         spans
     }
 
+    /// Header rows of the blocks enclosing the top of the viewport, to pin above the code.
+    /// `top` is the first visible line; at most `max` rows are returned.
+    pub fn sticky_lines(&mut self, top: usize, max: usize) -> Vec<usize> {
+        self.ensure_syntax();
+        let Some(syntax) = &self.syntax else { return vec![] };
+        let mut rows: Vec<usize> = Vec::new();
+        // Each pinned row hides one more line of code: look again from the first line still
+        // visible under the pinned rows, until the set is stable.
+        for _ in 0..4 {
+            let probe = top + rows.len();
+            let found: Vec<usize> = syntax
+                .scopes_at(&self.buffer.rope, probe)
+                .into_iter()
+                .enumerate()
+                .filter(|(index, (header, end))| *header < top + index && *end > top + index)
+                .map(|(_, (header, _))| header)
+                .take(max)
+                .collect();
+            if found == rows {
+                break;
+            }
+            rows = found;
+        }
+        rows
+    }
+
+    /// Highlight spans of one line (byte ranges into the rope).
+    fn line_highlights(&mut self, line: usize) -> Vec<(Range<usize>, Token)> {
+        self.ensure_syntax();
+        let rope = &self.buffer.rope;
+        if line >= rope.len_lines() {
+            return vec![];
+        }
+        let start = rope.line_to_byte(line);
+        let end = if line + 1 >= rope.len_lines() { rope.len_bytes() } else { rope.line_to_byte(line + 1) };
+        self.syntax.as_ref().map(|s| s.highlights(rope, start..end)).unwrap_or_default()
+    }
+
     fn widest_line(&mut self) -> usize {
         if self.widest.0 != self.buffer.version {
             let widest = self.buffer.rope.lines().map(|l| l.len_chars()).max().unwrap_or(0);
@@ -748,6 +786,10 @@ impl Doc {
     }
 }
 
+fn log_clipboard_error(error: &str) {
+    eprintln!("clipboard: {error}");
+}
+
 fn is_subsequence(needle: &str, haystack: &str) -> bool {
     let mut chars = haystack.chars();
     needle.chars().all(|n| chars.any(|h| h == n))
@@ -810,7 +852,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let widest = doc.widest_line();
 
     let available = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(available, 0.0, c.surface);
+    let _ = available; // the editor sits on its card, which is already painted
 
     let scroll = egui::ScrollArea::both().id_salt(editor_id).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
         let content = vec2(
@@ -879,6 +921,66 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             doc.hover = None;
             doc.caret_moved_at = now;
         }
+
+        // Right click: put the caret under the pointer (unless it is inside the selection), then
+        // show the editor's context menu.
+        if response.secondary_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let at = hit(doc, pos);
+                if !(doc.sel.range().contains(&at) && !doc.sel.is_empty()) {
+                    doc.sel = Selection::caret(at);
+                }
+            }
+            doc.completion = None;
+            doc.hover = None;
+            ui.memory_mut(|mem| mem.request_focus(editor_id));
+        }
+        response.context_menu(|ui| {
+            ui.set_min_width(250.0);
+            let has_selection = !doc.sel.is_empty();
+            let csharp = doc.is_csharp();
+            if widgets::menu_item(ui, th, icons::OPEN_IN_NEW, "Go to definition", "", csharp) {
+                actions.push(EditorAction::GotoDefinition { at: doc.sel.head });
+            }
+            if widgets::menu_item(ui, th, icons::MANAGE_SEARCH, "Find usages", "", csharp) {
+                actions.push(EditorAction::FindReferences { at: doc.sel.head });
+            }
+            if widgets::menu_item(ui, th, icons::EDIT_NOTE, "Rename…", "", csharp && !doc.read_only) {
+                actions.push(EditorAction::Rename { at: doc.sel.head });
+            }
+            ui.separator();
+            if widgets::menu_item(ui, th, icons::CONTENT_CUT, "Cut", "", has_selection && !doc.read_only) {
+                ui.ctx().copy_text(doc.selected_text());
+                doc.insert("", false);
+            }
+            if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy", "", true) {
+                let text = if has_selection { doc.selected_text() } else { format!("{}\n", doc.buffer.line(doc.caret_line_col().0)) };
+                ui.ctx().copy_text(text);
+            }
+            if widgets::menu_item(ui, th, icons::CONTENT_PASTE, "Paste", "", !doc.read_only) {
+                match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+                    Ok(text) => doc.insert(&text, false),
+                    Err(error) => log_clipboard_error(&error.to_string()),
+                }
+            }
+            if widgets::menu_item(ui, th, icons::SELECT_ALL, "Select all", "", true) {
+                doc.command(Command::SelectAll);
+            }
+            ui.separator();
+            if widgets::menu_item(ui, th, icons::COMMENT, "Toggle line comment", "", doc.language.line_comment().is_some() && !doc.read_only) {
+                doc.command(Command::ToggleComment);
+            }
+            if widgets::menu_item(ui, th, icons::FORMAT_PAINT, "Format document", "", csharp && !doc.read_only) {
+                actions.push(EditorAction::Format);
+            }
+            if widgets::menu_item(ui, th, icons::FIBER_MANUAL_RECORD, "Toggle breakpoint", "", true) {
+                actions.push(EditorAction::ToggleBreakpoint { line: doc.caret_line_col().0 + 1 });
+            }
+            ui.separator();
+            if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy file path", "", true) {
+                ui.ctx().copy_text(doc.path.to_string_lossy().to_string());
+            }
+        });
 
         // Hover probe: resting on an identifier asks the language server about it.
         if let Some(pos) = response.hover_pos().filter(|_| !response.dragged() && doc.completion.is_none()) {
@@ -1101,6 +1203,54 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if doc.execution_line == Some(line + 1) {
                 painter.text(marker, Align2::CENTER_CENTER, icons::ARROW_RIGHT, widgets::icon_font(20.0), c.warning);
             }
+        }
+
+        // Sticky lines: headers of the enclosing blocks stay pinned at the top while scrolling.
+        let top_line = (viewport.min.y / row_height).ceil().max(0.0) as usize;
+        let sticky = if top_line > 0 { doc.sticky_lines(top_line, 5) } else { Vec::new() };
+        if !sticky.is_empty() {
+            let area = Rect::from_min_size(clip.min, vec2(clip.width(), sticky.len() as f32 * row_height));
+            painter.rect_filled(area, 0.0, c.surface_container_low);
+            for (index, row) in sticky.iter().enumerate() {
+                let y = clip.top() + index as f32 * row_height;
+                let text = doc.buffer.line(*row);
+                let line_start_byte = doc.buffer.rope.line_to_byte(*row);
+                let spans = doc.line_highlights(*row);
+                let mut job = LayoutJob::default();
+                let mut cursor = 0usize;
+                for (range, token) in &spans {
+                    let start = range.start.saturating_sub(line_start_byte).min(text.len());
+                    let end = range.end.saturating_sub(line_start_byte).min(text.len());
+                    if start > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(start) {
+                        job.append(&text[cursor..start], 0.0, base_format.clone());
+                        cursor = start;
+                    }
+                    if end > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(end) {
+                        job.append(&text[cursor..end], 0.0, TextFormat { color: th.syntax(*token), ..base_format.clone() });
+                        cursor = end;
+                    }
+                }
+                if cursor < text.len() && text.is_char_boundary(cursor) {
+                    job.append(&text[cursor..], 0.0, base_format.clone());
+                }
+                let galley = painter.layout_job(job);
+                let row_rect = Rect::from_min_size(pos2(clip.left(), y), vec2(clip.width(), row_height));
+                let hit = ui.interact(row_rect, editor_id.with(("sticky", index)), Sense::click());
+                if hit.hovered() {
+                    painter.rect_filled(row_rect, 0.0, th.hover());
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                painter.galley(pos2(m.text_left(), y + (row_height - galley.size().y.max(1.0)) / 2.0), galley, c.on_surface);
+                painter.rect_filled(Rect::from_min_max(row_rect.min, pos2(clip.left() + gutter - 8.0, row_rect.bottom())), 0.0, c.surface_container_low);
+                painter.text(pos2(clip.left() + gutter - 18.0, y + row_height / 2.0), Align2::RIGHT_CENTER, (row + 1).to_string(), font.clone(), Theme::alpha(c.on_surface_variant, 0.6));
+                if hit.clicked() {
+                    let indent = text.chars().take_while(|c| c.is_whitespace()).count();
+                    doc.goto(row + 1, indent, 0);
+                }
+            }
+            // Separator and a soft shadow under the pinned rows.
+            painter.hline(clip.x_range(), area.bottom(), Stroke::new(1.0, c.outline_variant));
+            painter.rect_filled(Rect::from_min_size(pos2(clip.left(), area.bottom() + 1.0), vec2(clip.width(), 3.0)), 0.0, Theme::alpha(egui::Color32::BLACK, if th.dark { 0.25 } else { 0.06 }));
         }
 
         // Keep the caret in view after it moved.

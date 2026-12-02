@@ -315,6 +315,43 @@ pub fn text_field(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str, glyph:
     ui.put(inner, edit)
 }
 
+/// A rounded surface (M3 "card" container) covering `rect`; `add` lays out inside it.
+pub fn card_area<R>(ui: &mut Ui, rect: Rect, fill: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_L), fill);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    add(&mut child)
+}
+
+/// A draggable gap between two panels. Returns the drag movement along the resize axis
+/// and whether the drag just ended (time to save the new size).
+pub fn sash(ui: &mut Ui, th: &Theme, id: &str, rect: Rect, resize_width: bool) -> (f32, bool) {
+    let grab = if resize_width { rect.expand2(vec2(2.0, 0.0)) } else { rect.expand2(vec2(0.0, 2.0)) };
+    let response = ui.interact(grab, ui.scope_id().with(("sash", id)), Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(if resize_width { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
+        let pill = if resize_width { Rect::from_center_size(rect.center(), vec2(3.0, 56.0_f32.min(rect.height()))) } else { Rect::from_center_size(rect.center(), vec2(56.0_f32.min(rect.width()), 3.0)) };
+        ui.painter().rect_filled(pill, CornerRadius::same(2), if response.dragged() { th.c.primary } else { th.c.outline });
+    }
+    let delta = response.drag_delta();
+    (if resize_width { delta.x } else { delta.y }, response.drag_stopped())
+}
+
+/// A menu entry with a leading icon and an optional shortcut. Closes the menu when clicked.
+pub fn menu_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, shortcut: &str, enabled: bool) -> bool {
+    let icon_color = if enabled { th.c.on_surface_variant } else { Theme::alpha(th.c.on_surface_variant, 0.38) };
+    let icon = egui::RichText::new(glyph).font(icon_font(17.0)).color(icon_color);
+    let mut button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, 28.0));
+    if !shortcut.is_empty() {
+        button = button.shortcut_text(egui::RichText::new(shortcut).font(small()));
+    }
+    let clicked = ui.add_enabled(enabled, button).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
 /// Outlined field whose content is masked (API keys).
 pub fn secret_field(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str) -> Response {
     let width = ui.available_width();

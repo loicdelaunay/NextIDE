@@ -331,14 +331,7 @@ impl Explorer {
                 };
                 response.context_menu(|ui| {
                     ui.set_min_width(210.0);
-                    let item = |ui: &mut Ui, glyph: &str, text: &str| -> bool {
-                        let clicked = ui.button(format!("{text}")).clicked();
-                        let _ = glyph;
-                        if clicked {
-                            ui.close();
-                        }
-                        clicked
-                    };
+                    let item = |ui: &mut Ui, glyph: &str, text: &str| -> bool { widgets::menu_item(ui, th, glyph, text, "", true) };
                     if let Some(directory) = &directory {
                         if item(ui, icons::CODE, "New C# class…") {
                             actions.push(ExplorerAction::NewClass(directory.clone()));

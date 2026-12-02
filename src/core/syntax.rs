@@ -223,6 +223,35 @@ impl Syntax {
         flatten(spans, window)
     }
 
+    /// The blocks enclosing `line` (namespace, type, member, if/for/…): for each, the row of
+    /// its header (the line with its name, past attributes) and its last row. Outermost first.
+    pub fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
+        let Some(tree) = &self.tree else { return vec![] };
+        if line >= rope.len_lines() {
+            return vec![];
+        }
+        let text: String = rope.line(line).chars().collect();
+        let indent = text.len() - text.trim_start().len();
+        let point = tree_sitter::Point { row: line, column: indent };
+        let Some(mut node) = tree.root_node().descendant_for_point_range(point, point) else { return vec![] };
+        let mut scopes: Vec<(usize, usize)> = Vec::new();
+        loop {
+            if is_scope(node.kind()) {
+                let header = node.child_by_field_name("name").map(|n| n.start_position().row).unwrap_or(node.start_position().row);
+                let end = node.end_position().row;
+                if header < line && end >= line && end > header && !scopes.iter().any(|s| s.0 == header) {
+                    scopes.push((header, end));
+                }
+            }
+            match node.parent() {
+                Some(parent) => node = parent,
+                None => break,
+            }
+        }
+        scopes.reverse();
+        scopes
+    }
+
     /// Declarations in the document (C# only), in source order.
     pub fn symbols(&self, rope: &Rope) -> Vec<Symbol> {
         if self.language != Language::CSharp {
@@ -330,6 +359,29 @@ pub struct Symbol {
     pub column: usize,
     /// Nesting depth among types, for outline indentation.
     pub depth: usize,
+}
+
+/// Syntax nodes that open a block worth pinning at the top of the editor ("sticky lines").
+fn is_scope(kind: &str) -> bool {
+    matches!(
+        kind,
+        // C#
+        "namespace_declaration" | "class_declaration" | "struct_declaration" | "interface_declaration" | "record_declaration"
+            | "record_struct_declaration" | "enum_declaration" | "method_declaration" | "constructor_declaration" | "destructor_declaration"
+            | "operator_declaration" | "conversion_operator_declaration" | "property_declaration" | "indexer_declaration" | "event_declaration"
+            | "accessor_declaration" | "local_function_statement" | "if_statement" | "else_clause" | "for_statement" | "foreach_statement"
+            | "while_statement" | "do_statement" | "switch_statement" | "switch_section" | "try_statement" | "catch_clause" | "finally_clause"
+            | "using_statement" | "lock_statement"
+            // Rust
+            | "function_item" | "impl_item" | "trait_item" | "mod_item" | "struct_item" | "enum_item" | "match_expression" | "match_arm"
+            | "if_expression" | "for_expression" | "while_expression" | "loop_expression" | "closure_expression"
+            // Go, JavaScript / TypeScript, C / C++
+            | "function_declaration" | "method_definition" | "type_declaration" | "class_body" | "for_in_statement" | "function_definition"
+            | "class_specifier" | "struct_specifier" | "namespace_definition" | "enum_specifier" | "case_statement" | "arrow_function"
+            | "function_expression" | "generator_function_declaration"
+            // Data files: multi-line keys
+            | "pair" | "block_mapping_pair" | "element"
+    )
 }
 
 /// Parses C# source and lists its declarations (used by the indexer, thread-safe).
@@ -544,6 +596,22 @@ public interface IService { }
         assert_eq!(find("Customer").kind, SymbolKind::Record);
         assert_eq!(find("IService").kind, SymbolKind::Interface);
         assert!(symbols.iter().any(|s| s.kind == SymbolKind::Constructor && s.name == "UserService"));
+    }
+
+    #[test]
+    fn enclosing_scopes_are_found_for_sticky_lines() {
+        let rope = Rope::from_str(SOURCE);
+        let mut syntax = Syntax::new(Language::CSharp).unwrap();
+        syntax.reparse(&rope);
+        let line_of = |needle: &str| SOURCE[..SOURCE.find(needle).unwrap()].matches('\n').count();
+        // Inside RegisterUser's body: the class header (not its doc comment) and the method header.
+        let inside = line_of("Console.WriteLine(message)");
+        let scopes = syntax.scopes_at(&rope, inside);
+        let headers: Vec<usize> = scopes.iter().map(|s| s.0).collect();
+        assert_eq!(headers, [line_of("public class UserService"), line_of("public void RegisterUser")]);
+        assert!(scopes.iter().all(|(start, end)| start < &inside && end >= &inside));
+        // At the top level there is nothing to pin.
+        assert!(syntax.scopes_at(&rope, 0).is_empty());
     }
 
     #[test]

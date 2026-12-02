@@ -73,6 +73,8 @@ pub enum Msg {
     AiModels(Result<Vec<String>, String>),
     AiTest(Result<(String, f32), String>),
     LocalAiStarted(Result<crate::core::ai::LocalServer, String>),
+    FontsScanned(Vec<crate::core::fonts::SystemFont>),
+    NuGetUpdates(HashMap<PathBuf, Vec<crate::core::nuget::PackageUpdate>>),
     /// The project was built for debugging: (program, working directory).
     DebugReady(Result<(PathBuf, PathBuf), String>),
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
@@ -205,6 +207,10 @@ pub struct SdkPanel {
 
 #[derive(Default)]
 pub struct NuGetPanel {
+    pub view: NuGetView,
+    /// Newer versions per project file, found on nuget.org.
+    pub updates: HashMap<PathBuf, Vec<crate::core::nuget::PackageUpdate>>,
+    pub updates_busy: bool,
     pub query: String,
     pub results: Option<Result<Vec<Package>, String>>,
     pub busy: bool,
@@ -212,6 +218,14 @@ pub struct NuGetPanel {
     pub project: usize,
     pub prerelease: bool,
     pub searched: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NuGetView {
+    #[default]
+    Installed,
+    Updates,
+    Browse,
 }
 
 /// A location listed in the Usages tool window.
@@ -305,6 +319,14 @@ pub struct App {
     pub(super) settings_tab: super::dialogs::SettingsTab,
     pub(super) quick_text: Option<(u64, Vec<TextHit>)>,
     pub(super) ai: super::ai::AiState,
+    /// Size of the side panel and of the tool windows, dragged with the separators.
+    pub(super) side_width: f32,
+    pub(super) bottom_height: f32,
+    /// Editor tab being dragged to a new position.
+    pub(super) tab_drag: Option<usize>,
+    /// Fonts installed on the machine (scanned on demand for the appearance settings).
+    pub(super) system_fonts: Option<Vec<crate::core::fonts::SystemFont>>,
+    pub(super) fonts_scanning: bool,
     pub(super) breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     pub(super) debug: Option<DebugSession>,
     pub(super) update: UpdateState,
@@ -327,7 +349,8 @@ impl App {
         let preset = ThemePreset::from_id(&startup.theme.clone().unwrap_or_else(|| db.setting_or(keys::THEME_PRESET, "material")));
         let mut th = Theme::with_preset(preset, theme::parse_hex(&seed).unwrap_or(egui::Color32::from_rgb(0x67, 0x50, 0xA4)), dark);
         th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(9.0, 28.0);
-        theme::install_fonts(ctx);
+        let load_font = |key: &str| db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
+        theme::install_fonts(ctx, load_font(keys::UI_FONT), load_font(keys::EDITOR_FONT));
         th.apply(ctx);
         ctx.set_zoom_factor(db.setting_f32(keys::UI_SCALE, 1.0).clamp(0.75, 2.0));
 
@@ -373,6 +396,11 @@ impl App {
             index_cancel: Arc::new(AtomicBool::new(false)),
             quick_text: None,
             ai: Default::default(),
+            side_width: db.setting_f32(keys::SIDE_WIDTH, 300.0).clamp(200.0, 700.0),
+            bottom_height: db.setting_f32(keys::BOTTOM_HEIGHT, 240.0).clamp(90.0, 900.0),
+            tab_drag: None,
+            system_fonts: None,
+            fonts_scanning: false,
             settings_tab: super::dialogs::SettingsTab::Appearance,
             keymap: Keymap::new(Preset::from_id(&startup.keymap.clone().unwrap_or_else(|| db.setting_or(keys::KEYMAP, "vscode")))),
             breakpoints: BTreeMap::new(),
@@ -433,6 +461,29 @@ impl App {
     pub(super) fn open_settings(&mut self, tab: super::dialogs::SettingsTab) {
         self.settings_tab = tab;
         self.dialog = Some(Dialog::Settings(tab));
+    }
+
+    /// Applies the interface / editor font choice (`None` = the bundled font).
+    pub(super) fn set_font(&mut self, key: &str, path: Option<&Path>) {
+        if let Some(path) = path {
+            if crate::core::fonts::load(path).is_none() {
+                self.error(format!("{} is not a usable font.", path.display()));
+                return;
+            }
+        }
+        self.db.set_setting(key, &path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
+        let load = |key: &str| self.db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
+        theme::install_fonts(&self.ctx, load(keys::UI_FONT), load(keys::EDITOR_FONT));
+    }
+
+    pub(super) fn scan_fonts(&mut self) {
+        if self.fonts_scanning || self.system_fonts.is_some() {
+            return;
+        }
+        self.fonts_scanning = true;
+        self.spawn(|tx, _| {
+            let _ = tx.send(Msg::FontsScanned(crate::core::fonts::scan()));
+        });
     }
 
     pub(super) fn set_keymap(&mut self, preset: Preset) {
@@ -557,6 +608,8 @@ impl App {
         self.reindex();
         self.refresh_resources(true);
         self.prepare_language_server();
+        self.nuget.updates.clear();
+        self.check_nuget_updates();
     }
 
     pub(super) fn close_solution(&mut self) {
@@ -1603,6 +1656,47 @@ impl App {
         });
     }
 
+    /// Looks for newer versions of every package referenced by the solution.
+    pub(super) fn check_nuget_updates(&mut self) {
+        let Some(solution) = self.solution.clone() else { return };
+        if self.nuget.updates_busy {
+            return;
+        }
+        self.nuget.updates_busy = true;
+        self.spawn(move |tx, _| {
+            let all: Vec<(String, String)> = solution.projects.iter().flat_map(|p| p.packages.iter().filter_map(|r| Some((r.id.clone(), r.version.clone()?)))).collect();
+            let found = nuget::check_updates(&all);
+            let mut per_project: HashMap<PathBuf, Vec<nuget::PackageUpdate>> = HashMap::new();
+            for project in &solution.projects {
+                let list: Vec<nuget::PackageUpdate> = project
+                    .packages
+                    .iter()
+                    .filter_map(|r| found.iter().find(|u| u.id.eq_ignore_ascii_case(&r.id) && Some(&u.current) == r.version.as_ref()).cloned())
+                    .collect();
+                if !list.is_empty() {
+                    per_project.insert(project.path.clone(), list);
+                }
+            }
+            let _ = tx.send(Msg::NuGetUpdates(per_project));
+        });
+    }
+
+    pub(super) fn update_packages(&mut self, project: PathBuf, packages: Vec<(String, String)>) {
+        let title = if packages.len() == 1 { format!("Update {} to {}", packages[0].0, packages[0].1) } else { format!("Update {} packages", packages.len()) };
+        self.run_tool(&title, true, move |env, sink| {
+            let sink: std::sync::Arc<dyn Fn(&str, bool) + Send + Sync> = std::sync::Arc::from(sink);
+            for (id, version) in &packages {
+                let line_sink = sink.clone();
+                match nuget::add_package(env, &project, id, Some(version), &CancelToken::new(), move |line, error| line_sink(line, error))? {
+                    Some(0) => {}
+                    Some(code) => return Err(format!("dotnet add package {id} exited with code {code}.")),
+                    None => return Err("Cancelled.".into()),
+                }
+            }
+            Ok(())
+        });
+    }
+
     pub(super) fn search_nuget(&mut self) {
         self.nuget.generation += 1;
         self.nuget.busy = true;
@@ -1741,6 +1835,7 @@ impl App {
                             self.refresh_storage();
                             if reload_solution {
                                 self.reload_solution();
+                                self.check_nuget_updates();
                                 self.explorer.refresh();
                                 if let Some(lsp) = &self.lsp {
                                     let projects: Vec<PathBuf> = self.solution.iter().flat_map(|s| s.projects.iter().map(|p| p.path.clone())).collect();
@@ -1786,6 +1881,14 @@ impl App {
                 Msg::AiModels(result) => self.handle_ai_models(result),
                 Msg::AiTest(result) => self.handle_ai_test(result),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
+                Msg::NuGetUpdates(updates) => {
+                    self.nuget.updates_busy = false;
+                    self.nuget.updates = updates;
+                }
+                Msg::FontsScanned(fonts) => {
+                    self.fonts_scanning = false;
+                    self.system_fonts = Some(fonts);
+                }
                 Msg::DebugReady(result) => match result {
                     Ok((program, cwd)) => self.launch_debugger(program, cwd),
                     Err(error) => self.error(error),

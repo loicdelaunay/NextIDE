@@ -12,10 +12,23 @@ use super::widgets::{self, Btn};
 use crate::core::build::{BuildAction, Severity};
 use crate::core::db::keys;
 use crate::core::syntax::SymbolKind;
-use egui::{Align, Align2, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Sense, Ui, pos2, vec2};
+use egui::{Align, Align2, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use std::path::PathBuf;
 
 const QUICK_LIMIT: usize = 200;
+
+/// Commands of the editor tab context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabAction {
+    Close,
+    CloseOthers,
+    CloseRight,
+    CloseSaved,
+    CloseAll,
+    Save,
+    Reveal,
+    CopyPath,
+}
 
 /// A line of the "search everywhere" list.
 #[derive(Clone, Copy)]
@@ -52,31 +65,55 @@ impl eframe::App for App {
         egui::Panel::bottom("status-bar").exact_size(26.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| self.status_bar(ui, &th));
         egui::Panel::left("rail").exact_size(72.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.rail(ui, &th));
 
+        // Panels are rounded cards on the chrome colour, separated by gaps that can be dragged.
+        const GAP: f32 = 6.0;
         if self.side_open {
-            egui::Panel::left("side").default_size(self.db.setting_f32(keys::SIDE_WIDTH, 300.0)).size_range(220.0..=640.0).resizable(true).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container_low)).show(ui, |ui| {
-                ui.set_clip_rect(ui.max_rect());
-                match self.side {
+            egui::Panel::left("side").exact_size(self.side_width + GAP).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| {
+                let full = ui.max_rect();
+                let card = Rect::from_min_max(full.min, pos2(full.right() - GAP, full.bottom() - GAP));
+                let (delta, released) = widgets::sash(ui, &th, "side", Rect::from_min_max(pos2(card.right(), card.top()), pos2(full.right(), card.bottom())), true);
+                if delta != 0.0 {
+                    self.side_width = (self.side_width + delta).clamp(200.0, 700.0);
+                }
+                if released {
+                    self.db.set_setting(keys::SIDE_WIDTH, &self.side_width.to_string());
+                }
+                widgets::card_area(ui, card, c.surface_container_low, |ui| match self.side {
                     Side::Explorer => self.explorer_panel(ui),
                     Side::Search => self.search_panel(ui),
                     Side::NuGet => self.nuget_panel(ui),
+                });
+            });
+        }
+
+        egui::CentralPanel::default().frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| {
+            let full = ui.max_rect();
+            let right = full.right() - 8.0;
+            let bottom = full.bottom() - GAP;
+            let mut editor_rect = Rect::from_min_max(full.min, pos2(right, bottom));
+            if self.bottom_open {
+                let height = self.bottom_height.clamp(90.0, (full.height() - 140.0).max(90.0));
+                let tools = Rect::from_min_max(pos2(full.left(), bottom - height), pos2(right, bottom));
+                editor_rect.max.y = tools.top() - GAP;
+                let (delta, released) = widgets::sash(ui, &th, "bottom", Rect::from_min_max(pos2(full.left(), editor_rect.bottom()), pos2(right, tools.top())), false);
+                if delta != 0.0 {
+                    self.bottom_height = (height - delta).clamp(90.0, (full.height() - 140.0).max(90.0));
+                }
+                if released {
+                    self.db.set_setting(keys::BOTTOM_HEIGHT, &self.bottom_height.to_string());
+                }
+                widgets::card_area(ui, tools, c.surface_container_low, |ui| {
+                    self.bottom_tabs(ui, &th);
+                    self.bottom_panel(ui);
+                });
+            }
+            widgets::card_area(ui, editor_rect, c.surface, |ui| {
+                if self.docs.is_empty() {
+                    self.welcome(ui, &th);
+                } else {
+                    self.editor_area(ui, &th);
                 }
             });
-        }
-
-        if self.bottom_open {
-            egui::Panel::bottom("bottom").default_size(self.db.setting_f32(keys::BOTTOM_HEIGHT, 240.0)).size_range(120.0..=600.0).resizable(true).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container_low)).show(ui, |ui| {
-                ui.set_clip_rect(ui.max_rect());
-                self.bottom_tabs(ui, &th);
-                self.bottom_panel(ui);
-            });
-        }
-
-        egui::CentralPanel::default().frame(Frame::NONE.fill(c.surface)).show(ui, |ui| {
-            if self.docs.is_empty() {
-                self.welcome(ui, &th);
-            } else {
-                self.editor_area(ui, &th);
-            }
         });
 
         self.quick_open(ui, &th);
@@ -109,6 +146,55 @@ impl App {
         }
     }
 
+    /// Moves the tab at `from` so that it lands before the tab that was at `to`.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.docs.len() || to == from || to == from + 1 {
+            return;
+        }
+        let active_path = self.docs.get(self.active).map(|d| d.path.clone());
+        let doc = self.docs.remove(from);
+        let to = if to > from { to - 1 } else { to }.min(self.docs.len());
+        self.docs.insert(to, doc);
+        if let Some(path) = active_path {
+            self.active = self.docs.iter().position(|d| d.path == path).unwrap_or(0);
+        }
+    }
+
+    fn tab_action(&mut self, index: usize, action: TabAction) {
+        let Some(path) = self.docs.get(index).map(|d| d.path.clone()) else { return };
+        // Closing goes through `request_close_doc` so unsaved changes are confirmed one by one.
+        let close_where = |app: &mut Self, keep: &dyn Fn(usize, &super::editor::Doc) -> bool| {
+            let targets: Vec<PathBuf> = app.docs.iter().enumerate().filter(|(i, d)| !keep(*i, d)).map(|(_, d)| d.path.clone()).collect();
+            for target in targets.into_iter().rev() {
+                if let Some(position) = app.docs.iter().position(|d| d.path == target) {
+                    if app.docs[position].buffer.is_modified() {
+                        app.active = position;
+                        app.request_close_doc(position);
+                        return; // the confirmation dialog takes over
+                    }
+                    app.close_doc(position);
+                }
+            }
+        };
+        match action {
+            TabAction::Close => self.request_close_doc(index),
+            TabAction::CloseOthers => close_where(self, &|i, _| i == index),
+            TabAction::CloseRight => close_where(self, &|i, _| i <= index),
+            TabAction::CloseSaved => close_where(self, &|_, d| d.buffer.is_modified()),
+            TabAction::CloseAll => close_where(self, &|_, _| false),
+            TabAction::Save => self.save_doc(index),
+            TabAction::Reveal => {
+                self.explorer.reveal(&path);
+                self.side = Side::Explorer;
+                self.side_open = true;
+            }
+            TabAction::CopyPath => self.ctx.copy_text(path.to_string_lossy().to_string()),
+        }
+        if !self.docs.is_empty() {
+            self.active = self.active.min(self.docs.len() - 1);
+        }
+    }
+
     pub(super) fn pick_folder(&mut self) {
         if let Some(folder) = rfd::FileDialog::new().set_title("Open a solution folder").pick_folder() {
             self.open_solution(&folder);
@@ -135,9 +221,48 @@ impl App {
 
             self.menus(ui, th);
 
-            if let Some(solution) = &self.solution {
-                ui.add_space(8.0);
-                widgets::badge(ui, &solution.name, c.secondary_container, c.on_secondary_container);
+            // The solution name opens a quick project switcher.
+            ui.add_space(8.0);
+            let name = self.solution.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| "Open a project".to_string());
+            let switcher = widgets::chip(ui, th, Some(icons::ACCOUNT_TREE), &name, self.solution.is_some()).on_hover_text("Switch project");
+            let mut switch_to: Option<PathBuf> = None;
+            let mut switch_other: Option<&'static str> = None;
+            egui::Popup::menu(&switcher).width(360.0).show(|ui| {
+                ui.set_min_width(340.0);
+                widgets::section(ui, th, "Recent projects");
+                let current = self.solution.as_ref().map(|s| s.path.to_string_lossy().to_string());
+                let recents = self.db.recent_solutions(12);
+                if recents.is_empty() {
+                    widgets::text(ui, "   No recent project yet.", widgets::small(), c.outline);
+                }
+                for recent in recents {
+                    let exists = std::path::Path::new(&recent.path).exists();
+                    let is_current = current.as_deref() == Some(recent.path.as_str());
+                    let glyph = if is_current { icons::CHECK } else if recent.pinned { icons::PUSH_PIN } else { icons::HISTORY };
+                    let label = format!("{}   {}", recent.name, recent.path);
+                    if widgets::menu_item(ui, th, glyph, &label, "", exists && !is_current) {
+                        switch_to = Some(PathBuf::from(&recent.path));
+                    }
+                }
+                ui.separator();
+                if widgets::menu_item(ui, th, icons::FOLDER_OPEN, "Open folder…", "", true) {
+                    switch_other = Some("folder");
+                }
+                if widgets::menu_item(ui, th, icons::ACCOUNT_TREE, "Open solution or project…", "", true) {
+                    switch_other = Some("solution");
+                }
+                if widgets::menu_item(ui, th, icons::ADD, "New project…", "", true) {
+                    switch_other = Some("new");
+                }
+            });
+            if let Some(path) = switch_to {
+                self.open_solution(&path);
+            }
+            match switch_other {
+                Some("folder") => self.pick_folder(),
+                Some("solution") => self.pick_solution(),
+                Some("new") => self.dialog = Some(Dialog::new_project(self)),
+                _ => {}
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -235,18 +360,11 @@ impl App {
         let labels: std::collections::HashMap<Command, String> = Command::ALL.iter().map(|command| (*command, self.keymap.label(*command))).collect();
         let mut run: Option<Command> = None;
         let mut entry = |ui: &mut Ui, enabled: bool, text: &str, command: Command| {
-            if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(labels[&command].as_str())).clicked() {
-                ui.close();
+            if widgets::menu_item(ui, th, command.icon(), text, labels[&command].as_str(), enabled) {
                 run = Some(command);
             }
         };
-        let plain = |ui: &mut Ui, enabled: bool, text: &str| -> bool {
-            let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
-            if clicked {
-                ui.close();
-            }
-            clicked
-        };
+        let plain = |ui: &mut Ui, enabled: bool, glyph: &str, text: &str| -> bool { widgets::menu_item(ui, th, glyph, text, "", enabled) };
         let mut build: Option<BuildAction> = None;
         let mut other: Option<&'static str> = None;
 
@@ -254,7 +372,7 @@ impl App {
             ui.set_min_width(270.0);
             entry(ui, true, "New project…", Command::NewProject);
             entry(ui, true, "Open folder…", Command::OpenFolder);
-            if plain(ui, true, "Open solution or project…") {
+            if plain(ui, true, icons::ACCOUNT_TREE, "Open solution or project…") {
                 other = Some("open-solution");
             }
             ui.separator();
@@ -262,11 +380,11 @@ impl App {
             entry(ui, has_doc, "Save all", Command::SaveAll);
             entry(ui, has_doc, "Close tab", Command::CloseTab);
             ui.separator();
-            if plain(ui, has_solution, "Close solution") {
+            if plain(ui, has_solution, icons::CLOSE, "Close solution") {
                 other = Some("close-solution");
             }
             entry(ui, true, "Settings…", Command::Settings);
-            if plain(ui, true, "Exit") {
+            if plain(ui, true, icons::CANCEL, "Exit") {
                 other = Some("exit");
             }
         });
@@ -300,8 +418,13 @@ impl App {
             ui.set_min_width(270.0);
             let idle = has_solution && self.build_cancel.is_none();
             entry(ui, idle, "Build solution", Command::Build);
-            for (action, text) in [(BuildAction::Rebuild, "Rebuild solution"), (BuildAction::Clean, "Clean solution"), (BuildAction::Restore, "Restore NuGet packages"), (BuildAction::Test, "Run tests")] {
-                if plain(ui, idle, text) {
+            for (action, glyph, text) in [
+                (BuildAction::Rebuild, icons::REFRESH, "Rebuild solution"),
+                (BuildAction::Clean, icons::CLEANING_SERVICES, "Clean solution"),
+                (BuildAction::Restore, icons::DOWNLOAD, "Restore NuGet packages"),
+                (BuildAction::Test, icons::SCIENCE, "Run tests"),
+            ] {
+                if plain(ui, idle, glyph, text) {
                     build = Some(action);
                 }
             }
@@ -320,14 +443,15 @@ impl App {
         });
         ui.menu_button(title("Tools"), |ui| {
             ui.set_min_width(270.0);
-            for (id, text, enabled) in [
-                ("sdk", ".NET SDKs & tools", true),
-                ("nuget", "NuGet packages", has_solution),
-                ("reindex", "Rebuild the code index", has_solution),
-                ("restart-lsp", "Restart the language server", has_solution),
-                ("update", "Check for updates…", true),
+            for (id, glyph, text, enabled) in [
+                ("sdk", icons::DEPLOYED_CODE, "SDKs & tools", true),
+                ("ai", icons::AUTO_AWESOME, "AI assistance", true),
+                ("nuget", icons::PACKAGE_2, "NuGet packages", has_solution),
+                ("reindex", icons::DATABASE, "Rebuild the code index", has_solution),
+                ("restart-lsp", icons::RESTART_ALT, "Restart the language server", has_solution),
+                ("update", icons::SYSTEM_UPDATE_ALT, "Check for updates…", true),
             ] {
-                if plain(ui, enabled, text) {
+                if plain(ui, enabled, glyph, text) {
                     other = Some(id);
                 }
             }
@@ -347,6 +471,7 @@ impl App {
             }
             Some("exit") => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             Some("sdk") => self.open_settings(SettingsTab::Sdk),
+            Some("ai") => self.open_settings(SettingsTab::Ai),
             Some("nuget") => {
                 self.side = Side::NuGet;
                 self.side_open = true;
@@ -364,8 +489,19 @@ impl App {
         ui.add_space(8.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
+            let nuget_updates: usize = self.nuget.updates.values().map(Vec::len).sum();
             for (side, glyph, text) in [(Side::Explorer, icons::FOLDER, "Explorer"), (Side::Search, icons::SEARCH, "Search"), (Side::NuGet, icons::PACKAGE_2, "NuGet")] {
-                if widgets::rail_item(ui, th, glyph, text, self.side_open && self.side == side).clicked() {
+                let response = widgets::rail_item(ui, th, glyph, text, self.side_open && self.side == side);
+                if side == Side::NuGet && nuget_updates > 0 {
+                    // Small badge with the number of available updates (M3 "small badge").
+                    let center = pos2(response.rect.center().x + 14.0, response.rect.top() + 7.0);
+                    let label = if nuget_updates > 99 { "99+".to_string() } else { nuget_updates.to_string() };
+                    let width = (label.len() as f32 * 6.5 + 8.0).max(16.0);
+                    ui.painter().rect_filled(Rect::from_center_size(center, vec2(width, 16.0)), CornerRadius::same(8), th.c.error);
+                    ui.painter().text(center, Align2::CENTER_CENTER, label, widgets::label_small(), th.c.on_error);
+                }
+                let response = if side == Side::NuGet && nuget_updates > 0 { response.on_hover_text(format!("{nuget_updates} package update(s) available")) } else { response };
+                if response.clicked() {
                     if self.side_open && self.side == side {
                         self.side_open = false;
                     } else {
@@ -536,9 +672,13 @@ impl App {
         self.active = self.active.min(self.docs.len() - 1);
 
         // Tab strip.
-        let strip = Frame::NONE.fill(c.surface_container_low);
+        let strip = Frame::NONE.fill(c.surface_container_low).corner_radius(CornerRadius { nw: widgets::RADIUS_L, ne: widgets::RADIUS_L, sw: 0, se: 0 });
         let mut activate = None;
         let mut close = None;
+        let mut tab_rects: Vec<Rect> = Vec::new();
+        let mut drag_start: Option<usize> = None;
+        let mut drop_target: Option<(usize, usize)> = None;
+        let mut tab_action: Option<(usize, TabAction)> = None;
         strip.show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::ScrollArea::horizontal().id_salt("tabs").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -549,7 +689,14 @@ impl App {
                         let selected = index == self.active;
                         let font = widgets::body();
                         let name_width = ui.painter().layout_no_wrap(doc.name.clone(), font.clone(), c.on_surface).size().x;
-                        let (rect, response) = ui.allocate_exact_size(vec2(34.0 + name_width + 34.0, 38.0), Sense::click());
+                        let (rect, response) = ui.allocate_exact_size(vec2(34.0 + name_width + 34.0, 38.0), Sense::click_and_drag());
+                        tab_rects.push(rect);
+                        if response.drag_started() {
+                            drag_start = Some(index);
+                        }
+                        if self.tab_drag == Some(index) {
+                            ui.painter().rect_stroke(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, egui::Stroke::new(1.5, c.primary), egui::StrokeKind::Inside);
+                        }
                         let radius = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
                         if selected {
                             ui.painter().rect_filled(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), radius, c.surface);
@@ -585,11 +732,62 @@ impl App {
                         } else if response.clicked() {
                             activate = Some(index);
                         }
-                        response.on_hover_text(doc.path.display().to_string());
+                        let response = response.on_hover_text(doc.path.display().to_string());
+                        response.context_menu(|ui| {
+                            ui.set_min_width(220.0);
+                            for (glyph, text, action) in [
+                                (icons::CLOSE, "Close", TabAction::Close),
+                                (icons::TAB_CLOSE, "Close others", TabAction::CloseOthers),
+                                (icons::KEYBOARD_ARROW_RIGHT, "Close tabs to the right", TabAction::CloseRight),
+                                (icons::CLOSE_SMALL, "Close saved tabs", TabAction::CloseSaved),
+                                (icons::DELETE_SWEEP, "Close all", TabAction::CloseAll),
+                            ] {
+                                if widgets::menu_item(ui, th, glyph, text, "", true) {
+                                    tab_action = Some((index, action));
+                                }
+                            }
+                            ui.separator();
+                            if widgets::menu_item(ui, th, icons::SAVE, "Save", "", doc.buffer.is_modified()) {
+                                tab_action = Some((index, TabAction::Save));
+                            }
+                            if widgets::menu_item(ui, th, icons::ACCOUNT_TREE, "Reveal in explorer", "", true) {
+                                tab_action = Some((index, TabAction::Reveal));
+                            }
+                            if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy path", "", true) {
+                                tab_action = Some((index, TabAction::CopyPath));
+                            }
+                        });
+                    }
+                    // Drag a tab to reorder: a bar shows where it will land.
+                    if let (Some(from), Some(pointer)) = (self.tab_drag, ui.ctx().pointer_latest_pos()) {
+                        let target = tab_rects.iter().position(|r| pointer.x < r.center().x).unwrap_or(tab_rects.len());
+                        let x = tab_rects.get(target).map(|r| r.left()).or(tab_rects.last().map(|r| r.right()));
+                        if let (Some(x), Some(first)) = (x, tab_rects.first()) {
+                            if target != from && target != from + 1 {
+                                ui.painter().rect_filled(egui::Rect::from_min_max(pos2(x - 1.5, first.top() + 6.0), pos2(x + 1.5, first.bottom())), CornerRadius::same(2), c.primary);
+                            }
+                        }
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if ui.input(|i| i.pointer.any_released()) {
+                            drop_target = Some((from, target));
+                        }
                     }
                 });
             });
         });
+        if let Some(index) = drag_start {
+            self.tab_drag = Some(index);
+        }
+        if let Some((from, to)) = drop_target {
+            self.tab_drag = None;
+            self.move_tab(from, to);
+        }
+        if let Some((index, action)) = tab_action {
+            self.tab_action(index, action);
+            if self.docs.is_empty() {
+                return;
+            }
+        }
         if let Some(index) = activate {
             self.active = index;
             self.docs[index].request_focus = true;
@@ -695,6 +893,7 @@ impl App {
         let recents = self.db.recent_solutions(8);
         let mut open: Option<PathBuf> = None;
         let mut forget: Option<String> = None;
+        let mut pin: Option<(String, bool)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let width = ui.available_width().min(860.0);
             let margin = ((ui.available_width() - width) / 2.0).max(24.0);
@@ -742,6 +941,23 @@ impl App {
                         if response.hovered() || remove_response.hovered() {
                             widgets::paint_icon(ui, remove, icons::CLOSE, 16.0, if remove_response.hovered() { c.error } else { c.outline });
                         }
+                        response.context_menu(|ui| {
+                            if widgets::menu_item(ui, th, icons::FOLDER_OPEN, "Open", "", exists) {
+                                open = Some(PathBuf::from(&recent.path));
+                            }
+                            if widgets::menu_item(ui, th, icons::PUSH_PIN, if recent.pinned { "Unpin" } else { "Pin to the top" }, "", true) {
+                                pin = Some((recent.path.clone(), !recent.pinned));
+                            }
+                            if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy path", "", true) {
+                                ui.ctx().copy_text(recent.path.clone());
+                            }
+                            if widgets::menu_item(ui, th, icons::DELETE, "Remove from the list", "", true) {
+                                forget = Some(recent.path.clone());
+                            }
+                        });
+                        if recent.pinned {
+                            widgets::paint_icon(ui, egui::Rect::from_center_size(pos2(rect.right() - 54.0, rect.center().y), vec2(20.0, 20.0)), icons::PUSH_PIN, 15.0, c.primary);
+                        }
                         if remove_response.on_hover_text("Remove from the list").clicked() {
                             forget = Some(recent.path.clone());
                         } else if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -772,6 +988,9 @@ impl App {
         });
         if let Some(path) = forget {
             self.db.remove_recent(&path);
+        }
+        if let Some((path, pinned)) = pin {
+            self.db.set_recent_pinned(&path, pinned);
         }
         if let Some(path) = open {
             self.open_solution(&path);
@@ -1033,7 +1252,7 @@ impl App {
                             }
                             QuickRow::Action(i) => {
                                 let command = quick.actions[*i];
-                                widgets::paint_icon(ui, icon_rect, icons::BOLT, 18.0, if selected { fg } else { c.tertiary });
+                                widgets::paint_icon(ui, icon_rect, command.icon(), 18.0, if selected { fg } else { c.tertiary });
                                 widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() - 200.0, command.title(), widgets::label(), fg);
                                 let shortcut = self.keymap.label(command);
                                 if !shortcut.is_empty() {

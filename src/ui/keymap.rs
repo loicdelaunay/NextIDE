@@ -64,6 +64,50 @@ impl Command {
         (self as u8) >= (Command::Undo as u8)
     }
 
+    /// Icon shown next to the command in menus and in "search everywhere".
+    pub fn icon(self) -> &'static str {
+        use super::icons::*;
+        match self {
+            Command::Save | Command::SaveAll => SAVE,
+            Command::SearchEverywhere => SEARCH,
+            Command::FindInFiles => MANAGE_SEARCH,
+            Command::GoToLine => FORMAT_ALIGN_LEFT,
+            Command::Build => CONSTRUCTION,
+            Command::Run => PLAY_ARROW,
+            Command::Debug => BUG_REPORT,
+            Command::StepOver => ARROW_FORWARD,
+            Command::StepInto => ARROW_DOWNWARD,
+            Command::StepOut => ARROW_UPWARD,
+            Command::Stop => STOP,
+            Command::CloseTab => TAB_CLOSE,
+            Command::NextTab => KEYBOARD_ARROW_RIGHT,
+            Command::PreviousTab => KEYBOARD_ARROW_LEFT,
+            Command::NewProject => ADD,
+            Command::OpenFolder => FOLDER_OPEN,
+            Command::Settings => SETTINGS,
+            Command::ToggleExplorer => VIEW_SIDEBAR,
+            Command::ToggleToolWindows => DOCK_TO_BOTTOM,
+            Command::Undo => UNDO,
+            Command::Redo => REDO,
+            Command::SelectAll => SELECT_ALL,
+            Command::DuplicateLine => CONTENT_COPY,
+            Command::DeleteLine => DELETE,
+            Command::ToggleComment => COMMENT,
+            Command::MoveLineUp => ARROW_UPWARD,
+            Command::MoveLineDown => ARROW_DOWNWARD,
+            Command::Find => FIND_IN_PAGE,
+            Command::FindNext => ARROW_DOWNWARD,
+            Command::FindPrevious => ARROW_UPWARD,
+            Command::Complete => AUTO_AWESOME,
+            Command::ParameterInfo => INFO,
+            Command::Format => FORMAT_PAINT,
+            Command::GoToDefinition => OPEN_IN_NEW,
+            Command::FindUsages => MANAGE_SEARCH,
+            Command::Rename => EDIT_NOTE,
+            Command::ToggleBreakpoint => FIBER_MANUAL_RECORD,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Command::Save => "Save",

@@ -6,6 +6,7 @@ pub mod buffer;
 pub mod build;
 pub mod dap;
 pub mod db;
+pub mod fonts;
 pub mod index;
 pub mod lsp;
 pub mod nuget;
