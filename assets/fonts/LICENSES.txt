@@ -1,0 +1,10 @@
+Fonts bundled with NextIDE
+
+JetBrains Mono — Copyright 2020 The JetBrains Mono Project Authors.
+  SIL Open Font License 1.1 — https://openfontlicense.org
+
+Roboto — Copyright 2011 The Roboto Project Authors.
+  SIL Open Font License 1.1 — https://openfontlicense.org
+
+Material Symbols Rounded (subset) — Copyright Google LLC.
+  Apache License 2.0 — https://www.apache.org/licenses/LICENSE-2.0

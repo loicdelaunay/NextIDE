@@ -1,0 +1,549 @@
+//! Modal dialogs: missing resources, new project, rename, settings, confirmations.
+
+use super::app::App;
+use super::explorer::{class_template, project_icon};
+use super::icons;
+use super::theme::{self, Theme};
+use super::widgets::{self, Btn};
+use crate::core::db::keys;
+use crate::core::paths::format_size;
+use crate::core::sdk::{MissingResource, ResourceKind};
+use crate::core::templates::{self, NewProject, TEMPLATES};
+use egui::{Align, CornerRadius, Id, Key, Layout, Sense, Ui, pos2, vec2};
+use std::path::{Path, PathBuf};
+
+pub enum InputKind {
+    NewClass(PathBuf),
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    RenamePath(PathBuf),
+    GoToLine,
+}
+
+pub enum ConfirmAction {
+    CloseDoc(usize),
+    DeletePath(PathBuf),
+}
+
+pub struct NewProjectState {
+    pub category: &'static str,
+    pub template: usize,
+    pub name: String,
+    pub location: String,
+    pub framework: usize,
+    pub add_to_solution: bool,
+    pub focus: bool,
+}
+
+pub enum Dialog {
+    Resources { items: Vec<(MissingResource, bool)>, dont_ask: bool },
+    NewProject(NewProjectState),
+    Rename { path: PathBuf, at: usize, original: String, name: String, focus: bool },
+    Input { title: String, hint: String, value: String, kind: InputKind, focus: bool },
+    Confirm { title: String, message: String, confirm: String, action: ConfirmAction },
+    Settings,
+}
+
+impl Dialog {
+    pub fn resources(missing: &[MissingResource]) -> Self {
+        Self::Resources { items: missing.iter().cloned().map(|m| (m, true)).collect(), dont_ask: false }
+    }
+
+    pub fn rename(path: PathBuf, at: usize, original: String) -> Self {
+        Self::Rename { path, at, name: original.clone(), original, focus: true }
+    }
+
+    pub fn confirm_close(index: usize, name: &str) -> Self {
+        Self::Confirm {
+            title: "Unsaved changes".into(),
+            message: format!("{name} has unsaved changes. Close it and lose them?"),
+            confirm: "Discard changes".into(),
+            action: ConfirmAction::CloseDoc(index),
+        }
+    }
+
+    pub fn confirm_delete(path: &Path) -> Self {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("this item");
+        let what = if path.is_dir() { "the folder and everything in it" } else { "the file" };
+        Self::Confirm {
+            title: format!("Delete {name}?"),
+            message: format!("This permanently deletes {what} from disk."),
+            confirm: "Delete".into(),
+            action: ConfirmAction::DeletePath(path.to_path_buf()),
+        }
+    }
+
+    pub fn input(kind: InputKind) -> Self {
+        let (title, hint, value) = match &kind {
+            InputKind::NewClass(_) => ("New C# class", "Class name", String::new()),
+            InputKind::NewFile(_) => ("New file", "File name, e.g. appsettings.json", String::new()),
+            InputKind::NewFolder(_) => ("New folder", "Folder name", String::new()),
+            InputKind::RenamePath(path) => ("Rename", "New name", path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()),
+            InputKind::GoToLine => ("Go to line", "Line number", String::new()),
+        };
+        Self::Input { title: title.into(), hint: hint.into(), value, kind, focus: true }
+    }
+
+    pub fn new_project(app: &App) -> Self {
+        let location = app.solution.as_ref().map(|s| s.root.clone()).unwrap_or_else(|| app.paths.projects.clone());
+        // Default to the newest framework an installed SDK can build.
+        let newest = app.env.active().map(|i| i.sdks().iter().map(|s| s.major).max().unwrap_or(0)).unwrap_or(0);
+        let framework = templates::FRAMEWORKS.iter().position(|f| f.trim_start_matches("net").split('.').next().and_then(|v| v.parse::<u32>().ok()).map(|major| major <= newest).unwrap_or(false)).unwrap_or(1);
+        Self::NewProject(NewProjectState {
+            category: "General",
+            template: 0,
+            name: String::new(),
+            location: location.to_string_lossy().to_string(),
+            framework,
+            add_to_solution: app.solution.as_ref().map(|s| crate::core::project::is_solution_file(&s.path)).unwrap_or(false),
+            focus: true,
+        })
+    }
+}
+
+fn resource_icon(kind: &ResourceKind) -> &'static str {
+    match kind {
+        ResourceKind::Sdk => icons::DEPLOYED_CODE,
+        ResourceKind::Runtime | ResourceKind::AspNetCoreRuntime => icons::MEMORY,
+        ResourceKind::Workload => icons::EXTENSION,
+        ResourceKind::LanguageServer => icons::AUTO_AWESOME,
+    }
+}
+
+fn dialog_title(ui: &mut Ui, th: &Theme, glyph: &str, title: &str) {
+    ui.horizontal(|ui| {
+        widgets::icon(ui, glyph, 24.0, th.c.secondary);
+        ui.add_space(4.0);
+        widgets::text(ui, title, widgets::title_large(), th.c.on_surface);
+    });
+    ui.add_space(8.0);
+}
+
+impl App {
+    pub(super) fn show_dialog(&mut self, ui: &mut Ui) {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        let th = self.th.clone();
+        let c = th.c;
+        let mut keep = true;
+
+        let modal = egui::Modal::new(Id::unique("nextide-dialog")).frame(widgets::dialog_frame(&th)).backdrop_color(Theme::alpha(egui::Color32::BLACK, if th.dark { 0.6 } else { 0.4 })).show(ui.ctx(), |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            match &mut dialog {
+                Dialog::Resources { items, dont_ask } => {
+                    ui.set_width(560.0);
+                    dialog_title(ui, &th, icons::CLOUD_DOWNLOAD, "Resources needed");
+                    let workspace = self.paths.root.display().to_string();
+                    ui.add(egui::Label::new(egui::RichText::new(format!("This solution needs components that are not on this machine. NextIDE can download them into its workspace folder:\n{workspace}")).font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add_space(4.0);
+                    for (resource, checked) in items.iter_mut() {
+                        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, CornerRadius::same(widgets::RADIUS_M), if *checked { c.surface_container_highest } else { c.surface_container });
+                        if response.hovered() {
+                            painter.rect_filled(rect, CornerRadius::same(widgets::RADIUS_M), th.hover());
+                        }
+                        let box_glyph = if *checked { icons::CHECK_BOX } else { icons::CHECK_BOX_OUTLINE_BLANK };
+                        painter.text(pos2(rect.left() + 24.0, rect.center().y), egui::Align2::CENTER_CENTER, box_glyph, widgets::icon_font(22.0), if *checked { c.primary } else { c.outline });
+                        painter.text(pos2(rect.left() + 58.0, rect.center().y), egui::Align2::CENTER_CENTER, resource_icon(&resource.kind), widgets::icon_font(22.0), c.secondary);
+                        painter.text(pos2(rect.left() + 82.0, rect.top() + 19.0), egui::Align2::LEFT_CENTER, &resource.title, widgets::title(), c.on_surface);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 82.0, rect.top() + 40.0), rect.width() - 94.0, &resource.reason, widgets::small(), c.on_surface_variant);
+                        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&resource.reason).clicked() {
+                            *checked = !*checked;
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        widgets::switch(ui, &th, dont_ask);
+                        widgets::text(ui, "Don't ask again for these", widgets::body(), c.on_surface_variant);
+                    });
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let chosen: Vec<MissingResource> = items.iter().filter(|(_, checked)| *checked).map(|(m, _)| m.clone()).collect();
+                        ui.add_enabled_ui(!chosen.is_empty(), |ui| {
+                            if widgets::button(ui, &th, Btn::Filled, Some(icons::DOWNLOAD), "Download into workspace").clicked() {
+                                self.install_resources(&chosen);
+                                keep = false;
+                            }
+                        });
+                        if widgets::button(ui, &th, Btn::Text, None, "Not now").clicked() {
+                            keep = false;
+                        }
+                        if !keep && *dont_ask {
+                            let keys_text = items.iter().map(|(m, _)| m.key()).collect::<Vec<_>>().join("|");
+                            self.db.set_setting(keys::DISMISSED_RESOURCES, &keys_text);
+                        }
+                    });
+                }
+
+                Dialog::NewProject(state) => {
+                    ui.set_width(760.0);
+                    dialog_title(ui, &th, icons::ROCKET_LAUNCH, "New project");
+                    ui.horizontal(|ui| {
+                        for category in templates::categories() {
+                            if widgets::chip(ui, &th, None, category, state.category == category).clicked() {
+                                state.category = category;
+                                state.template = TEMPLATES.iter().position(|t| t.category == category).unwrap_or(0);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().max_height(236.0).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (index, template) in TEMPLATES.iter().enumerate().filter(|(_, t)| t.category == state.category) {
+                            let (rect, response) = widgets::row(ui, &th, ("template", template.id), 52.0, state.template == index);
+                            let fg = if state.template == index { c.on_secondary_container } else { c.on_surface };
+                            ui.painter().text(pos2(rect.left() + 30.0, rect.center().y), egui::Align2::CENTER_CENTER, project_icon(template.kind), widgets::icon_font(24.0), if state.template == index { fg } else { c.primary });
+                            ui.painter().text(pos2(rect.left() + 58.0, rect.top() + 17.0), egui::Align2::LEFT_CENTER, template.title, widgets::title(), fg);
+                            ui.painter().text(pos2(rect.left() + 58.0, rect.top() + 36.0), egui::Align2::LEFT_CENTER, template.description, widgets::small(), Theme::alpha(fg, 0.75));
+                            if let Some(workload) = template.workload {
+                                widgets::paint_badge(ui, pos2(rect.right() - 16.0, rect.center().y), &format!("needs {workload} workload"), c.tertiary_container, c.on_tertiary_container);
+                            }
+                            if response.clicked() {
+                                state.template = index;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            widgets::text(ui, "Project name", widgets::label_small(), c.on_surface_variant);
+                            let response = widgets::text_field(ui, &th, &mut state.name, "MyApp", None, 300.0, false);
+                            if state.focus {
+                                response.request_focus();
+                                state.focus = false;
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            widgets::text(ui, "Target framework", widgets::label_small(), c.on_surface_variant);
+                            let options: Vec<(&str, &str)> = templates::FRAMEWORKS.iter().map(|f| ("", *f)).collect();
+                            if let Some(clicked) = widgets::segmented(ui, &th, &options, state.framework) {
+                                state.framework = clicked;
+                            }
+                        });
+                    });
+                    let in_solution = self.solution.as_ref().filter(|s| crate::core::project::is_solution_file(&s.path)).cloned();
+                    if let Some(solution) = &in_solution {
+                        ui.horizontal(|ui| {
+                            widgets::switch(ui, &th, &mut state.add_to_solution);
+                            widgets::text(ui, format!("Add to solution '{}'", solution.name), widgets::body(), c.on_surface);
+                        });
+                    }
+                    if in_solution.is_none() || !state.add_to_solution {
+                        widgets::text(ui, "Location", widgets::label_small(), c.on_surface_variant);
+                        ui.horizontal(|ui| {
+                            widgets::text_field(ui, &th, &mut state.location, "Folder", Some(icons::FOLDER), 560.0, false);
+                            if widgets::button(ui, &th, Btn::Tonal, None, "Browse…").clicked() {
+                                if let Some(folder) = rfd::FileDialog::new().set_directory(&state.location).pick_folder() {
+                                    state.location = folder.to_string_lossy().to_string();
+                                }
+                            }
+                        });
+                    }
+
+                    let template = TEMPLATES[state.template].clone();
+                    let framework = templates::FRAMEWORKS[state.framework];
+                    let name_error = (!state.name.is_empty()).then(|| templates::validate_name(&state.name)).flatten();
+                    let major: u32 = framework.trim_start_matches("net").split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let newest_sdk = self.env.active().map(|i| i.sdks().iter().map(|s| s.major).max().unwrap_or(0)).unwrap_or(0);
+                    let warning = if let Some(error) = name_error {
+                        Some(error.to_string())
+                    } else if newest_sdk == 0 {
+                        Some("No .NET SDK is installed yet — install one from the SDK panel first.".to_string())
+                    } else if major > newest_sdk {
+                        Some(format!("{framework} needs the .NET {major} SDK (newest installed: {newest_sdk}). Install it from the SDK panel."))
+                    } else {
+                        None
+                    };
+                    if let Some(warning) = &warning {
+                        ui.horizontal(|ui| {
+                            widgets::icon(ui, icons::WARNING, 16.0, c.error);
+                            widgets::text(ui, warning, widgets::small(), c.error);
+                        });
+                    }
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ready = warning.is_none() && templates::validate_name(&state.name).is_none() && !state.location.trim().is_empty();
+                        ui.add_enabled_ui(ready, |ui| {
+                            if widgets::button(ui, &th, Btn::Filled, Some(icons::ADD), "Create").clicked() {
+                                let add_to = in_solution.as_ref().filter(|_| state.add_to_solution).map(|s| s.path.clone());
+                                self.create_project(NewProject {
+                                    template,
+                                    name: state.name.trim().to_string(),
+                                    location: PathBuf::from(state.location.trim()),
+                                    framework: framework.to_string(),
+                                    create_solution: add_to.is_none(),
+                                    add_to_solution: add_to,
+                                });
+                                keep = false;
+                            }
+                        });
+                        if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+
+                Dialog::Rename { path, at, original, name, focus } => {
+                    ui.set_width(420.0);
+                    dialog_title(ui, &th, icons::EDIT, &format!("Rename '{original}'"));
+                    widgets::text(ui, "Every usage in the solution is updated.", widgets::body(), c.on_surface_variant);
+                    let response = widgets::text_field(ui, &th, name, "New name", None, 0.0, false);
+                    if *focus {
+                        response.request_focus();
+                        *focus = false;
+                    }
+                    let valid = !name.trim().is_empty() && name != original && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '@') && !name.chars().next().map(|ch| ch.is_ascii_digit()).unwrap_or(true);
+                    let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let clicked = ui.add_enabled_ui(valid, |ui| widgets::button(ui, &th, Btn::Filled, None, "Rename").clicked()).inner;
+                        if (clicked || enter) && valid {
+                            self.rename_symbol(path, *at, name.trim());
+                            keep = false;
+                        }
+                        if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+
+                Dialog::Input { title, hint, value, kind, focus } => {
+                    ui.set_width(420.0);
+                    dialog_title(ui, &th, icons::EDIT, title);
+                    let response = widgets::text_field(ui, &th, value, hint, None, 0.0, false);
+                    if *focus {
+                        response.request_focus();
+                        *focus = false;
+                    }
+                    let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let valid = !value.trim().is_empty() && !value.contains(['/', '\\']);
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let clicked = ui.add_enabled_ui(valid, |ui| widgets::button(ui, &th, Btn::Filled, None, "OK").clicked()).inner;
+                        if (clicked || enter) && valid {
+                            self.apply_input(kind, value.trim());
+                            keep = false;
+                        }
+                        if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+
+                Dialog::Confirm { title, message, confirm, action } => {
+                    ui.set_width(400.0);
+                    dialog_title(ui, &th, icons::WARNING, title);
+                    ui.add(egui::Label::new(egui::RichText::new(message.as_str()).font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(ui, &th, Btn::Danger, None, confirm).clicked() {
+                            match action {
+                                ConfirmAction::CloseDoc(index) => self.close_doc(*index),
+                                ConfirmAction::DeletePath(path) => {
+                                    let result = if path.is_dir() { std::fs::remove_dir_all(&*path) } else { std::fs::remove_file(&*path) };
+                                    match result {
+                                        Ok(()) => {
+                                            while let Some(index) = self.docs.iter().position(|d| d.path.starts_with(&*path)) {
+                                                self.close_doc(index);
+                                            }
+                                            self.files_changed(std::slice::from_ref(path));
+                                        }
+                                        Err(error) => self.error(format!("Could not delete: {error}")),
+                                    }
+                                }
+                            }
+                            keep = false;
+                        }
+                        if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+
+                Dialog::Settings => {
+                    ui.set_width(560.0);
+                    dialog_title(ui, &th, icons::SETTINGS, "Settings");
+                    self.settings_content(ui, &th);
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(ui, &th, Btn::Filled, None, "Done").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+            }
+        });
+
+        if modal.should_close() {
+            keep = false;
+        }
+        if keep && self.dialog.is_none() {
+            self.dialog = Some(dialog);
+        }
+    }
+
+    fn settings_content(&mut self, ui: &mut Ui, th: &Theme) {
+        let c = th.c;
+        let setting_row = |ui: &mut Ui, title: &str, detail: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(270.0);
+                    widgets::text(ui, title, widgets::label(), c.on_surface);
+                    if !detail.is_empty() {
+                        ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
+            });
+            ui.add_space(4.0);
+        };
+
+        widgets::text(ui, "APPEARANCE", widgets::label_small(), c.primary);
+        let mut dark = th.dark;
+        setting_row(ui, "Theme", "Material Design 3 dynamic colour, light or dark.", &mut |ui| {
+            if let Some(clicked) = widgets::segmented(ui, th, &[(icons::LIGHT_MODE, "Light"), (icons::DARK_MODE, "Dark")], usize::from(dark)) {
+                dark = clicked == 1;
+            }
+        });
+        let mut seed = th.seed;
+        setting_row(ui, "Accent colour", "Every colour of the interface is derived from this seed.", &mut |ui| {
+            for (name, hex) in theme::SEED_PRESETS.iter().rev() {
+                let color = theme::parse_hex(hex).unwrap_or(seed);
+                let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                ui.painter().circle_filled(rect.center(), 11.0, color);
+                if color == seed {
+                    ui.painter().circle_stroke(rect.center(), 13.0, egui::Stroke::new(2.0, c.on_surface));
+                }
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*name).clicked() {
+                    seed = color;
+                }
+            }
+        });
+        if dark != th.dark || seed != th.seed {
+            self.set_theme(seed, dark);
+        }
+
+        let mut scale = self.db.setting_f32(keys::UI_SCALE, 1.0);
+        setting_row(ui, "Interface scale", "", &mut |ui| {
+            let options = [("", "90%"), ("", "100%"), ("", "110%"), ("", "125%"), ("", "150%")];
+            let values = [0.9, 1.0, 1.1, 1.25, 1.5];
+            let selected = values.iter().position(|v| (v - scale).abs() < 0.01).unwrap_or(1);
+            if let Some(clicked) = widgets::segmented(ui, th, &options, selected) {
+                scale = values[clicked];
+            }
+        });
+        if (scale - self.db.setting_f32(keys::UI_SCALE, 1.0)).abs() > 0.001 {
+            self.db.set_setting(keys::UI_SCALE, &scale.to_string());
+            self.ctx.set_zoom_factor(scale);
+        }
+
+        ui.add_space(4.0);
+        widgets::text(ui, "EDITOR", widgets::label_small(), c.primary);
+        let mut size = self.th.editor_font_size;
+        setting_row(ui, "Font size", "JetBrains Mono", &mut |ui| {
+            if widgets::icon_button(ui, th, icons::ADD, "Larger").clicked() {
+                size = (size + 0.5).min(28.0);
+            }
+            widgets::text(ui, format!("{size:.1}"), widgets::mono(13.0), c.on_surface);
+            if widgets::icon_button(ui, th, icons::REMOVE, "Smaller").clicked() {
+                size = (size - 0.5).max(9.0);
+            }
+        });
+        if size != self.th.editor_font_size {
+            self.th.editor_font_size = size;
+            self.db.set_setting(keys::EDITOR_FONT_SIZE, &size.to_string());
+        }
+        let mut format_on_save = self.db.setting_bool(keys::EDITOR_FORMAT_ON_SAVE, false);
+        setting_row(ui, "Format on save", "Reformat C# files with the language server before saving.", &mut |ui| {
+            widgets::switch(ui, th, &mut format_on_save);
+        });
+        self.db.set_setting_bool(keys::EDITOR_FORMAT_ON_SAVE, format_on_save);
+
+        ui.add_space(4.0);
+        widgets::text(ui, "ENVIRONMENT", widgets::label_small(), c.primary);
+        let mut prefer = self.env.prefer_workspace;
+        setting_row(ui, "Prefer the workspace SDK", "Use the .NET SDK downloaded next to NextIDE rather than a system-wide installation.", &mut |ui| {
+            widgets::switch(ui, th, &mut prefer);
+        });
+        if prefer != self.env.prefer_workspace {
+            self.env.prefer_workspace = prefer;
+            self.db.set_setting_bool(keys::PREFER_WORKSPACE_SDK, prefer);
+            self.refresh_resources(false);
+        }
+        let mut reopen = self.db.setting_bool(keys::REOPEN_LAST, true);
+        setting_row(ui, "Reopen the last solution on startup", "", &mut |ui| {
+            widgets::switch(ui, th, &mut reopen);
+        });
+        self.db.set_setting_bool(keys::REOPEN_LAST, reopen);
+
+        ui.add_space(4.0);
+        let database_size = std::fs::metadata(self.db.path()).map(|m| m.len()).unwrap_or(0);
+        ui.add(egui::Label::new(egui::RichText::new(format!("Workspace: {}\nDatabase: {} ({})", self.paths.root.display(), self.db.path().display(), format_size(database_size))).font(widgets::small()).color(c.outline)).wrap());
+    }
+
+    fn apply_input(&mut self, kind: &InputKind, value: &str) {
+        match kind {
+            InputKind::GoToLine => {
+                if let (Ok(line), Some(doc)) = (value.parse::<usize>(), self.active_doc()) {
+                    doc.goto(line.max(1), 0, 0);
+                }
+            }
+            InputKind::NewFolder(directory) => {
+                let path = directory.join(value);
+                match std::fs::create_dir_all(&path) {
+                    Ok(()) => self.files_changed(&[path]),
+                    Err(error) => self.error(format!("Could not create the folder: {error}")),
+                }
+            }
+            InputKind::NewClass(directory) | InputKind::NewFile(directory) => {
+                let is_class = matches!(kind, InputKind::NewClass(_));
+                let name = value.trim_end_matches(".cs");
+                let (file_name, content) = if is_class {
+                    (format!("{name}.cs"), class_template(self.solution.as_deref(), directory, name))
+                } else {
+                    (value.to_string(), String::new())
+                };
+                let path = directory.join(file_name);
+                if path.exists() {
+                    self.error(format!("{} already exists.", path.display()));
+                    return;
+                }
+                match std::fs::write(&path, content) {
+                    Ok(()) => {
+                        self.files_changed(std::slice::from_ref(&path));
+                        self.explorer.reveal(&path);
+                        self.open_file(&path);
+                        if is_class {
+                            if let Some(doc) = self.active_doc() {
+                                doc.goto(5, 0, 0);
+                            }
+                        }
+                    }
+                    Err(error) => self.error(format!("Could not create the file: {error}")),
+                }
+            }
+            InputKind::RenamePath(path) => {
+                let target = path.with_file_name(value);
+                if target.exists() {
+                    self.error(format!("{value} already exists."));
+                    return;
+                }
+                match std::fs::rename(path, &target) {
+                    Ok(()) => {
+                        for doc in self.docs.iter_mut().filter(|d| d.path.starts_with(path)) {
+                            if let Ok(relative) = doc.path.strip_prefix(path) {
+                                let new_path = if relative.as_os_str().is_empty() { target.clone() } else { target.join(relative) };
+                                doc.name = new_path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                                doc.path = new_path;
+                                doc.synced_version = None;
+                            }
+                        }
+                        self.files_changed(&[path.clone(), target]);
+                    }
+                    Err(error) => self.error(format!("Could not rename: {error}")),
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1446 @@
+//! Application state and behaviour: solutions, documents, background jobs, the language
+//! server session. Painting lives in `shell`, `explorer`, `panels` and `dialogs`.
+
+use super::dialogs::Dialog;
+use super::editor::{Doc, EditorAction, Hover};
+use super::explorer::Explorer;
+use super::theme::{self, Theme};
+use crate::core::build::{self, BuildAction, BuildResult, Diagnostic, OutputKind, Severity};
+use crate::core::db::{Database, SavedTab, keys};
+use crate::core::index::{CodeIndex, FileHit, IndexStats, SymbolHit, TextHit, TextSearchOptions};
+use crate::core::lsp::{self, LspClient, LspEvent, LspLaunch, LspPosition};
+use crate::core::nuget::{self, Package};
+use crate::core::paths::WorkspacePaths;
+use crate::core::process::CancelToken;
+use crate::core::project::Solution;
+use crate::core::sdk::{self, Channel, Component, DotnetEnv, InstallProgress, MissingResource, ResourceKind};
+use crate::core::templates::{self, NewProject};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Explorer,
+    Search,
+    NuGet,
+    Sdk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bottom {
+    Problems,
+    Build,
+    Run,
+    Usages,
+    Tools,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Log {
+    Build,
+    Run,
+    Tools,
+}
+
+/// Results of background work, delivered to the UI thread.
+pub enum Msg {
+    Output(Log, String, OutputKind),
+    BuildFinished(Result<BuildResult, String>),
+    RunFinished(Result<Option<i32>, String>),
+    IndexProgress(usize, usize),
+    IndexDone(Result<IndexStats, String>),
+    SearchResults(u64, Vec<TextHit>),
+    Channels(Result<Vec<Channel>, String>),
+    InstallProgress(String, InstallProgress),
+    InstallDone(String, Result<(), String>),
+    Workloads(Vec<String>),
+    NuGetResults(u64, Result<Vec<Package>, String>),
+    ToolDone { title: String, result: Result<(), String>, reload_solution: bool },
+    ProjectCreated(Result<PathBuf, String>),
+    Restored(Result<(), String>),
+    StorageSizes(Vec<(String, String, u64)>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LspState {
+    /// Not running; the text explains why (no SDK, server not installed…).
+    Off(String),
+    Starting,
+    Loading,
+    Ready,
+}
+
+enum Pending {
+    Completion { path: PathBuf, version: u64 },
+    Hover { path: PathBuf, at: usize },
+    Signature { path: PathBuf },
+    Definition,
+    References,
+    Rename,
+    Format { path: PathBuf, version: u64, save: bool },
+}
+
+#[derive(Default)]
+pub struct SearchPanel {
+    pub query: String,
+    pub options: TextSearchOptions,
+    pub results: Vec<TextHit>,
+    pub generation: u64,
+    pub busy: bool,
+    pub searched: String,
+    pub focus: bool,
+}
+
+#[derive(Default)]
+pub struct QuickOpen {
+    pub query: String,
+    pub files: Vec<FileHit>,
+    pub symbols: Vec<SymbolHit>,
+    pub selected: usize,
+    pub searched: Option<String>,
+    pub focus: bool,
+}
+
+#[derive(Default)]
+pub struct SdkPanel {
+    pub channels: Option<Result<Vec<Channel>, String>>,
+    pub loading: bool,
+    pub installs: HashMap<String, InstallProgress>,
+    pub workloads: Option<Vec<String>>,
+    pub busy_tool: Option<String>,
+    pub sizes: Vec<(String, String, u64)>,
+}
+
+#[derive(Default)]
+pub struct NuGetPanel {
+    pub query: String,
+    pub results: Option<Result<Vec<Package>, String>>,
+    pub busy: bool,
+    pub generation: u64,
+    pub project: usize,
+    pub prerelease: bool,
+    pub searched: String,
+}
+
+/// A location listed in the Usages tool window.
+#[derive(Debug, Clone)]
+pub struct Usage {
+    pub path: PathBuf,
+    pub line: usize,
+    pub column: usize,
+    pub length: usize,
+    pub text: String,
+}
+
+pub struct Snackbar {
+    pub text: String,
+    pub until: f64,
+    pub severity: Option<Severity>,
+}
+
+/// Options for scripted start-up (command line): used for screenshots and smoke tests.
+#[derive(Debug, Clone, Default)]
+pub struct Startup {
+    pub open: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
+    pub goto: Option<(usize, usize)>,
+    pub side: Option<String>,
+    pub bottom: Option<String>,
+    pub dialog: Option<String>,
+    pub quick: Option<String>,
+    pub search: Option<String>,
+    pub type_text: Option<String>,
+    pub build: bool,
+    pub light: bool,
+    pub seed: Option<String>,
+    pub screenshot: Option<PathBuf>,
+    pub wait: f64,
+}
+
+pub struct App {
+    pub(super) paths: WorkspacePaths,
+    pub(super) db: Database,
+    pub(super) index: CodeIndex,
+    pub(super) env: DotnetEnv,
+    pub(super) th: Theme,
+    pub(super) ctx: egui::Context,
+    pub(super) tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+
+    pub(super) solution: Option<Arc<Solution>>,
+    pub(super) explorer: Explorer,
+    pub(super) docs: Vec<Doc>,
+    pub(super) active: usize,
+
+    pub(super) side: Side,
+    pub(super) side_open: bool,
+    pub(super) bottom: Bottom,
+    pub(super) bottom_open: bool,
+
+    pub(super) build_log: Vec<(String, OutputKind)>,
+    pub(super) run_log: Vec<(String, OutputKind)>,
+    pub(super) tools_log: Vec<(String, OutputKind)>,
+    pub(super) build_diagnostics: Vec<Diagnostic>,
+    pub(super) build_cancel: Option<CancelToken>,
+    pub(super) run_cancel: Option<CancelToken>,
+    pub(super) configuration: String,
+    pub(super) startup_project: Option<PathBuf>,
+
+    pub(super) lsp: Option<LspClient>,
+    pub(super) lsp_state: LspState,
+    pub(super) lsp_status: String,
+    pending: HashMap<i64, Pending>,
+    restoring: bool,
+
+    pub(super) search: SearchPanel,
+    pub(super) quick: Option<QuickOpen>,
+    pub(super) sdk: SdkPanel,
+    pub(super) nuget: NuGetPanel,
+    pub(super) usages: (String, Vec<Usage>),
+    pub(super) missing: Vec<MissingResource>,
+    pub(super) dialog: Option<Dialog>,
+    pub(super) snackbar: Option<Snackbar>,
+    pub(super) index_progress: Option<(usize, usize)>,
+    pub(super) index_stats: Option<IndexStats>,
+    index_cancel: Arc<AtomicBool>,
+
+    pub(super) startup: Startup,
+    pub(super) started_at: Option<f64>,
+    pub(super) screenshot_requested: bool,
+    pub(super) screenshot_done: Arc<AtomicBool>,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, paths: WorkspacePaths, startup: Startup) -> Result<Self, String> {
+        paths.ensure_created().map_err(|e| format!("Cannot create the workspace folder {}: {e}", paths.root.display()))?;
+        let db = Database::open(&paths.database)?;
+        let mut env = DotnetEnv::new(paths.clone());
+        env.prefer_workspace = db.setting_bool(keys::PREFER_WORKSPACE_SDK, true);
+
+        let seed = startup.seed.clone().unwrap_or_else(|| db.setting_or(keys::THEME_SEED, theme::DEFAULT_SEED));
+        let dark = if startup.light { false } else { db.setting_bool(keys::THEME_DARK, true) };
+        let mut th = Theme::new(theme::parse_hex(&seed).unwrap_or(egui::Color32::from_rgb(0x67, 0x50, 0xA4)), dark);
+        th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(9.0, 28.0);
+        theme::install_fonts(ctx);
+        th.apply(ctx);
+        ctx.set_zoom_factor(db.setting_f32(keys::UI_SCALE, 1.0).clamp(0.75, 2.0));
+
+        let (tx, rx) = unbounded();
+        let mut app = Self {
+            index: CodeIndex::new(db.clone()),
+            configuration: db.setting_or(keys::BUILD_CONFIGURATION, "Debug"),
+            env,
+            th,
+            ctx: ctx.clone(),
+            tx,
+            rx,
+            solution: None,
+            explorer: Explorer::default(),
+            docs: vec![],
+            active: 0,
+            side: Side::Explorer,
+            side_open: true,
+            bottom: Bottom::Problems,
+            bottom_open: false,
+            build_log: vec![],
+            run_log: vec![],
+            tools_log: vec![],
+            build_diagnostics: vec![],
+            build_cancel: None,
+            run_cancel: None,
+            startup_project: None,
+            lsp: None,
+            lsp_state: LspState::Off("No solution is open.".into()),
+            lsp_status: String::new(),
+            pending: HashMap::new(),
+            restoring: false,
+            search: SearchPanel::default(),
+            quick: None,
+            sdk: SdkPanel::default(),
+            nuget: NuGetPanel::default(),
+            usages: (String::new(), vec![]),
+            missing: vec![],
+            dialog: None,
+            snackbar: None,
+            index_progress: None,
+            index_stats: None,
+            index_cancel: Arc::new(AtomicBool::new(false)),
+            started_at: None,
+            screenshot_requested: false,
+            screenshot_done: Arc::new(AtomicBool::new(false)),
+            startup: startup.clone(),
+            paths,
+            db,
+        };
+
+        let to_open = startup.open.clone().or_else(|| {
+            app.db.setting_bool(keys::REOPEN_LAST, true).then(|| app.db.setting(keys::LAST_SOLUTION)).flatten().map(PathBuf::from).filter(|p| p.exists())
+        });
+        if let Some(path) = to_open {
+            app.open_solution(&path);
+        }
+        for file in &startup.files {
+            app.open_file(file);
+        }
+        if let (Some((line, column)), Some(doc)) = (startup.goto, app.docs.get_mut(app.active)) {
+            doc.goto(line, column, 0);
+        }
+        Ok(app)
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    pub(super) fn spawn(&self, work: impl FnOnce(&Sender<Msg>, &egui::Context) + Send + 'static) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            work(&tx, &ctx);
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn toast(&mut self, text: impl Into<String>, severity: Option<Severity>) {
+        let now = self.ctx.input(|i| i.time);
+        self.snackbar = Some(Snackbar { text: text.into(), until: now + 5.0, severity });
+    }
+
+    pub(super) fn error(&mut self, text: impl Into<String>) {
+        self.toast(text, Some(Severity::Error));
+    }
+
+    pub(super) fn active_doc(&mut self) -> Option<&mut Doc> {
+        self.docs.get_mut(self.active)
+    }
+
+    pub(super) fn set_theme(&mut self, seed: egui::Color32, dark: bool) {
+        let size = self.th.editor_font_size;
+        self.th = Theme::new(seed, dark);
+        self.th.editor_font_size = size;
+        self.th.apply(&self.ctx);
+        self.db.set_setting(keys::THEME_SEED, &theme::to_hex(seed));
+        self.db.set_setting_bool(keys::THEME_DARK, dark);
+    }
+
+    pub(super) fn log(&mut self, log: Log) -> &mut Vec<(String, OutputKind)> {
+        match log {
+            Log::Build => &mut self.build_log,
+            Log::Run => &mut self.run_log,
+            Log::Tools => &mut self.tools_log,
+        }
+    }
+
+    // ---------------------------------------------------------------- solutions
+
+    pub fn open_solution(&mut self, path: &Path) {
+        let solution = match Solution::load(path) {
+            Ok(solution) => Arc::new(solution),
+            Err(error) => {
+                self.error(error);
+                return;
+            }
+        };
+        self.close_solution();
+        self.db.touch_recent(&solution.path.to_string_lossy(), &solution.name);
+        self.db.set_setting(keys::LAST_SOLUTION, &solution.path.to_string_lossy());
+        self.explorer = Explorer::for_solution(&solution);
+        self.startup_project = solution.projects.iter().find(|p| p.is_runnable()).map(|p| p.path.clone());
+        self.side = Side::Explorer;
+        self.side_open = true;
+        self.solution = Some(solution.clone());
+
+        // Restore the tabs that were open last time.
+        let tabs = self.db.load_tabs(&solution.path.to_string_lossy());
+        let mut active_path = None;
+        for tab in tabs {
+            let path = PathBuf::from(&tab.path);
+            if path.is_file() && self.open_file(&path) {
+                if let Some(doc) = self.docs.last_mut() {
+                    doc.sel = crate::core::buffer::Selection::caret(tab.caret.min(doc.buffer.len_chars()));
+                    doc.reveal = true;
+                }
+                if tab.active {
+                    active_path = Some(path);
+                }
+            }
+        }
+        if let Some(path) = active_path {
+            self.active = self.docs.iter().position(|d| d.path == path).unwrap_or(0);
+        }
+
+        self.reindex();
+        self.refresh_resources(true);
+        self.prepare_language_server();
+    }
+
+    pub(super) fn close_solution(&mut self) {
+        self.save_session();
+        if let Some(cancel) = self.run_cancel.take() {
+            cancel.cancel();
+        }
+        if let Some(cancel) = self.build_cancel.take() {
+            cancel.cancel();
+        }
+        self.lsp = None;
+        self.lsp_state = LspState::Off("No solution is open.".into());
+        self.lsp_status.clear();
+        self.pending.clear();
+        self.docs.clear();
+        self.active = 0;
+        self.solution = None;
+        self.explorer = Explorer::default();
+        self.build_diagnostics.clear();
+        self.build_log.clear();
+        self.run_log.clear();
+        self.usages = (String::new(), vec![]);
+        self.search.results.clear();
+        self.missing.clear();
+        self.index_stats = None;
+    }
+
+    pub(super) fn save_session(&mut self) {
+        let Some(solution) = &self.solution else { return };
+        let tabs: Vec<SavedTab> = self
+            .docs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !d.read_only)
+            .map(|(i, d)| SavedTab { path: d.path.to_string_lossy().to_string(), caret: d.sel.head, active: i == self.active })
+            .collect();
+        self.db.save_tabs(&solution.path.to_string_lossy(), &tabs);
+    }
+
+    pub(super) fn reload_solution(&mut self) {
+        let Some(path) = self.solution.as_ref().map(|s| s.path.clone()) else { return };
+        match Solution::load(&path) {
+            Ok(solution) => {
+                let solution = Arc::new(solution);
+                self.explorer.set_solution(&solution);
+                if self.startup_project.as_ref().map(|p| !solution.projects.iter().any(|x| &x.path == p)).unwrap_or(true) {
+                    self.startup_project = solution.projects.iter().find(|p| p.is_runnable()).map(|p| p.path.clone());
+                }
+                self.solution = Some(solution);
+                self.refresh_resources(false);
+            }
+            Err(error) => self.error(error),
+        }
+    }
+
+    pub(super) fn reindex(&mut self) {
+        let Some(solution) = self.solution.clone() else { return };
+        let index = self.index.clone();
+        self.index_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.index_cancel = Arc::new(AtomicBool::new(false));
+        let cancel = self.index_cancel.clone();
+        self.index_progress = Some((0, 0));
+        self.spawn(move |tx, ctx| {
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let result = index.update(&solution.root, &cancel, &move |done, total| {
+                let _ = progress_tx.send(Msg::IndexProgress(done, total));
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::IndexDone(result));
+        });
+    }
+
+    /// Recomputes what the solution needs that is not installed, and offers to download it.
+    pub(super) fn refresh_resources(&mut self, prompt: bool) {
+        let Some(solution) = self.solution.clone() else { return };
+        let active = self.env.active();
+        let mut missing = sdk::analyze(&solution, active.as_ref(), self.sdk.workloads.as_deref());
+
+        let has_csharp = solution.projects.iter().any(|p| p.path.extension().map(|e| e == "csproj").unwrap_or(false));
+        if has_csharp && active.is_some() {
+            let runtime_ok = active.as_ref().map(|i| i.runtimes("Microsoft.NETCore.App").iter().any(|r| r.major >= 10)).unwrap_or(false);
+            if !runtime_ok && !missing.iter().any(|m| m.kind == ResourceKind::Sdk && m.id.split('.').next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) >= 10) {
+                missing.push(MissingResource {
+                    kind: ResourceKind::Runtime,
+                    id: "10.0".into(),
+                    title: ".NET 10 Runtime".into(),
+                    reason: "The C# language server (completion, diagnostics, navigation) runs on .NET 10.".into(),
+                });
+            }
+            if sdk::language_server_executable(&self.paths).is_none() {
+                missing.push(MissingResource {
+                    kind: ResourceKind::LanguageServer,
+                    id: sdk::LANGUAGE_SERVER_PACKAGE.into(),
+                    title: "C# language server".into(),
+                    reason: "Provides completion, live diagnostics, navigation, rename and formatting (Roslyn, from nuget.org).".into(),
+                });
+            }
+        }
+
+        let dismissed = self.db.setting_or(keys::DISMISSED_RESOURCES, "");
+        let unseen = missing.iter().any(|m| !dismissed.split('|').any(|d| d == m.key()));
+        self.missing = missing;
+        if prompt && unseen && self.dialog.is_none() && self.startup.dialog.is_none() {
+            self.dialog = Some(Dialog::resources(&self.missing));
+        }
+    }
+
+    // ------------------------------------------------------------------- files
+
+    /// Opens (or focuses) a file. Returns false when it could not be opened.
+    pub fn open_file(&mut self, path: &Path) -> bool {
+        if let Some(index) = self.docs.iter().position(|d| d.path == path) {
+            self.active = index;
+            self.docs[index].request_focus = true;
+            return true;
+        }
+        match Doc::open(path) {
+            Ok(doc) => {
+                self.docs.push(doc);
+                self.active = self.docs.len() - 1;
+                true
+            }
+            Err(error) => {
+                self.error(error);
+                false
+            }
+        }
+    }
+
+    /// Opens a file at a 1-based line and 0-based column, selecting `length` chars.
+    pub(super) fn open_at(&mut self, path: &Path, line: usize, column: usize, length: usize) {
+        if self.open_file(path) {
+            if let Some(doc) = self.active_doc() {
+                doc.goto(line, column, length);
+            }
+        }
+    }
+
+    pub(super) fn close_doc(&mut self, index: usize) {
+        if index >= self.docs.len() {
+            return;
+        }
+        let doc = self.docs.remove(index);
+        if let Some(lsp) = &self.lsp {
+            lsp.close(&doc.path);
+        }
+        if self.active > index || self.active >= self.docs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if let Some(doc) = self.active_doc() {
+            doc.request_focus = true;
+        }
+    }
+
+    pub(super) fn request_close_doc(&mut self, index: usize) {
+        match self.docs.get(index) {
+            Some(doc) if doc.buffer.is_modified() => self.dialog = Some(Dialog::confirm_close(index, &doc.name)),
+            Some(_) => self.close_doc(index),
+            None => {}
+        }
+    }
+
+    pub(super) fn save_doc(&mut self, index: usize) {
+        let format = self.db.setting_bool(keys::EDITOR_FORMAT_ON_SAVE, false);
+        let Some(doc) = self.docs.get(index) else { return };
+        if format && doc.is_csharp() && self.lsp_state == LspState::Ready {
+            self.format_doc(index, true);
+            return;
+        }
+        self.write_doc(index);
+    }
+
+    fn write_doc(&mut self, index: usize) {
+        let Some(doc) = self.docs.get_mut(index) else { return };
+        if doc.read_only {
+            return;
+        }
+        match doc.save() {
+            Ok(()) => {
+                let path = doc.path.clone();
+                if let Some(lsp) = &self.lsp {
+                    if doc.is_csharp() {
+                        lsp.sync(&path, &doc.buffer.text());
+                        doc.synced_version = Some(doc.buffer.version);
+                        lsp.did_save(&path);
+                    } else {
+                        lsp.files_changed(&[path.clone()]);
+                    }
+                }
+                if let Some(solution) = self.solution.clone() {
+                    let index = self.index.clone();
+                    let file = path.clone();
+                    self.spawn(move |_, _| {
+                        let _ = index.update_file(&solution.root, &file);
+                    });
+                    // A project file changed: re-read the model (packages, frameworks).
+                    if crate::core::project::is_project_file(&path) || crate::core::project::is_solution_file(&path) {
+                        self.reload_solution();
+                    }
+                }
+            }
+            Err(error) => self.error(error),
+        }
+    }
+
+    pub(super) fn save_all(&mut self) {
+        for index in 0..self.docs.len() {
+            if self.docs[index].buffer.is_modified() {
+                self.write_doc(index);
+            }
+        }
+    }
+
+    /// A file or folder was created, renamed or deleted from the explorer.
+    pub(super) fn files_changed(&mut self, paths: &[PathBuf]) {
+        self.explorer.refresh();
+        if let Some(lsp) = &self.lsp {
+            lsp.files_changed(paths);
+        }
+        if let Some(solution) = self.solution.clone() {
+            let index = self.index.clone();
+            let paths = paths.to_vec();
+            self.spawn(move |_, _| {
+                for path in &paths {
+                    let _ = index.update_file(&solution.root, path);
+                }
+            });
+        }
+        if paths.iter().any(|p| crate::core::project::is_project_file(p)) {
+            self.reload_solution();
+        }
+    }
+
+    // --------------------------------------------------------- language server
+
+    /// Restores packages if needed, then starts the language server.
+    pub(super) fn prepare_language_server(&mut self) {
+        let Some(solution) = self.solution.clone() else { return };
+        if self.lsp.is_some() || self.restoring {
+            return;
+        }
+        if !solution.projects.iter().any(|p| p.path.extension().map(|e| e == "csproj").unwrap_or(false)) {
+            self.lsp_state = LspState::Off("No C# project in this folder.".into());
+            return;
+        }
+        let Some(installation) = self.env.active() else {
+            self.lsp_state = LspState::Off("Install a .NET SDK to enable code intelligence.".into());
+            return;
+        };
+        if sdk::language_server_executable(&self.paths).is_none() {
+            self.lsp_state = LspState::Off("The C# language server is not installed yet.".into());
+            return;
+        }
+        if !installation.runtimes("Microsoft.NETCore.App").iter().any(|r| r.major >= 10) {
+            self.lsp_state = LspState::Off("The C# language server needs the .NET 10 runtime.".into());
+            return;
+        }
+
+        let needs_restore = solution.projects.iter().any(|p| p.load_error.is_none() && !p.dir().join("obj/project.assets.json").is_file());
+        if needs_restore {
+            self.restoring = true;
+            self.lsp_state = LspState::Starting;
+            self.lsp_status = "Restoring NuGet packages…".into();
+            let env = self.env.clone();
+            let target = solution.build_target().to_path_buf();
+            self.spawn(move |tx, ctx| {
+                let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
+                let result = build::run_build(&env, BuildAction::Restore, &target, "Debug", &CancelToken::new(), move |line, kind| {
+                    let _ = line_tx.send(Msg::Output(Log::Tools, line, kind));
+                    line_ctx.request_repaint();
+                });
+                let _ = tx.send(Msg::Restored(result.map(|_| ())));
+            });
+        } else {
+            self.start_language_server();
+        }
+    }
+
+    fn start_language_server(&mut self) {
+        let (Some(solution), Some(server), Some(installation)) = (self.solution.clone(), sdk::language_server_executable(&self.paths), self.env.active()) else { return };
+        let mut variables = self.env.environment(Some(&installation));
+        variables.insert("DOTNET_gcServer".into(), "0".into());
+        variables.insert("DOTNET_ROLL_FORWARD".into(), "Major".into());
+        let args = vec![
+            "--stdio".to_string(),
+            "--logLevel".into(),
+            "Information".into(),
+            "--extensionLogDirectory".into(),
+            self.paths.logs.to_string_lossy().to_string(),
+        ];
+        let is_solution_file = crate::core::project::is_solution_file(&solution.path);
+        let projects: Vec<PathBuf> = solution.projects.iter().filter(|p| p.load_error.is_none()).map(|p| p.path.clone()).collect();
+        let ctx = self.ctx.clone();
+        let launch = LspLaunch {
+            program: &server,
+            args: &args,
+            env: &variables,
+            root: &solution.root,
+            solution: is_solution_file.then_some(solution.path.as_path()),
+            projects: &projects,
+        };
+        match LspClient::start(launch, move || ctx.request_repaint()) {
+            Ok(client) => {
+                self.lsp = Some(client);
+                self.lsp_state = LspState::Starting;
+                self.lsp_status = "Starting the C# language server…".into();
+                for doc in &mut self.docs {
+                    doc.synced_version = None;
+                    doc.diagnostics_pulled_version = None;
+                }
+            }
+            Err(error) => {
+                self.lsp_state = LspState::Off(error.clone());
+                self.error(error);
+            }
+        }
+    }
+
+    pub(super) fn restart_language_server(&mut self) {
+        self.lsp = None;
+        self.pending.clear();
+        for doc in &mut self.docs {
+            doc.diagnostic_sources.clear();
+            doc.diagnostics.clear();
+        }
+        self.prepare_language_server();
+    }
+
+    fn lsp_position(doc: &Doc, at: usize) -> LspPosition {
+        let (line, character) = doc.buffer.to_lsp(at);
+        LspPosition { line, character }
+    }
+
+    /// Pushes the current text of a document to the server if it changed.
+    fn sync_doc(&mut self, index: usize) {
+        let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get_mut(index)) else { return };
+        if !doc.is_csharp() || doc.synced_version == Some(doc.buffer.version) {
+            return;
+        }
+        lsp.sync(&doc.path, &doc.buffer.text());
+        doc.synced_version = Some(doc.buffer.version);
+    }
+
+    /// Keeps the server in step with the editors: debounced sync, then diagnostics.
+    fn pump_documents(&mut self, now: f64) {
+        if self.lsp.is_none() || self.lsp_state == LspState::Starting {
+            return;
+        }
+        for index in 0..self.docs.len() {
+            let doc = &self.docs[index];
+            if !doc.is_csharp() || doc.read_only {
+                continue;
+            }
+            let idle = now - doc.last_edit_time;
+            if doc.synced_version != Some(doc.buffer.version) {
+                if doc.synced_version.is_none() || idle > 0.25 {
+                    self.sync_doc(index);
+                } else {
+                    self.ctx.request_repaint_after_secs(0.1);
+                }
+            }
+            let doc = &mut self.docs[index];
+            if doc.synced_version == Some(doc.buffer.version) && doc.diagnostics_pulled_version != Some(doc.buffer.version) {
+                if idle > 0.5 {
+                    if let Some(lsp) = &self.lsp {
+                        lsp.pull_diagnostics(&doc.path);
+                    }
+                    doc.diagnostics_pulled_version = Some(doc.buffer.version);
+                } else {
+                    self.ctx.request_repaint_after_secs(0.15);
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_editor_actions(&mut self, actions: Vec<EditorAction>) {
+        let index = self.active;
+        for action in actions {
+            match action {
+                EditorAction::Save => self.save_doc(index),
+                EditorAction::Format => self.format_doc(index, false),
+                EditorAction::Rename { at } => {
+                    if let Some(doc) = self.docs.get(index) {
+                        let word = doc.buffer.word_range(at);
+                        if !word.is_empty() && self.lsp_state == LspState::Ready && doc.is_csharp() {
+                            self.dialog = Some(Dialog::rename(doc.path.clone(), word.start, doc.buffer.slice(word)));
+                        } else if doc.is_csharp() {
+                            self.toast("Rename needs the C# language server (still loading or not installed).", None);
+                        }
+                    }
+                }
+                other => {
+                    if self.lsp.is_none() || !self.docs.get(index).map(Doc::is_csharp).unwrap_or(false) {
+                        if matches!(other, EditorAction::GotoDefinition { .. } | EditorAction::FindReferences { .. }) {
+                            self.toast("Navigation needs the C# language server.", None);
+                        }
+                        continue;
+                    }
+                    self.sync_doc(index);
+                    let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get(index)) else { continue };
+                    let path = doc.path.clone();
+                    match other {
+                        EditorAction::Complete { trigger } => {
+                            let id = lsp.completion(&path, Self::lsp_position(doc, doc.sel.head), trigger);
+                            self.pending.insert(id, Pending::Completion { path, version: doc.buffer.version });
+                        }
+                        EditorAction::Hover { at } => {
+                            let id = lsp.hover(&path, Self::lsp_position(doc, at));
+                            self.pending.insert(id, Pending::Hover { path, at });
+                        }
+                        EditorAction::SignatureHelp => {
+                            let id = lsp.signature_help(&path, Self::lsp_position(doc, doc.sel.head));
+                            self.pending.insert(id, Pending::Signature { path });
+                        }
+                        EditorAction::GotoDefinition { at } => {
+                            let id = lsp.definition(&path, Self::lsp_position(doc, at));
+                            self.pending.insert(id, Pending::Definition);
+                        }
+                        EditorAction::FindReferences { at } => {
+                            self.usages.0 = doc.buffer.slice(doc.buffer.word_range(at));
+                            let id = lsp.references(&path, Self::lsp_position(doc, at));
+                            self.pending.insert(id, Pending::References);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn format_doc(&mut self, index: usize, save: bool) {
+        self.sync_doc(index);
+        let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get(index)) else {
+            if save {
+                self.write_doc(index);
+            }
+            return;
+        };
+        if !doc.is_csharp() {
+            if save {
+                self.write_doc(index);
+            }
+            return;
+        }
+        let id = lsp.formatting(&doc.path);
+        self.pending.insert(id, Pending::Format { path: doc.path.clone(), version: doc.buffer.version, save });
+    }
+
+    pub(super) fn rename_symbol(&mut self, path: &Path, at: usize, new_name: &str) {
+        let Some(index) = self.docs.iter().position(|d| d.path == path) else { return };
+        self.sync_doc(index);
+        let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get(index)) else { return };
+        let id = lsp.rename(path, Self::lsp_position(doc, at), new_name);
+        self.pending.insert(id, Pending::Rename);
+    }
+
+    fn doc_index(&self, path: &Path) -> Option<usize> {
+        self.docs.iter().position(|d| d.path == path)
+    }
+
+    fn handle_lsp_events(&mut self) {
+        let events: Vec<LspEvent> = match &self.lsp {
+            Some(lsp) => lsp.events.try_iter().collect(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                LspEvent::Initialized => {
+                    self.lsp_state = LspState::Loading;
+                    self.lsp_status = "Loading projects…".into();
+                }
+                LspEvent::ProjectsLoaded => {
+                    self.lsp_state = LspState::Ready;
+                    self.lsp_status.clear();
+                    for doc in &mut self.docs {
+                        doc.diagnostics_pulled_version = None;
+                    }
+                }
+                LspEvent::RefreshDiagnostics => {
+                    for doc in &mut self.docs {
+                        doc.diagnostics_pulled_version = None;
+                    }
+                }
+                LspEvent::Status(status) => {
+                    if self.lsp_state != LspState::Ready || status.is_empty() {
+                        if !status.is_empty() || self.lsp_state == LspState::Ready {
+                            self.lsp_status = status;
+                        }
+                    }
+                }
+                LspEvent::Log(line) => {
+                    if line.contains("[Error") || line.to_ascii_lowercase().contains("exception") {
+                        self.tools_log.push((line, OutputKind::Error));
+                    }
+                }
+                LspEvent::Exited => {
+                    self.lsp = None;
+                    self.lsp_state = LspState::Off("The C# language server stopped. Restart it from the SDK panel.".into());
+                    self.pending.clear();
+                    return;
+                }
+                LspEvent::Diagnostics { path, source, items } => {
+                    if let Some(index) = self.doc_index(&path) {
+                        let doc = &mut self.docs[index];
+                        doc.diagnostic_sources.insert(source, items);
+                        doc.resolve_diagnostics();
+                    }
+                }
+                LspEvent::Response { id, result } => {
+                    let Some(pending) = self.pending.remove(&id) else { continue };
+                    let value = match result {
+                        Ok(value) => value,
+                        Err(error) => {
+                            if matches!(pending, Pending::Rename | Pending::Format { .. }) {
+                                self.error(error);
+                            }
+                            continue;
+                        }
+                    };
+                    self.handle_response(pending, value);
+                }
+            }
+        }
+    }
+
+    fn handle_response(&mut self, pending: Pending, value: serde_json::Value) {
+        match pending {
+            Pending::Completion { path, version } => {
+                if let Some(doc) = self.doc_index(&path).map(|i| &mut self.docs[i]) {
+                    // Typing continued while the server was answering: the list is still valid
+                    // as long as the caret stayed in the same word; the filter narrows it.
+                    let _ = version;
+                    doc.set_completion(lsp::parse_completion(&value));
+                }
+            }
+            Pending::Hover { path, at } => {
+                if let (Some(text), Some(doc)) = (lsp::parse_hover(&value), self.doc_index(&path).map(|i| &mut self.docs[i])) {
+                    let word = doc.buffer.word_range(at);
+                    let diagnostics: Vec<String> = doc.diagnostics.iter().filter(|d| d.range.start <= word.end && d.range.end >= word.start).map(|d| format!("{}: {}", d.code, d.message)).collect();
+                    let text = if diagnostics.is_empty() { text } else { format!("{text}\n\n{}", diagnostics.join("\n")) };
+                    doc.hover = Some(Hover { word, text });
+                }
+            }
+            Pending::Signature { path } => {
+                if let Some(doc) = self.doc_index(&path).map(|i| &mut self.docs[i]) {
+                    doc.signature = lsp::parse_signature_help(&value);
+                }
+            }
+            Pending::Definition => {
+                let locations = lsp::parse_locations(&value);
+                match locations.as_slice() {
+                    [] => self.toast("No definition found.", None),
+                    [single] => {
+                        let single = single.clone();
+                        self.open_location(&single);
+                    }
+                    many => {
+                        self.usages = ("Definitions".into(), self.to_usages(many));
+                        self.bottom = Bottom::Usages;
+                        self.bottom_open = true;
+                    }
+                }
+            }
+            Pending::References => {
+                let locations = lsp::parse_locations(&value);
+                self.usages.1 = self.to_usages(&locations);
+                self.bottom = Bottom::Usages;
+                self.bottom_open = true;
+            }
+            Pending::Format { path, version, save } => {
+                if let Some(index) = self.doc_index(&path) {
+                    let doc = &mut self.docs[index];
+                    let edits = lsp::parse_text_edits(&value);
+                    if doc.buffer.version == version && !edits.is_empty() {
+                        let before = doc.sel;
+                        let (line, column) = doc.buffer.line_col(before.head);
+                        doc.buffer.begin(before);
+                        lsp::apply_text_edits(&mut doc.buffer, &edits);
+                        let caret = doc.buffer.char_at(line, column);
+                        doc.buffer.commit(crate::core::buffer::Selection::caret(caret), false);
+                        doc.sel = crate::core::buffer::Selection::caret(caret);
+                    }
+                    if save {
+                        self.write_doc(index);
+                    }
+                }
+            }
+            Pending::Rename => {
+                let files = lsp::parse_workspace_edit(&value);
+                if files.is_empty() {
+                    self.toast("Nothing was renamed.", None);
+                    return;
+                }
+                let mut changed = Vec::new();
+                let mut count = 0;
+                for (path, edits) in &files {
+                    count += edits.len();
+                    if let Some(index) = self.doc_index(path) {
+                        let doc = &mut self.docs[index];
+                        let before = doc.sel;
+                        doc.buffer.begin(before);
+                        lsp::apply_text_edits(&mut doc.buffer, edits);
+                        let caret = before.head.min(doc.buffer.len_chars());
+                        doc.buffer.commit(crate::core::buffer::Selection::caret(caret), false);
+                        doc.sel = crate::core::buffer::Selection::caret(caret);
+                    } else if let Ok(text) = std::fs::read_to_string(path) {
+                        let mut buffer = crate::core::buffer::Buffer::from_text(&text);
+                        lsp::apply_text_edits(&mut buffer, edits);
+                        if std::fs::write(path, buffer.text_for_save()).is_ok() {
+                            changed.push(path.clone());
+                        }
+                    }
+                }
+                if !changed.is_empty() {
+                    self.files_changed(&changed);
+                }
+                self.toast(format!("Renamed {count} occurrence(s) in {} file(s).", files.len()), None);
+            }
+        }
+    }
+
+    fn open_location(&mut self, location: &lsp::Location) {
+        if !self.open_file(&location.path) {
+            return;
+        }
+        let in_solution = self.solution.as_ref().map(|s| location.path.starts_with(&s.root)).unwrap_or(false);
+        if let Some(doc) = self.active_doc() {
+            if !in_solution {
+                doc.read_only = true; // decompiled / metadata source
+            }
+            let start = doc.buffer.from_lsp(location.range.start.line, location.range.start.character);
+            let end = doc.buffer.from_lsp(location.range.end.line, location.range.end.character);
+            doc.goto_char_range(start..end.max(start));
+        }
+    }
+
+    fn to_usages(&self, locations: &[lsp::Location]) -> Vec<Usage> {
+        let mut cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        let mut usages: Vec<Usage> = locations
+            .iter()
+            .map(|location| {
+                let lines = cache.entry(location.path.clone()).or_insert_with(|| match self.docs.iter().find(|d| d.path == location.path) {
+                    Some(doc) => doc.buffer.text().lines().map(str::to_string).collect(),
+                    None => std::fs::read_to_string(&location.path).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default(),
+                });
+                let text = lines.get(location.range.start.line).cloned().unwrap_or_default();
+                // UTF-16 columns equal char columns except for astral characters; good enough for display.
+                let column = location.range.start.character.min(text.chars().count());
+                let length = if location.range.end.line == location.range.start.line { location.range.end.character.saturating_sub(location.range.start.character) } else { 0 };
+                Usage { path: location.path.clone(), line: location.range.start.line + 1, column, length, text }
+            })
+            .collect();
+        usages.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)).then(a.column.cmp(&b.column)));
+        usages
+    }
+
+    // ----------------------------------------------------------- build and run
+
+    pub(super) fn build(&mut self, action: BuildAction) {
+        let Some(solution) = self.solution.clone() else { return };
+        if self.build_cancel.is_some() {
+            return;
+        }
+        if self.env.active().is_none() {
+            self.error(sdk::NO_SDK);
+            self.side = Side::Sdk;
+            self.side_open = true;
+            return;
+        }
+        self.save_all();
+        self.build_log.clear();
+        self.build_diagnostics.clear();
+        self.bottom = Bottom::Build;
+        self.bottom_open = true;
+        let cancel = CancelToken::new();
+        self.build_cancel = Some(cancel.clone());
+        let env = self.env.clone();
+        let configuration = self.configuration.clone();
+        let target = solution.build_target().to_path_buf();
+        self.spawn(move |tx, ctx| {
+            let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
+            let result = build::run_build(&env, action, &target, &configuration, &cancel, move |line, kind| {
+                let _ = line_tx.send(Msg::Output(Log::Build, line, kind));
+                line_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::BuildFinished(result));
+        });
+    }
+
+    pub(super) fn run(&mut self) {
+        let Some(solution) = self.solution.clone() else { return };
+        if self.run_cancel.is_some() {
+            return;
+        }
+        let Some(project) = self.startup_project.as_ref().and_then(|p| solution.projects.iter().find(|x| &x.path == p)).cloned() else {
+            self.toast("No runnable project in this solution.", None);
+            return;
+        };
+        if self.env.active().is_none() {
+            self.error(sdk::NO_SDK);
+            return;
+        }
+        self.save_all();
+        self.run_log.clear();
+        self.bottom = Bottom::Run;
+        self.bottom_open = true;
+        let cancel = CancelToken::new();
+        self.run_cancel = Some(cancel.clone());
+        let env = self.env.clone();
+        let configuration = self.configuration.clone();
+        self.spawn(move |tx, ctx| {
+            let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
+            let result = build::run_project(&env, &project, &configuration, &cancel, move |line, kind| {
+                let _ = line_tx.send(Msg::Output(Log::Run, line, kind));
+                line_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::RunFinished(result));
+        });
+    }
+
+    pub(super) fn stop(&mut self) {
+        if let Some(cancel) = &self.run_cancel {
+            cancel.cancel();
+        }
+        if let Some(cancel) = &self.build_cancel {
+            cancel.cancel();
+        }
+    }
+
+    // ---------------------------------------------------------------- resources
+
+    pub(super) fn load_channels(&mut self) {
+        if self.sdk.loading {
+            return;
+        }
+        self.sdk.loading = true;
+        self.spawn(|tx, _| {
+            let _ = tx.send(Msg::Channels(sdk::fetch_channels()));
+        });
+    }
+
+    pub(super) fn refresh_workloads(&mut self) {
+        let env = self.env.clone();
+        self.spawn(move |tx, _| {
+            let _ = tx.send(Msg::Workloads(sdk::installed_workloads(&env)));
+        });
+    }
+
+    pub(super) fn refresh_storage(&mut self) {
+        let sections: Vec<(String, String, PathBuf)> = self.paths.storage_sections().into_iter().map(|(title, folder, path)| (title.to_string(), folder.to_string(), path.to_path_buf())).collect();
+        self.spawn(move |tx, _| {
+            let sizes = sections.into_iter().map(|(title, folder, path)| (title, folder, crate::core::paths::directory_size(&path))).collect();
+            let _ = tx.send(Msg::StorageSizes(sizes));
+        });
+    }
+
+    /// Downloads an SDK or runtime of a channel ("9.0") into the workspace.
+    pub(super) fn install_component(&mut self, channel: &str, component: Component) {
+        let key = format!("{} {}", component.title(), channel);
+        if self.sdk.installs.contains_key(&key) {
+            return;
+        }
+        self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
+        let paths = self.paths.clone();
+        let channel = channel.to_string();
+        let known = self.sdk.channels.as_ref().and_then(|c| c.as_ref().ok()).and_then(|list| list.iter().find(|c| c.version == channel).cloned());
+        self.spawn(move |tx, ctx| {
+            let result = (|| {
+                let channel = match known {
+                    Some(channel) => channel,
+                    None => sdk::fetch_channels()?.into_iter().find(|c| c.version == channel).ok_or_else(|| format!(".NET {channel} is not published in the release feed."))?,
+                };
+                let download = sdk::resolve_download(&channel, component)?;
+                let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
+                sdk::install(&paths, &download, &CancelToken::new(), &move |progress| {
+                    let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
+                    progress_ctx.request_repaint();
+                })
+            })();
+            let _ = tx.send(Msg::InstallDone(key, result));
+        });
+    }
+
+    /// Runs a dotnet-based tool job (language server install, workload install, NuGet add…).
+    pub(super) fn run_tool(&mut self, title: &str, reload_solution: bool, job: impl FnOnce(&DotnetEnv, Box<dyn Fn(&str, bool) + Send + Sync>) -> Result<(), String> + Send + 'static) {
+        if self.sdk.busy_tool.is_some() {
+            self.toast("Another installation is still running.", None);
+            return;
+        }
+        self.sdk.busy_tool = Some(title.to_string());
+        self.tools_log.push((format!("— {title} —"), OutputKind::Command));
+        let env = self.env.clone();
+        let title = title.to_string();
+        self.spawn(move |tx, ctx| {
+            let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
+            let sink = Box::new(move |line: &str, is_error: bool| {
+                let _ = line_tx.send(Msg::Output(Log::Tools, line.to_string(), if is_error { OutputKind::Error } else { OutputKind::Standard }));
+                line_ctx.request_repaint();
+            });
+            let result = job(&env, sink);
+            let _ = tx.send(Msg::ToolDone { title, result, reload_solution });
+        });
+    }
+
+    pub(super) fn install_language_server(&mut self) {
+        self.run_tool("Install C# language server", false, |env, sink| sdk::install_language_server(env, &CancelToken::new(), sink));
+    }
+
+    pub(super) fn install_workload(&mut self, id: &str) {
+        let id = id.to_string();
+        self.run_tool(&format!("Install workload {id}"), false, move |env, sink| {
+            let spec = env.dotnet(&["workload", "install", &id], None)?;
+            match crate::core::process::run(&spec, &CancelToken::new(), sink)? {
+                Some(0) => Ok(()),
+                Some(code) => Err(format!("dotnet workload install exited with code {code}.")),
+                None => Err("Cancelled.".into()),
+            }
+        });
+    }
+
+    /// Downloads everything that was ticked in the "resources needed" dialog.
+    pub(super) fn install_resources(&mut self, resources: &[MissingResource]) {
+        for resource in resources {
+            match resource.kind {
+                ResourceKind::Sdk => self.install_component(&resource.id, Component::Sdk),
+                ResourceKind::Runtime => self.install_component(&resource.id, Component::Runtime),
+                ResourceKind::AspNetCoreRuntime => self.install_component(&resource.id, Component::AspNetCoreRuntime),
+                ResourceKind::Workload => self.install_workload(&resource.id),
+                ResourceKind::LanguageServer => {
+                    if self.env.active().is_some() {
+                        self.install_language_server();
+                    }
+                }
+            }
+        }
+        self.side = Side::Sdk;
+        self.side_open = true;
+    }
+
+    pub(super) fn add_package(&mut self, project: PathBuf, id: String, version: Option<String>) {
+        let title = format!("Add {id} to {}", project.file_stem().and_then(|s| s.to_str()).unwrap_or("project"));
+        self.run_tool(&title, true, move |env, sink| match nuget::add_package(env, &project, &id, version.as_deref(), &CancelToken::new(), sink)? {
+            Some(0) => Ok(()),
+            Some(code) => Err(format!("dotnet add package exited with code {code}.")),
+            None => Err("Cancelled.".into()),
+        });
+    }
+
+    pub(super) fn remove_package(&mut self, project: PathBuf, id: String) {
+        let title = format!("Remove {id}");
+        self.run_tool(&title, true, move |env, sink| match nuget::remove_package(env, &project, &id, &CancelToken::new(), sink)? {
+            Some(0) => Ok(()),
+            Some(code) => Err(format!("dotnet remove package exited with code {code}.")),
+            None => Err("Cancelled.".into()),
+        });
+    }
+
+    pub(super) fn search_nuget(&mut self) {
+        self.nuget.generation += 1;
+        self.nuget.busy = true;
+        self.nuget.searched = self.nuget.query.clone();
+        let (generation, query, prerelease) = (self.nuget.generation, self.nuget.query.clone(), self.nuget.prerelease);
+        self.spawn(move |tx, _| {
+            let _ = tx.send(Msg::NuGetResults(generation, nuget::search(&query, prerelease, 30)));
+        });
+    }
+
+    pub(super) fn search_in_files(&mut self) {
+        let Some(solution) = self.solution.clone() else { return };
+        self.search.generation += 1;
+        self.search.busy = true;
+        self.search.searched = self.search.query.clone();
+        let (generation, query, options, index) = (self.search.generation, self.search.query.clone(), self.search.options, self.index.clone());
+        self.spawn(move |tx, _| {
+            let _ = tx.send(Msg::SearchResults(generation, index.search_text(&solution.root, &query, options, 2000)));
+        });
+    }
+
+    pub(super) fn create_project(&mut self, request: NewProject) {
+        if self.env.active().is_none() {
+            self.error(sdk::NO_SDK);
+            return;
+        }
+        self.tools_log.push((format!("— New project {} —", request.name), OutputKind::Command));
+        self.bottom = Bottom::Tools;
+        self.bottom_open = true;
+        let env = self.env.clone();
+        self.spawn(move |tx, ctx| {
+            let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
+            let result = templates::create(&env, &request, &CancelToken::new(), move |line| {
+                let _ = line_tx.send(Msg::Output(Log::Tools, line, OutputKind::Standard));
+                line_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::ProjectCreated(result));
+        });
+    }
+
+    // ----------------------------------------------------------------- messages
+
+    fn handle_messages(&mut self) {
+        while let Ok(message) = self.rx.try_recv() {
+            match message {
+                Msg::Output(log, line, kind) => {
+                    let list = self.log(log);
+                    list.push((line, kind));
+                    if list.len() > 20_000 {
+                        list.drain(..5_000);
+                    }
+                }
+                Msg::BuildFinished(result) => {
+                    self.build_cancel = None;
+                    match result {
+                        Ok(result) => {
+                            let (errors, warnings) = (result.errors(), result.warnings());
+                            self.build_diagnostics = result.diagnostics;
+                            if result.cancelled {
+                                self.toast("Build cancelled.", None);
+                            } else if result.success {
+                                self.toast(format!("{} succeeded in {:.1}s", result.action.label(), result.seconds), Some(Severity::Info));
+                                if warnings == 0 && self.bottom == Bottom::Build && self.startup.screenshot.is_none() {
+                                    // Leave the log visible; nothing to fix.
+                                }
+                            } else {
+                                self.toast(format!("{} failed: {errors} error(s), {warnings} warning(s)", result.action.label()), Some(Severity::Error));
+                                self.bottom = Bottom::Problems;
+                                self.bottom_open = true;
+                            }
+                            self.explorer.refresh();
+                        }
+                        Err(error) => self.error(error),
+                    }
+                }
+                Msg::RunFinished(result) => {
+                    self.run_cancel = None;
+                    if let Err(error) = result {
+                        self.error(error);
+                    }
+                }
+                Msg::IndexProgress(done, total) => self.index_progress = Some((done, total)),
+                Msg::IndexDone(result) => {
+                    self.index_progress = None;
+                    match result {
+                        Ok(stats) => self.index_stats = Some(stats),
+                        Err(error) if error != "Cancelled." => self.error(format!("Indexing failed: {error}")),
+                        Err(_) => {}
+                    }
+                }
+                Msg::SearchResults(generation, results) => {
+                    if generation == self.search.generation {
+                        self.search.results = results;
+                        self.search.busy = false;
+                    }
+                }
+                Msg::Channels(result) => {
+                    self.sdk.loading = false;
+                    self.sdk.channels = Some(result);
+                }
+                Msg::InstallProgress(key, progress) => {
+                    self.sdk.installs.insert(key, progress);
+                }
+                Msg::InstallDone(key, result) => {
+                    self.sdk.installs.remove(&key);
+                    match result {
+                        Ok(()) => {
+                            self.toast(format!("{key} installed in the workspace."), Some(Severity::Info));
+                            self.refresh_resources(false);
+                            self.refresh_storage();
+                            // A language server waiting for an SDK can be installed now.
+                            if self.missing.iter().any(|m| m.kind == ResourceKind::LanguageServer) && self.sdk.installs.is_empty() {
+                                self.install_language_server();
+                            } else {
+                                self.prepare_language_server();
+                            }
+                        }
+                        Err(error) => self.error(format!("{key}: {error}")),
+                    }
+                }
+                Msg::Workloads(list) => {
+                    self.sdk.workloads = Some(list);
+                    self.refresh_resources(false);
+                }
+                Msg::NuGetResults(generation, result) => {
+                    if generation == self.nuget.generation {
+                        self.nuget.results = Some(result);
+                        self.nuget.busy = false;
+                    }
+                }
+                Msg::ToolDone { title, result, reload_solution } => {
+                    self.sdk.busy_tool = None;
+                    match result {
+                        Ok(()) => {
+                            self.toast(format!("{title}: done."), Some(Severity::Info));
+                            self.refresh_workloads();
+                            self.refresh_storage();
+                            if reload_solution {
+                                self.reload_solution();
+                                self.explorer.refresh();
+                                if let Some(lsp) = &self.lsp {
+                                    let projects: Vec<PathBuf> = self.solution.iter().flat_map(|s| s.projects.iter().map(|p| p.path.clone())).collect();
+                                    lsp.files_changed(&projects);
+                                }
+                            } else {
+                                self.refresh_resources(false);
+                                self.prepare_language_server();
+                            }
+                        }
+                        Err(error) => {
+                            self.error(format!("{title}: {error}"));
+                            self.bottom = Bottom::Tools;
+                            self.bottom_open = true;
+                        }
+                    }
+                }
+                Msg::ProjectCreated(result) => match result {
+                    Ok(path) => {
+                        let reopen = self.solution.as_ref().map(|s| s.path == path).unwrap_or(false);
+                        if reopen {
+                            self.reload_solution();
+                            self.explorer.refresh();
+                            self.restart_language_server();
+                        } else {
+                            self.open_solution(&path);
+                        }
+                        self.toast("Project created.", Some(Severity::Info));
+                    }
+                    Err(error) => self.error(error),
+                },
+                Msg::Restored(result) => {
+                    self.restoring = false;
+                    if let Err(error) = result {
+                        self.tools_log.push((error, OutputKind::Error));
+                    }
+                    self.explorer.refresh();
+                    self.start_language_server();
+                }
+                Msg::StorageSizes(sizes) => self.sdk.sizes = sizes,
+            }
+        }
+    }
+
+    /// Per-frame housekeeping before painting.
+    pub(super) fn tick(&mut self) {
+        let now = self.ctx.input(|i| i.time);
+        self.handle_messages();
+        self.handle_lsp_events();
+        self.pump_documents(now);
+        if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
+            self.snackbar = None;
+        }
+    }
+
+    pub(super) fn problem_counts(&self) -> (usize, usize) {
+        let mut errors = self.build_diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
+        let mut warnings = self.build_diagnostics.iter().filter(|d| d.severity == Severity::Warning).count();
+        for doc in &self.docs {
+            errors += doc.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
+            warnings += doc.diagnostics.iter().filter(|d| d.severity == Severity::Warning).count();
+        }
+        (errors, warnings)
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.save_session();
+        self.stop();
+        self.lsp = None;
+        self.db.optimize();
+    }
+}

@@ -1,0 +1,442 @@
+//! Solution explorer: solution folders, projects and their files as a virtualised tree.
+
+use super::icons;
+use super::theme::Theme;
+use super::widgets;
+use crate::core::paths::is_ignored_dir;
+use crate::core::project::{Project, ProjectKind, Solution, SolutionSource};
+use egui::{Align2, Color32, Sense, Ui, pos2, vec2};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExplorerAction {
+    Open(PathBuf),
+    NewClass(PathBuf),
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf),
+    Delete(PathBuf),
+    SetStartup(PathBuf),
+    ManagePackages(PathBuf),
+    NewProject,
+    CopyPath(PathBuf),
+}
+
+#[derive(Clone)]
+struct Entry {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+}
+
+#[derive(Clone)]
+enum RowKind {
+    Solution,
+    VirtualFolder,
+    Project(usize),
+    Dir,
+    File,
+}
+
+struct Row {
+    key: String,
+    depth: usize,
+    kind: RowKind,
+    label: String,
+    path: PathBuf,
+    expandable: bool,
+    expanded: bool,
+}
+
+#[derive(Default)]
+pub struct Explorer {
+    solution: Option<Arc<Solution>>,
+    expanded: HashSet<String>,
+    listings: HashMap<PathBuf, Arc<Vec<Entry>>>,
+    pub selected: Option<PathBuf>,
+}
+
+pub fn file_icon(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "cs" | "csx" | "fs" | "vb" => icons::CODE,
+        "razor" | "cshtml" | "html" | "htm" => icons::WEB,
+        "json" => icons::DATA_OBJECT,
+        "csproj" | "fsproj" | "vbproj" | "props" | "targets" | "sln" | "slnx" => icons::SETTINGS,
+        "xml" | "xaml" | "axaml" | "config" | "resx" => icons::CODE_BLOCKS,
+        "md" | "txt" => icons::ARTICLE,
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" => icons::IMAGE,
+        "css" | "scss" => icons::STYLE,
+        "js" | "ts" => icons::JAVASCRIPT,
+        "sql" | "db" => icons::DATABASE,
+        "yml" | "yaml" | "toml" | "ini" | "editorconfig" => icons::TUNE,
+        _ => icons::DESCRIPTION,
+    }
+}
+
+pub fn project_icon(kind: ProjectKind) -> &'static str {
+    match kind {
+        ProjectKind::Console => icons::TERMINAL,
+        ProjectKind::Library => icons::LIBRARY_BOOKS,
+        ProjectKind::AspNetCore => icons::DNS,
+        ProjectKind::Blazor | ProjectKind::BlazorWebAssembly => icons::WEB,
+        ProjectKind::Maui | ProjectKind::MauiBlazor => icons::SMARTPHONE,
+        ProjectKind::Worker => icons::SYNC,
+        ProjectKind::Test => icons::SCIENCE,
+        ProjectKind::Desktop => icons::DESKTOP_WINDOWS,
+        ProjectKind::Other => icons::WIDGETS,
+    }
+}
+
+impl Explorer {
+    pub fn for_solution(solution: &Arc<Solution>) -> Self {
+        let mut explorer = Self { solution: Some(solution.clone()), ..Default::default() };
+        explorer.expanded.insert("sln".into());
+        for project in &solution.projects {
+            if !project.solution_folder.is_empty() {
+                let mut prefix = String::new();
+                for part in project.solution_folder.split('/') {
+                    prefix = if prefix.is_empty() { part.to_string() } else { format!("{prefix}/{part}") };
+                    explorer.expanded.insert(format!("vf:{prefix}"));
+                }
+            }
+        }
+        for project in solution.projects.iter().take(if solution.projects.len() <= 4 { 4 } else { 1 }) {
+            explorer.expanded.insert(format!("proj:{}", project.path.display()));
+        }
+        if solution.source == SolutionSource::Folder && solution.projects.is_empty() {
+            explorer.expanded.insert(format!("dir:{}", solution.root.display()));
+        }
+        explorer
+    }
+
+    pub fn set_solution(&mut self, solution: &Arc<Solution>) {
+        self.solution = Some(solution.clone());
+        self.refresh();
+    }
+
+    /// Forgets cached directory listings; they are re-read lazily.
+    pub fn refresh(&mut self) {
+        self.listings.clear();
+    }
+
+    /// Expands the tree down to `path` and selects it.
+    pub fn reveal(&mut self, path: &Path) {
+        let Some(solution) = &self.solution else { return };
+        if let Some(project) = solution.project_for_file(path) {
+            self.expanded.insert(format!("proj:{}", project.path.display()));
+            let mut dir = path.parent();
+            while let Some(current) = dir {
+                if current == project.dir() {
+                    break;
+                }
+                self.expanded.insert(format!("dir:{}", current.display()));
+                dir = current.parent();
+            }
+        }
+        self.selected = Some(path.to_path_buf());
+    }
+
+    fn listing(&mut self, dir: &Path) -> Arc<Vec<Entry>> {
+        if let Some(cached) = self.listings.get(dir) {
+            return cached.clone();
+        }
+        let mut entries: Vec<Entry> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let is_dir = entry.file_type().ok()?.is_dir();
+                if is_dir && (is_ignored_dir(&name) || name.starts_with('.')) {
+                    return None;
+                }
+                (name != ".DS_Store").then(|| Entry { path: entry.path(), name, is_dir })
+            })
+            .collect();
+        entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        let entries = Arc::new(entries);
+        self.listings.insert(dir.to_path_buf(), entries.clone());
+        entries
+    }
+
+    fn push_dir(&mut self, rows: &mut Vec<Row>, dir: &Path, depth: usize, skip: Option<&Path>) {
+        for entry in self.listing(dir).iter() {
+            if Some(entry.path.as_path()) == skip {
+                continue;
+            }
+            let key = format!("dir:{}", entry.path.display());
+            let expanded = entry.is_dir && self.expanded.contains(&key);
+            rows.push(Row {
+                key,
+                depth,
+                kind: if entry.is_dir { RowKind::Dir } else { RowKind::File },
+                label: entry.name.clone(),
+                path: entry.path.clone(),
+                expandable: entry.is_dir,
+                expanded,
+            });
+            if expanded {
+                self.push_dir(rows, &entry.path, depth + 1, None);
+            }
+        }
+    }
+
+    fn rows(&mut self) -> Vec<Row> {
+        let Some(solution) = self.solution.clone() else { return vec![] };
+        let mut rows = Vec::new();
+
+        if solution.projects.is_empty() {
+            self.push_dir(&mut rows, &solution.root.clone(), 0, None);
+            return rows;
+        }
+
+        let title = match solution.source {
+            SolutionSource::SolutionFile => format!("Solution '{}'", solution.name),
+            _ => solution.name.clone(),
+        };
+        let open = self.expanded.contains("sln");
+        rows.push(Row { key: "sln".into(), depth: 0, kind: RowKind::Solution, label: title, path: solution.path.clone(), expandable: true, expanded: open });
+        if !open {
+            return rows;
+        }
+
+        // Solution folders first, then the projects at the root.
+        let mut folders: Vec<String> = Vec::new();
+        for project in &solution.projects {
+            let mut prefix = String::new();
+            for part in project.solution_folder.split('/').filter(|p| !p.is_empty()) {
+                prefix = if prefix.is_empty() { part.to_string() } else { format!("{prefix}/{part}") };
+                if !folders.contains(&prefix) {
+                    folders.push(prefix.clone());
+                }
+            }
+        }
+        folders.sort();
+        self.push_solution_level(&mut rows, &solution, "", &folders, 1);
+        rows
+    }
+
+    fn push_solution_level(&mut self, rows: &mut Vec<Row>, solution: &Arc<Solution>, parent: &str, folders: &[String], depth: usize) {
+        for folder in folders.iter().filter(|f| match f.rsplit_once('/') {
+            Some((head, _)) => head == parent,
+            None => parent.is_empty(),
+        }) {
+            let key = format!("vf:{folder}");
+            let expanded = self.expanded.contains(&key);
+            let label = folder.rsplit('/').next().unwrap_or(folder).to_string();
+            rows.push(Row { key, depth, kind: RowKind::VirtualFolder, label, path: solution.root.clone(), expandable: true, expanded });
+            if expanded {
+                self.push_solution_level(rows, solution, folder, folders, depth + 1);
+            }
+        }
+        for (index, project) in solution.projects.iter().enumerate().filter(|(_, p)| p.solution_folder == parent) {
+            let key = format!("proj:{}", project.path.display());
+            let expanded = self.expanded.contains(&key);
+            rows.push(Row { key, depth, kind: RowKind::Project(index), label: project.name.clone(), path: project.path.clone(), expandable: true, expanded });
+            if expanded {
+                self.push_dir(rows, &project.dir().to_path_buf(), depth + 1, Some(&project.path));
+            }
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, th: &Theme, startup: Option<&Path>, modified: &HashSet<PathBuf>) -> Vec<ExplorerAction> {
+        let mut actions = Vec::new();
+        let rows = self.rows();
+        let c = th.c;
+        let solution = self.solution.clone();
+        let row_height = 26.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        egui::ScrollArea::vertical().id_salt("explorer").auto_shrink([false, false]).show_rows(ui, row_height, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                let selected = self.selected.as_deref() == Some(row.path.as_path()) && matches!(row.kind, RowKind::Dir | RowKind::File | RowKind::Project(_));
+                let (rect, response) = widgets::row(ui, th, &row.key, row_height, selected);
+                let fg = if selected { c.on_secondary_container } else { c.on_surface };
+                let mut x = rect.left() + 10.0 + row.depth as f32 * 14.0;
+                let mid = rect.center().y;
+                if row.expandable {
+                    let glyph = if row.expanded { icons::KEYBOARD_ARROW_DOWN } else { icons::KEYBOARD_ARROW_RIGHT };
+                    ui.painter().text(pos2(x + 7.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), c.on_surface_variant);
+                }
+                x += 18.0;
+
+                let project: Option<&Project> = match (&row.kind, &solution) {
+                    (RowKind::Project(index), Some(solution)) => solution.projects.get(*index),
+                    _ => None,
+                };
+                let (glyph, glyph_color): (&str, Color32) = match &row.kind {
+                    RowKind::Solution => (icons::ACCOUNT_TREE, c.primary),
+                    RowKind::VirtualFolder => (if row.expanded { icons::FOLDER_OPEN } else { icons::FOLDER }, c.tertiary),
+                    RowKind::Project(_) => (project.map(|p| project_icon(p.kind)).unwrap_or(icons::WIDGETS), c.primary),
+                    RowKind::Dir => (if row.expanded { icons::FOLDER_OPEN } else { icons::FOLDER }, c.on_surface_variant),
+                    RowKind::File => (file_icon(&row.path), if row.label.ends_with(".cs") { c.primary } else { c.on_surface_variant }),
+                };
+                ui.painter().text(pos2(x + 9.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(17.0), if selected { fg } else { glyph_color });
+                x += 24.0;
+
+                // Trailing decorations: framework badge, startup marker, unsaved dot.
+                let mut right = rect.right() - 12.0;
+                if let Some(project) = project {
+                    if startup == Some(project.path.as_path()) {
+                        ui.painter().text(pos2(right - 7.0, mid), Align2::CENTER_CENTER, icons::PLAY_ARROW, widgets::icon_font(15.0), c.success);
+                        right -= 20.0;
+                    }
+                    let badge = project.framework_display();
+                    if !badge.is_empty() && rect.width() > 230.0 {
+                        let short = badge.split(" · ").next().unwrap_or(&badge);
+                        right -= widgets::paint_badge(ui, pos2(right, mid), short, c.surface_container_highest, c.on_surface_variant) + 6.0;
+                    }
+                    if project.load_error.is_some() {
+                        ui.painter().text(pos2(right - 7.0, mid), Align2::CENTER_CENTER, icons::ERROR, widgets::icon_font(15.0), c.error);
+                        right -= 20.0;
+                    }
+                } else if modified.contains(&row.path) {
+                    ui.painter().circle_filled(pos2(right - 4.0, mid), 3.5, c.primary);
+                    right -= 14.0;
+                }
+
+                let font = if matches!(row.kind, RowKind::Solution | RowKind::Project(_)) { widgets::label() } else { widgets::body() };
+                widgets::paint_text_clipped(ui, pos2(x, mid), right - x, &row.label, font, fg);
+
+                if response.clicked() {
+                    match row.kind {
+                        RowKind::File => {
+                            self.selected = Some(row.path.clone());
+                            actions.push(ExplorerAction::Open(row.path.clone()));
+                        }
+                        _ => {
+                            if matches!(row.kind, RowKind::Dir | RowKind::Project(_)) {
+                                self.selected = Some(row.path.clone());
+                            }
+                            if !self.expanded.remove(&row.key) {
+                                self.expanded.insert(row.key.clone());
+                            }
+                        }
+                    }
+                }
+                if response.double_clicked() && matches!(row.kind, RowKind::Project(_)) {
+                    actions.push(ExplorerAction::Open(row.path.clone()));
+                }
+
+                let directory = match row.kind {
+                    RowKind::Dir => Some(row.path.clone()),
+                    RowKind::File | RowKind::Project(_) => row.path.parent().map(Path::to_path_buf),
+                    RowKind::Solution | RowKind::VirtualFolder => solution.as_ref().map(|s| s.root.clone()),
+                };
+                let response = match project.and_then(|p| p.load_error.clone()) {
+                    Some(error) => response.on_hover_text(error),
+                    None => response,
+                };
+                response.context_menu(|ui| {
+                    ui.set_min_width(210.0);
+                    let item = |ui: &mut Ui, glyph: &str, text: &str| -> bool {
+                        let clicked = ui.button(format!("{text}")).clicked();
+                        let _ = glyph;
+                        if clicked {
+                            ui.close();
+                        }
+                        clicked
+                    };
+                    if let Some(directory) = &directory {
+                        if item(ui, icons::CODE, "New C# class…") {
+                            actions.push(ExplorerAction::NewClass(directory.clone()));
+                        }
+                        if item(ui, icons::NOTE_ADD, "New file…") {
+                            actions.push(ExplorerAction::NewFile(directory.clone()));
+                        }
+                        if item(ui, icons::CREATE_NEW_FOLDER, "New folder…") {
+                            actions.push(ExplorerAction::NewFolder(directory.clone()));
+                        }
+                    }
+                    match row.kind {
+                        RowKind::Project(_) => {
+                            ui.separator();
+                            if item(ui, icons::PLAY_ARROW, "Set as startup project") {
+                                actions.push(ExplorerAction::SetStartup(row.path.clone()));
+                            }
+                            if item(ui, icons::PACKAGE_2, "Manage NuGet packages") {
+                                actions.push(ExplorerAction::ManagePackages(row.path.clone()));
+                            }
+                            if item(ui, icons::EDIT, "Edit project file") {
+                                actions.push(ExplorerAction::Open(row.path.clone()));
+                            }
+                        }
+                        RowKind::Solution | RowKind::VirtualFolder => {
+                            ui.separator();
+                            if item(ui, icons::ADD, "Add new project…") {
+                                actions.push(ExplorerAction::NewProject);
+                            }
+                        }
+                        RowKind::Dir | RowKind::File => {
+                            ui.separator();
+                            if item(ui, icons::EDIT, "Rename…") {
+                                actions.push(ExplorerAction::Rename(row.path.clone()));
+                            }
+                            if item(ui, icons::DELETE, "Delete") {
+                                actions.push(ExplorerAction::Delete(row.path.clone()));
+                            }
+                        }
+                    }
+                    ui.separator();
+                    if item(ui, icons::CONTENT_COPY, "Copy path") {
+                        actions.push(ExplorerAction::CopyPath(row.path.clone()));
+                    }
+                });
+            }
+            let (rest, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+            let _ = rest;
+        });
+        actions
+    }
+}
+
+/// Text of a new C# file: a class in the namespace implied by the folder.
+pub fn class_template(solution: Option<&Solution>, directory: &Path, name: &str) -> String {
+    let namespace = solution
+        .and_then(|s| s.project_for_file(&directory.join("x.cs")))
+        .map(|project| {
+            let mut parts = vec![project.name.clone()];
+            if let Ok(relative) = directory.strip_prefix(project.dir()) {
+                parts.extend(relative.components().map(|c| c.as_os_str().to_string_lossy().replace([' ', '-'], "_")));
+            }
+            parts.join(".")
+        })
+        .unwrap_or_else(|| "App".to_string());
+    format!("namespace {namespace};\n\npublic class {name}\n{{\n}}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::db::tests::TempDir;
+
+    #[test]
+    fn tree_lists_solution_folders_projects_and_files_without_build_output() {
+        let dir = TempDir::new();
+        const CONSOLE: &str = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#;
+        dir.file("src/App/App.csproj", CONSOLE);
+        dir.file("src/App/Program.cs", "");
+        dir.file("src/App/Services/Greeter.cs", "");
+        dir.file("src/App/bin/Debug/App.dll", "");
+        dir.file("src/App/obj/project.assets.json", "{}");
+        let slnx = dir.file("Demo.slnx", r#"<Solution><Folder Name="/src/"><Project Path="src/App/App.csproj" /></Folder></Solution>"#);
+        let solution = Arc::new(Solution::load(&slnx).unwrap());
+
+        let mut explorer = Explorer::for_solution(&solution);
+        let labels = |explorer: &mut Explorer| explorer.rows().iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.label)).collect::<Vec<_>>();
+        assert_eq!(labels(&mut explorer), ["Solution 'Demo'", "  src", "    App", "      Services", "      Program.cs"]);
+
+        explorer.reveal(&dir.0.join("src/App/Services/Greeter.cs"));
+        assert_eq!(labels(&mut explorer), ["Solution 'Demo'", "  src", "    App", "      Services", "        Greeter.cs", "      Program.cs"]);
+
+        // New files show up after a refresh.
+        dir.file("src/App/Services/Clock.cs", "");
+        explorer.refresh();
+        assert!(labels(&mut explorer).contains(&"        Clock.cs".to_string()));
+
+        assert_eq!(class_template(Some(&solution), &dir.0.join("src/App/Services"), "Clock"), "namespace App.Services;\n\npublic class Clock\n{\n}\n");
+        assert_eq!(file_icon(Path::new("a.cs")), icons::CODE);
+    }
+}

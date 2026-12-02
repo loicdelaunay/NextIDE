@@ -1,0 +1,748 @@
+//! Tool windows: the side panels (search, NuGet, SDK manager) and the bottom panels
+//! (problems, build / run / tools output, usages).
+
+use super::app::{App, Bottom, Log, LspState, Usage};
+use super::explorer::file_icon;
+use super::icons;
+use super::theme::Theme;
+use super::widgets::{self, Btn};
+use crate::core::build::{OutputKind, Severity};
+use crate::core::paths::format_size;
+use crate::core::sdk::{self, Component, InstallProgress, KNOWN_WORKLOADS};
+use egui::{Align, Align2, Layout, Sense, Ui, pos2, vec2};
+use std::path::{Path, PathBuf};
+
+fn relative(root: Option<&Path>, path: &Path) -> String {
+    root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path).to_string_lossy().to_string()
+}
+
+fn panel_header(ui: &mut Ui, th: &Theme, title: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_height(40.0);
+        ui.add_space(14.0);
+        widgets::text(ui, title, widgets::title(), th.c.on_surface);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.0);
+            add(ui);
+        });
+    });
+}
+
+fn empty_state(ui: &mut Ui, th: &Theme, glyph: &str, title: &str, detail: &str) {
+    ui.add_space(28.0);
+    ui.vertical_centered(|ui| {
+        widgets::icon(ui, glyph, 40.0, th.c.outline);
+        ui.add_space(6.0);
+        widgets::text(ui, title, widgets::title(), th.c.on_surface_variant);
+        if !detail.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::small()).color(th.c.outline)).wrap());
+        }
+    });
+}
+
+impl App {
+    // ------------------------------------------------------------ side: explorer
+
+    pub(super) fn explorer_panel(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let mut refresh = false;
+        let mut new_project = false;
+        panel_header(ui, &th, "Explorer", |ui| {
+            refresh = widgets::icon_button(ui, &th, icons::REFRESH, "Refresh").clicked();
+            new_project = widgets::icon_button(ui, &th, icons::ADD, "New project").clicked();
+        });
+        if refresh {
+            self.reload_solution();
+            self.explorer.refresh();
+        }
+        if new_project {
+            self.dialog = Some(super::dialogs::Dialog::new_project(self));
+        }
+        let modified = self.docs.iter().filter(|d| d.buffer.is_modified()).map(|d| d.path.clone()).collect();
+        let startup = self.startup_project.clone();
+        let actions = self.explorer.show(ui, &th, startup.as_deref(), &modified);
+        for action in actions {
+            self.handle_explorer_action(action);
+        }
+    }
+
+    fn handle_explorer_action(&mut self, action: super::explorer::ExplorerAction) {
+        use super::dialogs::{Dialog, InputKind};
+        use super::explorer::ExplorerAction::*;
+        match action {
+            Open(path) => {
+                self.open_file(&path);
+            }
+            NewClass(directory) => self.dialog = Some(Dialog::input(InputKind::NewClass(directory))),
+            NewFile(directory) => self.dialog = Some(Dialog::input(InputKind::NewFile(directory))),
+            NewFolder(directory) => self.dialog = Some(Dialog::input(InputKind::NewFolder(directory))),
+            Rename(path) => self.dialog = Some(Dialog::input(InputKind::RenamePath(path))),
+            Delete(path) => self.dialog = Some(Dialog::confirm_delete(&path)),
+            SetStartup(path) => self.startup_project = Some(path),
+            ManagePackages(path) => {
+                if let Some(solution) = &self.solution {
+                    self.nuget.project = solution.projects.iter().position(|p| p.path == path).unwrap_or(0);
+                }
+                self.side = super::app::Side::NuGet;
+            }
+            NewProject => self.dialog = Some(Dialog::new_project(self)),
+            CopyPath(path) => self.ctx.copy_text(path.to_string_lossy().to_string()),
+        }
+    }
+
+    // -------------------------------------------------------------- side: search
+
+    pub(super) fn search_panel(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let c = th.c;
+        panel_header(ui, &th, "Find in files", |_| {});
+        let mut run = false;
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let response = widgets::text_field(ui, &th, &mut self.search.query, "Search the solution", Some(icons::SEARCH), ui.available_width() - 10.0, true);
+            if self.search.focus {
+                response.request_focus();
+                self.search.focus = false;
+            }
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                run = true;
+                response.request_focus();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let options = &mut self.search.options;
+            for (flag, text, tip) in [(&mut options.match_case, "Aa", "Match case"), (&mut options.whole_word, "Word", "Whole word"), (&mut options.regex, ".*", "Regular expression")] {
+                if widgets::chip(ui, &th, None, text, *flag).on_hover_text(tip).clicked() {
+                    *flag = !*flag;
+                    run = true;
+                }
+            }
+        });
+        if run && !self.search.query.is_empty() {
+            self.search_in_files();
+        }
+        ui.add_space(2.0);
+
+        if self.solution.is_none() {
+            empty_state(ui, &th, icons::SEARCH, "No solution open", "");
+            return;
+        }
+        if self.search.busy {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                widgets::progress(ui, &th, None, ui.available_width() - 12.0);
+            });
+        }
+        if self.search.searched.is_empty() {
+            empty_state(ui, &th, icons::MANAGE_SEARCH, "Search every file", "Backed by the trigram index in nextide.db — results are instant even on large solutions.");
+            return;
+        }
+        let results = &self.search.results;
+        let files = results.iter().map(|r| &r.path).collect::<std::collections::BTreeSet<_>>().len();
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            let summary = if results.is_empty() { format!("No results for “{}”", self.search.searched) } else { format!("{} result(s) in {files} file(s)", results.len()) };
+            widgets::text(ui, summary, widgets::small(), c.on_surface_variant);
+        });
+
+        // Flatten into rows: a header per file, then its hits.
+        enum Row<'a> {
+            File(&'a Path, usize),
+            Hit(&'a crate::core::index::TextHit),
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        let mut current: Option<&Path> = None;
+        for hit in results {
+            if current != Some(hit.path.as_path()) {
+                current = Some(hit.path.as_path());
+                rows.push(Row::File(&hit.path, results.iter().filter(|r| r.path == hit.path).count()));
+            }
+            rows.push(Row::Hit(hit));
+        }
+        let root = self.solution.as_ref().map(|s| s.root.clone());
+        let mut open: Option<(PathBuf, usize, usize, usize)> = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt("search-results").auto_shrink([false, false]).show_rows(ui, 24.0, rows.len(), |ui, range| {
+            for (index, row) in rows[range.clone()].iter().enumerate() {
+                let (rect, response) = widgets::row(ui, &th, ("search", range.start + index), 24.0, false);
+                match row {
+                    Row::File(path, count) => {
+                        widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 2.0), egui::Vec2::splat(20.0)), file_icon(path), 16.0, c.primary);
+                        let width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), &count.to_string(), c.surface_container_highest, c.on_surface_variant);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 34.0, rect.center().y), rect.width() - 54.0 - width, &relative(root.as_deref(), path), widgets::label(), c.on_surface);
+                        if response.clicked() {
+                            open = Some((path.to_path_buf(), 1, 0, 0));
+                        }
+                    }
+                    Row::Hit(hit) => {
+                        let trimmed = hit.text.trim_start();
+                        let offset = hit.text.chars().count() - trimmed.chars().count();
+                        ui.painter().text(pos2(rect.left() + 56.0, rect.center().y), Align2::RIGHT_CENTER, hit.line.to_string(), widgets::mono(11.0), c.outline);
+                        let mut job = egui::text::LayoutJob::default();
+                        let plain = egui::TextFormat { font_id: widgets::mono(12.0), color: c.on_surface_variant, ..Default::default() };
+                        let strong = egui::TextFormat { font_id: widgets::mono(12.0), color: c.on_primary_container, background: c.primary_container, ..Default::default() };
+                        let chars: Vec<char> = trimmed.chars().collect();
+                        let start = hit.column.saturating_sub(offset).min(chars.len());
+                        let end = (start + hit.length).min(chars.len());
+                        job.append(&chars[..start].iter().collect::<String>(), 0.0, plain.clone());
+                        job.append(&chars[start..end].iter().collect::<String>(), 0.0, strong);
+                        job.append(&chars[end..].iter().collect::<String>(), 0.0, plain);
+                        job.wrap = egui::text::TextWrapping { max_width: rect.width() - 76.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                        let galley = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(rect.left() + 64.0, rect.center().y - galley.size().y / 2.0), galley, c.on_surface);
+                        if response.clicked() {
+                            open = Some((hit.path.clone(), hit.line, hit.column, hit.length));
+                        }
+                    }
+                }
+            }
+        });
+        if let Some((path, line, column, length)) = open {
+            self.open_at(&path, line, column, length);
+        }
+    }
+
+    // --------------------------------------------------------------- side: NuGet
+
+    pub(super) fn nuget_panel(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let c = th.c;
+        panel_header(ui, &th, "NuGet packages", |_| {});
+        let Some(solution) = self.solution.clone().filter(|s| !s.projects.is_empty()) else {
+            empty_state(ui, &th, icons::PACKAGE_2, "No project open", "Open a solution to manage its packages.");
+            return;
+        };
+        self.nuget.project = self.nuget.project.min(solution.projects.len() - 1);
+        let project = solution.projects[self.nuget.project].clone();
+
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            egui::ComboBox::from_id_salt("nuget-project").width(ui.available_width() - 24.0).selected_text(egui::RichText::new(&project.name).font(widgets::label())).show_ui(ui, |ui| {
+                for (index, candidate) in solution.projects.iter().enumerate() {
+                    ui.selectable_value(&mut self.nuget.project, index, &candidate.name);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let mut run = false;
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let response = widgets::text_field(ui, &th, &mut self.nuget.query, "Search nuget.org", Some(icons::SEARCH), ui.available_width() - 10.0, true);
+            run = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            if widgets::chip(ui, &th, None, "Include prerelease", self.nuget.prerelease).clicked() {
+                self.nuget.prerelease = !self.nuget.prerelease;
+                run = !self.nuget.query.is_empty();
+            }
+        });
+        if run {
+            self.search_nuget();
+        }
+        if self.nuget.busy || self.sdk.busy_tool.is_some() {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                widgets::progress(ui, &th, None, ui.available_width() - 12.0);
+            });
+        }
+
+        let mut add: Option<(String, String)> = None;
+        let mut remove: Option<String> = None;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        egui::ScrollArea::vertical().id_salt("nuget").auto_shrink([false, false]).show(ui, |ui| {
+            widgets::section(ui, &th, &format!("Installed in {} ({})", project.name, project.packages.len()));
+            if project.packages.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    widgets::text(ui, "No package references.", widgets::small(), c.outline);
+                });
+            }
+            for package in &project.packages {
+                let (rect, _) = widgets::row(ui, &th, ("installed", &package.id), 34.0, false);
+                widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 7.0), egui::Vec2::splat(20.0)), icons::PACKAGE_2, 17.0, c.tertiary);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.center().y), rect.width() - 150.0, &package.id, widgets::label(), c.on_surface);
+                let delete = egui::Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), egui::Vec2::splat(26.0));
+                widgets::paint_badge(ui, pos2(delete.left() - 4.0, rect.center().y), package.version.as_deref().unwrap_or("central"), c.surface_container_highest, c.on_surface_variant);
+                let response = ui.interact(delete, ui.scope_id().with(("remove", &package.id)), Sense::click());
+                widgets::paint_icon(ui, delete, icons::DELETE, 16.0, if response.hovered() { c.error } else { c.outline });
+                if response.on_hover_text("Remove package").clicked() {
+                    remove = Some(package.id.clone());
+                }
+            }
+
+            match &self.nuget.results {
+                None => {}
+                Some(Err(error)) => {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Search failed: {error}")).font(widgets::small()).color(c.error)).wrap());
+                    });
+                }
+                Some(Ok(packages)) => {
+                    ui.add_space(8.0);
+                    widgets::section(ui, &th, &format!("nuget.org — “{}”", self.nuget.searched));
+                    if packages.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            widgets::text(ui, "No packages found.", widgets::small(), c.outline);
+                        });
+                    }
+                    for package in packages {
+                        let installed = project.packages.iter().any(|p| p.id.eq_ignore_ascii_case(&package.id));
+                        let (rect, _) = widgets::row(ui, &th, ("result", &package.id), 62.0, false);
+                        let button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.top() + 20.0), egui::Vec2::splat(30.0));
+                        let text_width = rect.width() - 70.0;
+                        let mut x = rect.left() + 14.0;
+                        x += widgets::paint_text_clipped(ui, pos2(x, rect.top() + 14.0), text_width - 80.0, &package.id, widgets::label(), c.on_surface) + 6.0;
+                        if package.verified {
+                            ui.painter().text(pos2(x + 6.0, rect.top() + 14.0), Align2::CENTER_CENTER, icons::VERIFIED, widgets::icon_font(14.0), c.primary);
+                        }
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 32.0), text_width, &package.description.replace('\n', " "), widgets::small(), c.on_surface_variant);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 49.0), text_width, &format!("{} · {} downloads · {}", package.version, package.downloads_display(), package.authors), widgets::small(), c.outline);
+                        let response = ui.interact(button, ui.scope_id().with(("add", &package.id)), Sense::click());
+                        let (glyph, color) = if installed { (icons::CHECK_CIRCLE, c.success) } else { (icons::DOWNLOAD, c.primary) };
+                        if response.hovered() && !installed {
+                            ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(c.primary, 0.12));
+                        }
+                        widgets::paint_icon(ui, button, glyph, 19.0, color);
+                        if response.on_hover_text(if installed { "Already referenced" } else { "Add to project" }).clicked() && !installed {
+                            add = Some((package.id.clone(), package.version.clone()));
+                        }
+                    }
+                }
+            }
+            ui.add_space(12.0);
+        });
+        if let Some((id, version)) = add {
+            self.add_package(project.path.clone(), id, Some(version));
+        }
+        if let Some(id) = remove {
+            self.remove_package(project.path.clone(), id);
+        }
+    }
+
+    // ----------------------------------------------------------------- side: SDK
+
+    pub(super) fn sdk_panel(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let c = th.c;
+        let mut reload = false;
+        panel_header(ui, &th, ".NET SDKs & tools", |ui| {
+            reload = widgets::icon_button(ui, &th, icons::REFRESH, "Check for available versions").clicked();
+        });
+        if self.sdk.channels.is_none() && !self.sdk.loading {
+            reload = true;
+        }
+        if reload {
+            self.load_channels();
+            self.refresh_workloads();
+            self.refresh_storage();
+        }
+
+        let active = self.env.active();
+        let installed = self.env.all_sdks();
+        let mut install: Option<(String, Component)> = None;
+        let mut uninstall = None;
+        let mut install_server = false;
+        let mut restart_server = false;
+        let mut install_workload: Option<String> = None;
+
+        ui.spacing_mut().item_spacing.y = 4.0;
+        egui::ScrollArea::vertical().id_salt("sdk").auto_shrink([false, false]).show(ui, |ui| {
+            // Active installation.
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width() - 12.0);
+                    widgets::card(ui, c.surface_container_high, |ui| {
+                        ui.set_width(ui.available_width());
+                        match &active {
+                            Some(installation) => {
+                                ui.horizontal(|ui| {
+                                    widgets::icon(ui, icons::CHECK_CIRCLE, 18.0, c.success);
+                                    widgets::text(ui, if installation.in_workspace { "Using the workspace SDK" } else { "Using the system SDK" }, widgets::label(), c.on_surface);
+                                });
+                                ui.add(egui::Label::new(egui::RichText::new(installation.root.display().to_string()).font(widgets::mono(11.0)).color(c.on_surface_variant)).wrap());
+                            }
+                            None => {
+                                ui.horizontal(|ui| {
+                                    widgets::icon(ui, icons::WARNING, 18.0, c.warning);
+                                    widgets::text(ui, "No .NET SDK found", widgets::label(), c.on_surface);
+                                });
+                                ui.add(egui::Label::new(egui::RichText::new("Install one below: it is downloaded into workspace/sdks next to NextIDE, nothing is installed system-wide.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+                            }
+                        }
+                    });
+                });
+            });
+
+            // Downloads in progress.
+            for (title, progress) in &self.sdk.installs {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        let (text, fraction) = match progress {
+                            InstallProgress::Downloading { done, total } if *total > 0 => (format!("Downloading {title} — {} / {}", format_size(*done), format_size(*total)), Some(*done as f32 / *total as f32)),
+                            InstallProgress::Downloading { done, .. } => (format!("Downloading {title} — {}", format_size(*done)), None),
+                            InstallProgress::Verifying => (format!("Verifying {title}…"), None),
+                            InstallProgress::Extracting => (format!("Extracting {title}…"), None),
+                        };
+                        widgets::text(ui, text, widgets::small(), c.on_surface);
+                        widgets::progress(ui, &th, fraction, ui.available_width() - 14.0);
+                    });
+                });
+            }
+            if let Some(tool) = &self.sdk.busy_tool {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        widgets::text(ui, format!("{tool}…"), widgets::small(), c.on_surface);
+                        widgets::progress(ui, &th, None, ui.available_width() - 14.0);
+                    });
+                });
+            }
+
+            // Installed SDKs.
+            ui.add_space(6.0);
+            widgets::section(ui, &th, "Installed SDKs");
+            if installed.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    widgets::text(ui, "None yet.", widgets::small(), c.outline);
+                });
+            }
+            for sdk_version in &installed {
+                let (rect, _) = widgets::row(ui, &th, ("sdk", &sdk_version.path), 32.0, false);
+                widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 6.0), egui::Vec2::splat(20.0)), icons::DEPLOYED_CODE, 17.0, c.primary);
+                ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, format!(".NET SDK {}", sdk_version.text), widgets::body(), c.on_surface);
+                let mut right = rect.right() - 12.0;
+                if sdk_version.in_workspace {
+                    let delete = egui::Rect::from_center_size(pos2(right - 10.0, rect.center().y), egui::Vec2::splat(24.0));
+                    let response = ui.interact(delete, ui.scope_id().with(("del-sdk", &sdk_version.text)), Sense::click());
+                    widgets::paint_icon(ui, delete, icons::DELETE, 16.0, if response.hovered() { c.error } else { c.outline });
+                    if response.on_hover_text("Remove from the workspace").clicked() {
+                        uninstall = Some(sdk_version.clone());
+                    }
+                    right -= 28.0;
+                }
+                widgets::paint_badge(ui, pos2(right, rect.center().y), if sdk_version.in_workspace { "workspace" } else { "system" }, if sdk_version.in_workspace { c.primary_container } else { c.surface_container_highest }, if sdk_version.in_workspace { c.on_primary_container } else { c.on_surface_variant });
+            }
+
+            // Available channels.
+            ui.add_space(6.0);
+            widgets::section(ui, &th, "Available from Microsoft");
+            match &self.sdk.channels {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        widgets::progress(ui, &th, None, ui.available_width() - 14.0);
+                    });
+                }
+                Some(Err(error)) => {
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(format!("The release feed could not be reached: {error}")).font(widgets::small()).color(c.error)).wrap());
+                            widgets::text(ui, "You can still install a channel directly:", widgets::small(), c.on_surface_variant);
+                            ui.horizontal_wrapped(|ui| {
+                                for major in [11, 10, 9, 8] {
+                                    if widgets::chip(ui, &th, Some(icons::DOWNLOAD), &format!(".NET {major} SDK"), false).clicked() {
+                                        install = Some((format!("{major}.0"), Component::Sdk));
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+                Some(Ok(channels)) => {
+                    for channel in channels.iter().filter(|ch| !ch.is_eol()) {
+                        let has_sdk = installed.iter().any(|s| s.text == channel.latest_sdk);
+                        let has_any = installed.iter().any(|s| s.major == channel.major);
+                        let (rect, _) = widgets::row(ui, &th, ("channel", &channel.version), 52.0, false);
+                        ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 17.0), Align2::LEFT_CENTER, format!(".NET {}", channel.major), widgets::title(), c.on_surface);
+                        let lts = channel.support_label();
+                        widgets::paint_badge(ui, pos2(rect.left() + 118.0, rect.top() + 17.0), lts, if lts == "LTS" { c.tertiary_container } else { c.surface_container_highest }, if lts == "LTS" { c.on_tertiary_container } else { c.on_surface_variant });
+                        let detail = if channel.eol_date.is_empty() { format!("SDK {}", channel.latest_sdk) } else { format!("SDK {} · supported until {}", channel.latest_sdk, channel.eol_date) };
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 37.0), rect.width() - 130.0, &detail, widgets::small(), c.on_surface_variant);
+                        let sdk_button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(30.0));
+                        let runtime_button = egui::Rect::from_center_size(pos2(rect.right() - 60.0, rect.center().y), egui::Vec2::splat(30.0));
+                        if has_sdk {
+                            widgets::paint_icon(ui, sdk_button, icons::CHECK_CIRCLE, 19.0, c.success);
+                            ui.interact(sdk_button, ui.scope_id().with(("ok", &channel.version)), Sense::hover()).on_hover_text("The latest SDK of this channel is installed");
+                        } else {
+                            let response = ui.interact(sdk_button, ui.scope_id().with(("get", &channel.version)), Sense::click());
+                            if response.hovered() {
+                                ui.painter().circle_filled(sdk_button.center(), 15.0, Theme::alpha(c.primary, 0.12));
+                            }
+                            widgets::paint_icon(ui, sdk_button, if has_any { icons::UPDATE } else { icons::DOWNLOAD }, 19.0, c.primary);
+                            if response.on_hover_text(format!("Download SDK {} into the workspace", channel.latest_sdk)).clicked() {
+                                install = Some((channel.version.clone(), Component::Sdk));
+                            }
+                            let response = ui.interact(runtime_button, ui.scope_id().with(("rt", &channel.version)), Sense::click());
+                            if response.hovered() {
+                                ui.painter().circle_filled(runtime_button.center(), 15.0, Theme::alpha(c.secondary, 0.12));
+                            }
+                            widgets::paint_icon(ui, runtime_button, icons::MEMORY, 18.0, c.secondary);
+                            if response.on_hover_text("Download only the runtime (to run apps targeting this version)").clicked() {
+                                install = Some((channel.version.clone(), Component::Runtime));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Language server.
+            ui.add_space(6.0);
+            widgets::section(ui, &th, "C# language server");
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    let server = sdk::language_server_executable(&self.paths);
+                    let (glyph, color, text) = match (&self.lsp_state, &server) {
+                        (LspState::Ready, _) => (icons::CHECK_CIRCLE, c.success, "Running — code intelligence is available".to_string()),
+                        (LspState::Loading, _) | (LspState::Starting, _) => (icons::HOURGLASS_EMPTY, c.primary, if self.lsp_status.is_empty() { "Starting…".to_string() } else { self.lsp_status.clone() }),
+                        (LspState::Off(reason), _) => (icons::INFO, c.outline, reason.clone()),
+                    };
+                    ui.horizontal(|ui| {
+                        widgets::icon(ui, glyph, 17.0, color);
+                        ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(active.is_some() && self.sdk.busy_tool.is_none(), |ui| {
+                            if widgets::button(ui, &th, Btn::Tonal, Some(icons::DOWNLOAD), if server.is_some() { "Update" } else { "Install" }).clicked() {
+                                install_server = true;
+                            }
+                        });
+                        if server.is_some() && self.solution.is_some() && widgets::button(ui, &th, Btn::Text, Some(icons::RESTART_ALT), "Restart").clicked() {
+                            restart_server = true;
+                        }
+                    });
+                });
+            });
+
+            // Workloads.
+            ui.add_space(6.0);
+            widgets::section(ui, &th, "Workloads");
+            let workloads = self.sdk.workloads.clone().unwrap_or_default();
+            for (id, title, description) in KNOWN_WORKLOADS {
+                let has = workloads.iter().any(|w| w == id) || (id != "maui" && id.starts_with("maui") && workloads.iter().any(|w| w == "maui"));
+                let (rect, _) = widgets::row(ui, &th, ("workload", id), 46.0, false);
+                ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 15.0), Align2::LEFT_CENTER, title, widgets::label(), c.on_surface);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 33.0), rect.width() - 64.0, description, widgets::small(), c.on_surface_variant);
+                let button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(30.0));
+                if has {
+                    widgets::paint_icon(ui, button, icons::CHECK_CIRCLE, 19.0, c.success);
+                } else {
+                    let response = ui.interact(button, ui.scope_id().with(("wl", id)), Sense::click());
+                    if response.hovered() {
+                        ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(c.primary, 0.12));
+                    }
+                    widgets::paint_icon(ui, button, icons::DOWNLOAD, 19.0, if active.is_some() { c.primary } else { c.outline });
+                    if response.on_hover_text(format!("dotnet workload install {id}")).clicked() && active.is_some() {
+                        install_workload = Some(id.to_string());
+                    }
+                }
+            }
+
+            // Storage.
+            ui.add_space(6.0);
+            widgets::section(ui, &th, "Workspace storage");
+            let total: u64 = self.sdk.sizes.iter().map(|s| s.2).sum();
+            for (title, folder, size) in &self.sdk.sizes {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                ui.painter().text(pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, title, widgets::small(), c.on_surface);
+                ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, format_size(*size), widgets::mono(11.0), c.on_surface_variant);
+                ui.painter().text(pos2(rect.right() - 90.0, rect.center().y), Align2::RIGHT_CENTER, format!("workspace/{folder}"), widgets::mono(10.5), c.outline);
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                widgets::text(ui, format!("Total {} · {}", format_size(total), self.paths.root.display()), widgets::small(), c.outline);
+            });
+            ui.add_space(16.0);
+        });
+
+        if let Some((channel, component)) = install {
+            self.install_component(&channel, component);
+        }
+        if let Some(version) = uninstall {
+            match sdk::uninstall_sdk(&version) {
+                Ok(()) => {
+                    self.toast(format!(".NET SDK {} removed.", version.text), None);
+                    self.refresh_resources(false);
+                    self.refresh_storage();
+                }
+                Err(error) => self.error(error),
+            }
+        }
+        if install_server {
+            self.install_language_server();
+        }
+        if restart_server {
+            self.restart_language_server();
+        }
+        if let Some(id) = install_workload {
+            self.install_workload(&id);
+        }
+    }
+
+    // ------------------------------------------------------------- bottom panels
+
+    pub(super) fn problems_panel(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let c = th.c;
+        struct Problem {
+            severity: Severity,
+            code: String,
+            message: String,
+            path: Option<PathBuf>,
+            line: usize,
+            column: usize,
+            length: usize,
+        }
+        let mut problems: Vec<Problem> = Vec::new();
+        for doc in &self.docs {
+            for diagnostic in &doc.diagnostics {
+                problems.push(Problem { severity: diagnostic.severity, code: diagnostic.code.clone(), message: diagnostic.message.clone(), path: Some(doc.path.clone()), line: diagnostic.line, column: diagnostic.column.saturating_sub(1), length: diagnostic.range.len() });
+            }
+        }
+        for diagnostic in &self.build_diagnostics {
+            // Live diagnostics of open documents supersede what the last build said about them.
+            let open = diagnostic.file.as_ref().map(|f| self.docs.iter().any(|d| &d.path == f && d.is_csharp())).unwrap_or(false);
+            if open && self.lsp_state == LspState::Ready {
+                continue;
+            }
+            problems.push(Problem { severity: diagnostic.severity, code: diagnostic.code.clone(), message: diagnostic.message.clone(), path: diagnostic.file.clone(), line: diagnostic.line, column: diagnostic.column.saturating_sub(1), length: 0 });
+        }
+        problems.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
+
+        if problems.is_empty() {
+            empty_state(ui, &th, icons::TASK_ALT, "No problems", "Errors and warnings from the editor and from builds are listed here.");
+            return;
+        }
+        let root = self.solution.as_ref().map(|s| s.root.clone());
+        let mut open = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show_rows(ui, 26.0, problems.len(), |ui, range| {
+            for (index, problem) in problems[range.clone()].iter().enumerate() {
+                let (rect, response) = widgets::row(ui, &th, ("problem", range.start + index), 26.0, false);
+                let glyph = match problem.severity {
+                    Severity::Error => icons::ERROR,
+                    Severity::Warning => icons::WARNING,
+                    _ => icons::INFO,
+                };
+                widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 3.0), egui::Vec2::splat(20.0)), glyph, 16.0, th.severity(problem.severity));
+                let location = match &problem.path {
+                    Some(path) if problem.line > 0 => format!("{}:{}", relative(root.as_deref(), path), problem.line),
+                    Some(path) => relative(root.as_deref(), path),
+                    None => String::new(),
+                };
+                let location_width = ui.painter().layout_no_wrap(location.clone(), widgets::small(), c.outline).size().x.min(rect.width() * 0.4);
+                ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, &problem.code, widgets::mono(11.5), c.on_surface_variant);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + 100.0, rect.center().y), rect.width() - 124.0 - location_width, &problem.message, widgets::body(), c.on_surface);
+                widgets::paint_text_clipped(ui, pos2(rect.right() - 12.0 - location_width, rect.center().y), location_width, &location, widgets::small(), c.outline);
+                if response.on_hover_text(&problem.message).clicked() {
+                    if let Some(path) = &problem.path {
+                        open = Some((path.clone(), problem.line.max(1), problem.column, problem.length));
+                    }
+                }
+            }
+        });
+        if let Some((path, line, column, length)) = open {
+            self.open_at(&path, line, column, length);
+        }
+    }
+
+    pub(super) fn log_panel(&mut self, ui: &mut Ui, log: Log) {
+        let th = self.th.clone();
+        let c = th.c;
+        let lines = match log {
+            Log::Build => &self.build_log,
+            Log::Run => &self.run_log,
+            Log::Tools => &self.tools_log,
+        };
+        if lines.is_empty() {
+            let (glyph, title, detail) = match log {
+                Log::Build => (icons::CONSTRUCTION, "Nothing built yet", "Build the solution with Ctrl+Shift+B."),
+                Log::Run => (icons::PLAY_CIRCLE, "Nothing is running", "Start the startup project with F5."),
+                Log::Tools => (icons::TERMINAL, "No tool output", "Restores, installations and project creation are logged here."),
+            };
+            empty_state(ui, &th, glyph, title, detail);
+            return;
+        }
+        let font = widgets::mono(12.0);
+        let mut open = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::both().id_salt(("log", log as u8)).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, 18.0, lines.len(), |ui, range| {
+            for (text, kind) in &lines[range] {
+                let color = match kind {
+                    OutputKind::Command => c.primary,
+                    OutputKind::Error => c.error,
+                    OutputKind::Warning => c.warning,
+                    OutputKind::Success => c.success,
+                    OutputKind::Info => c.on_surface_variant,
+                    OutputKind::Standard => c.on_surface,
+                };
+                let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), color);
+                let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 18.0), Sense::click());
+                ui.painter().galley(pos2(rect.left() + 14.0, rect.top() + 1.0), galley, color);
+                // Diagnostics in build output are clickable.
+                if matches!(kind, OutputKind::Error | OutputKind::Warning) {
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if let Some(diagnostic) = crate::core::build::parse_msbuild_line(text) {
+                            if let Some(file) = diagnostic.file {
+                                open = Some((file, diagnostic.line.max(1), diagnostic.column.saturating_sub(1)));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        if let Some((path, line, column)) = open {
+            self.open_at(&path, line, column, 0);
+        }
+    }
+
+    pub(super) fn usages_panel(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let c = th.c;
+        if self.usages.1.is_empty() {
+            empty_state(ui, &th, icons::MANAGE_SEARCH, "No usages to show", "Place the caret on a symbol and press Shift+F12.");
+            return;
+        }
+        let root = self.solution.as_ref().map(|s| s.root.clone());
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            widgets::text(ui, format!("{} usage(s) of “{}”", self.usages.1.len(), self.usages.0), widgets::small(), c.on_surface_variant);
+        });
+        let mut open: Option<Usage> = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let usages = &self.usages.1;
+        egui::ScrollArea::vertical().id_salt("usages").auto_shrink([false, false]).show_rows(ui, 24.0, usages.len(), |ui, range| {
+            for (index, usage) in usages[range.clone()].iter().enumerate() {
+                let (rect, response) = widgets::row(ui, &th, ("usage", range.start + index), 24.0, false);
+                let location = format!("{}:{}", relative(root.as_deref(), &usage.path), usage.line);
+                let width = widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.center().y), rect.width() * 0.4, &location, widgets::small(), c.primary);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + 26.0 + width, rect.center().y), rect.width() - width - 40.0, usage.text.trim(), widgets::mono(12.0), c.on_surface);
+                if response.clicked() {
+                    open = Some(usage.clone());
+                }
+            }
+        });
+        if let Some(usage) = open {
+            self.open_at(&usage.path, usage.line, usage.column, usage.length);
+        }
+    }
+
+    pub(super) fn bottom_panel(&mut self, ui: &mut Ui) {
+        match self.bottom {
+            Bottom::Problems => self.problems_panel(ui),
+            Bottom::Build => self.log_panel(ui, Log::Build),
+            Bottom::Run => self.log_panel(ui, Log::Run),
+            Bottom::Tools => self.log_panel(ui, Log::Tools),
+            Bottom::Usages => self.usages_panel(ui),
+        }
+    }
+}

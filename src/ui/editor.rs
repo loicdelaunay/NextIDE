@@ -1,0 +1,1504 @@
+//! The code editor widget.
+//!
+//! Only the lines inside the viewport are laid out, highlighted and painted, so the cost of a
+//! frame does not depend on the size of the file. Text lives in a rope; syntax trees are
+//! updated incrementally from the edits.
+
+use super::theme::Theme;
+use super::widgets::{self, RADIUS_S};
+use super::icons;
+use crate::core::buffer::{Buffer, Selection};
+use crate::core::build::Severity;
+use crate::core::lsp::{CompletionItem, LspDiagnostic, SignatureHelp, completion_kind_label};
+use crate::core::syntax::{Language, Symbol, Syntax, Token};
+use egui::text::{CCursor, LayoutJob, TextFormat};
+use egui::{Align2, Color32, CornerRadius, Event, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const INDENT: &str = "    ";
+const COMPLETION_ROWS: usize = 10;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocDiagnostic {
+    pub range: Range<usize>,
+    pub severity: Severity,
+    pub code: String,
+    pub message: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+pub struct Completion {
+    /// Char index where the identifier being completed starts.
+    pub start: usize,
+    pub items: Vec<CompletionItem>,
+    pub filtered: Vec<usize>,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+pub struct Hover {
+    pub word: Range<usize>,
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct Find {
+    pub query: String,
+    pub matches: Vec<Range<usize>>,
+    pub focus: bool,
+    pub(crate) computed_for: (u64, String),
+}
+
+/// What the editor asks the application to do (things that need the language server or disk).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditorAction {
+    Save,
+    Complete { trigger: Option<char> },
+    Hover { at: usize },
+    SignatureHelp,
+    GotoDefinition { at: usize },
+    FindReferences { at: usize },
+    Rename { at: usize },
+    Format,
+}
+
+/// An open document and its editor state.
+pub struct Doc {
+    pub path: PathBuf,
+    pub name: String,
+    pub buffer: Buffer,
+    pub sel: Selection,
+    pub language: Language,
+    pub read_only: bool,
+    syntax: Option<Syntax>,
+    syntax_version: u64,
+    highlight_cache: Option<(u64, usize, usize, Arc<Vec<(Range<usize>, Token)>>)>,
+    widest: (u64, usize),
+    symbols: (u64, Arc<Vec<Symbol>>),
+    desired_column: Option<usize>,
+    /// Scroll the caret into view on the next frame.
+    pub reveal: bool,
+    pub request_focus: bool,
+
+    /// Diagnostics per source as the server reported them, and resolved against the buffer.
+    pub diagnostic_sources: HashMap<String, Vec<LspDiagnostic>>,
+    pub diagnostics: Vec<DocDiagnostic>,
+    /// Buffer version last pushed to the language server.
+    pub synced_version: Option<u64>,
+    pub last_edit_time: f64,
+    pub diagnostics_pulled_version: Option<u64>,
+
+    pub completion: Option<Completion>,
+    pub hover: Option<Hover>,
+    pub signature: Option<SignatureHelp>,
+    pub find: Option<Find>,
+    hover_probe: Option<(usize, f64, bool)>,
+    caret_moved_at: f64,
+    caret_screen: Option<Rect>,
+}
+
+impl Doc {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err(format!("{} is too large to open.", path.display()));
+        }
+        if bytes.iter().take(8000).any(|b| *b == 0) {
+            return Err(format!("{} is a binary file.", path.display()));
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(Self::from_text(path, text.strip_prefix('\u{feff}').unwrap_or(&text)))
+    }
+
+    pub fn from_text(path: &Path, text: &str) -> Self {
+        let language = Language::from_path(path);
+        Self {
+            path: path.to_path_buf(),
+            name: path.file_name().and_then(|n| n.to_str()).unwrap_or("untitled").to_string(),
+            buffer: Buffer::from_text(text),
+            sel: Selection::default(),
+            language,
+            read_only: false,
+            syntax: Syntax::new(language),
+            syntax_version: u64::MAX,
+            highlight_cache: None,
+            widest: (u64::MAX, 0),
+            symbols: (u64::MAX, Arc::new(vec![])),
+            desired_column: None,
+            reveal: false,
+            request_focus: true,
+            diagnostic_sources: HashMap::new(),
+            diagnostics: vec![],
+            synced_version: None,
+            last_edit_time: 0.0,
+            diagnostics_pulled_version: None,
+            completion: None,
+            hover: None,
+            signature: None,
+            find: None,
+            hover_probe: None,
+            caret_moved_at: 0.0,
+            caret_screen: None,
+        }
+    }
+
+    pub fn is_csharp(&self) -> bool {
+        self.language == Language::CSharp
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        std::fs::write(&self.path, self.buffer.text_for_save()).map_err(|e| format!("Could not save {}: {e}", self.name))?;
+        self.buffer.mark_saved();
+        Ok(())
+    }
+
+    pub fn caret_line_col(&self) -> (usize, usize) {
+        self.buffer.line_col(self.sel.head)
+    }
+
+    /// Moves the caret to a 1-based line / 0-based column and scrolls there.
+    pub fn goto(&mut self, line: usize, column: usize, length: usize) {
+        let at = self.buffer.char_at(line.saturating_sub(1), column);
+        self.sel = Selection { anchor: at, head: (at + length).min(self.buffer.len_chars()) };
+        self.after_caret_move();
+        self.request_focus = true;
+    }
+
+    pub fn goto_char_range(&mut self, range: Range<usize>) {
+        self.sel = Selection { anchor: range.start, head: range.end.min(self.buffer.len_chars()) };
+        self.after_caret_move();
+        self.request_focus = true;
+    }
+
+    fn after_caret_move(&mut self) {
+        self.reveal = true;
+        self.desired_column = None;
+        self.hover = None;
+    }
+
+    fn ensure_syntax(&mut self) {
+        if self.syntax_version == self.buffer.version {
+            return;
+        }
+        let edits = self.buffer.take_syntax_edits();
+        if let Some(syntax) = &mut self.syntax {
+            for edit in &edits {
+                syntax.edit(edit);
+            }
+            syntax.reparse(&self.buffer.rope);
+        }
+        self.syntax_version = self.buffer.version;
+    }
+
+    /// Declarations of the document, for the structure view and breadcrumbs.
+    pub fn symbols(&mut self) -> Arc<Vec<Symbol>> {
+        self.ensure_syntax();
+        if self.symbols.0 != self.buffer.version {
+            let list = self.syntax.as_ref().map(|s| s.symbols(&self.buffer.rope)).unwrap_or_default();
+            self.symbols = (self.buffer.version, Arc::new(list));
+        }
+        self.symbols.1.clone()
+    }
+
+    fn highlights(&mut self, first: usize, last: usize) -> Arc<Vec<(Range<usize>, Token)>> {
+        self.ensure_syntax();
+        if let Some((version, f, l, spans)) = &self.highlight_cache {
+            if *version == self.buffer.version && *f == first && *l == last {
+                return spans.clone();
+            }
+        }
+        let rope = &self.buffer.rope;
+        let start = rope.line_to_byte(first.min(rope.len_lines()));
+        let end = if last + 1 >= rope.len_lines() { rope.len_bytes() } else { rope.line_to_byte(last + 1) };
+        let spans = Arc::new(self.syntax.as_ref().map(|s| s.highlights(rope, start..end)).unwrap_or_default());
+        self.highlight_cache = Some((self.buffer.version, first, last, spans.clone()));
+        spans
+    }
+
+    fn widest_line(&mut self) -> usize {
+        if self.widest.0 != self.buffer.version {
+            let widest = self.buffer.rope.lines().map(|l| l.len_chars()).max().unwrap_or(0);
+            self.widest = (self.buffer.version, widest);
+        }
+        self.widest.1
+    }
+
+    /// Converts server diagnostics to char ranges of the current text.
+    pub fn resolve_diagnostics(&mut self) {
+        let mut all: Vec<DocDiagnostic> = Vec::new();
+        for item in self.diagnostic_sources.values().flatten() {
+            if item.severity == Severity::Hint {
+                continue;
+            }
+            let start = self.buffer.from_lsp(item.range.start.line, item.range.start.character);
+            let mut end = self.buffer.from_lsp(item.range.end.line, item.range.end.character).max(start);
+            if end == start {
+                end = self.buffer.word_range(start).end.max(start + 1).min(self.buffer.len_chars().max(start));
+            }
+            let (line, column) = self.buffer.line_col(start);
+            let diagnostic = DocDiagnostic { range: start..end, severity: item.severity, code: item.code.clone(), message: item.message.clone(), line: line + 1, column: column + 1 };
+            if !all.contains(&diagnostic) {
+                all.push(diagnostic);
+            }
+        }
+        all.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.range.start.cmp(&b.range.start)));
+        self.diagnostics = all;
+    }
+
+    // ------------------------------------------------------------- edit commands
+
+    fn edit(&mut self, typing: bool, change: impl FnOnce(&mut Buffer, Selection) -> Selection) {
+        if self.read_only {
+            return;
+        }
+        let before = self.sel;
+        self.buffer.begin(before);
+        let after = change(&mut self.buffer, before);
+        self.buffer.commit(after, typing);
+        self.sel = after;
+        self.after_caret_move();
+    }
+
+    pub fn insert(&mut self, text: &str, typing: bool) {
+        let text = text.to_string();
+        self.edit(typing, |buffer, sel| {
+            let range = sel.range();
+            buffer.replace(range.clone(), &text);
+            Selection::caret(range.start + text.replace("\r\n", "\n").chars().count())
+        });
+    }
+
+    fn type_char(&mut self, text: &str) {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            self.insert(text, true);
+            return;
+        };
+        let next = self.buffer.char(self.sel.head);
+        let closing = match c {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '{' => Some('}'),
+            '"' => Some('"'),
+            _ => None,
+        };
+        // Typing a closing character that is already there just steps over it.
+        if self.sel.is_empty() && matches!(c, ')' | ']' | '}' | '"') && next == Some(c) {
+            self.sel = Selection::caret(self.sel.head + 1);
+            self.after_caret_move();
+            return;
+        }
+        let pair_here = next.map(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | ';' | ',')).unwrap_or(true);
+        match closing {
+            Some(close) if self.sel.is_empty() && pair_here && self.language != Language::Plain => {
+                self.edit(true, |buffer, sel| {
+                    buffer.replace(sel.head..sel.head, &format!("{c}{close}"));
+                    Selection::caret(sel.head + 1)
+                });
+            }
+            _ => self.insert(text, true),
+        }
+    }
+
+    fn newline(&mut self) {
+        let (line, _) = self.buffer.line_col(self.sel.range().start);
+        let indent = self.buffer.indent_of(line);
+        let before = self.sel.range().start.checked_sub(1).and_then(|i| self.buffer.char(i));
+        let after = self.buffer.char(self.sel.range().end);
+        self.edit(false, |buffer, sel| {
+            let range = sel.range();
+            if before == Some('{') && after == Some('}') {
+                let text = format!("\n{indent}{INDENT}\n{indent}");
+                buffer.replace(range.clone(), &text);
+                Selection::caret(range.start + 1 + indent.chars().count() + INDENT.len())
+            } else {
+                let extra = if before == Some('{') { INDENT } else { "" };
+                let text = format!("\n{indent}{extra}");
+                buffer.replace(range.clone(), &text);
+                Selection::caret(range.start + text.chars().count())
+            }
+        });
+    }
+
+    fn backspace(&mut self, word: bool) {
+        self.edit(!word, |buffer, sel| {
+            let range = if !sel.is_empty() {
+                sel.range()
+            } else if word {
+                buffer.word_left(sel.head)..sel.head
+            } else if sel.head == 0 {
+                return sel;
+            } else {
+                // Remove a whole indent step inside leading whitespace, and both halves of an empty pair.
+                let (line, column) = buffer.line_col(sel.head);
+                let start = buffer.line_start(line);
+                let leading = buffer.slice(start..sel.head);
+                let pair = matches!((buffer.char(sel.head - 1), buffer.char(sel.head)), (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}')) | (Some('"'), Some('"')));
+                if column > 0 && leading.chars().all(|c| c == ' ') {
+                    let remove = if column % INDENT.len() == 0 { INDENT.len() } else { column % INDENT.len() };
+                    sel.head - remove..sel.head
+                } else if pair {
+                    sel.head - 1..sel.head + 1
+                } else {
+                    sel.head - 1..sel.head
+                }
+            };
+            buffer.replace(range.clone(), "");
+            Selection::caret(range.start)
+        });
+    }
+
+    fn delete_forward(&mut self, word: bool) {
+        self.edit(false, |buffer, sel| {
+            let range = if !sel.is_empty() {
+                sel.range()
+            } else if word {
+                sel.head..buffer.word_right(sel.head)
+            } else {
+                sel.head..(sel.head + 1).min(buffer.len_chars())
+            };
+            buffer.replace(range.clone(), "");
+            Selection::caret(range.start)
+        });
+    }
+
+    fn selected_lines(&self) -> (usize, usize) {
+        let range = self.sel.range();
+        let first = self.buffer.line_col(range.start).0;
+        let (mut last, last_col) = self.buffer.line_col(range.end);
+        if last > first && last_col == 0 {
+            last -= 1; // a selection ending at the start of a line does not include that line
+        }
+        (first, last)
+    }
+
+    fn indent_lines(&mut self, outdent: bool) {
+        let (first, last) = self.selected_lines();
+        self.edit(false, |buffer, sel| {
+            let mut anchor = sel.anchor as isize;
+            let mut head = sel.head as isize;
+            for line in (first..=last).rev() {
+                let start = buffer.line_start(line);
+                let delta: isize = if outdent {
+                    let remove = buffer.line(line).chars().take(INDENT.len()).take_while(|c| *c == ' ').count().max(usize::from(buffer.line(line).starts_with('\t')));
+                    buffer.replace(start..start + remove, "");
+                    -(remove as isize)
+                } else if buffer.line_len(line) == 0 {
+                    0
+                } else {
+                    buffer.replace(start..start, INDENT);
+                    INDENT.len() as isize
+                };
+                for position in [&mut anchor, &mut head] {
+                    if *position as usize > start || (!outdent && *position as usize == start && !sel.is_empty() && line != first) {
+                        *position = (*position + delta).max(start as isize);
+                    }
+                }
+            }
+            Selection { anchor: anchor.max(0) as usize, head: head.max(0) as usize }
+        });
+    }
+
+    fn toggle_comment(&mut self) {
+        let Some(marker) = self.language.line_comment() else { return };
+        let (first, last) = self.selected_lines();
+        let lines: Vec<String> = (first..=last).map(|l| self.buffer.line(l)).collect();
+        let all_commented = lines.iter().filter(|l| !l.trim().is_empty()).all(|l| l.trim_start().starts_with(marker));
+        let column = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| c.is_whitespace()).count()).min().unwrap_or(0);
+        self.edit(false, |buffer, sel| {
+            let mut anchor = sel.anchor as isize;
+            let mut head = sel.head as isize;
+            for line in (first..=last).rev() {
+                let text = buffer.line(line);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let start = buffer.line_start(line);
+                let (at, delta): (usize, isize) = if all_commented {
+                    let offset = text.chars().take_while(|c| c.is_whitespace()).count();
+                    let with_space = text.trim_start().starts_with(&format!("{marker} "));
+                    let remove = marker.len() + usize::from(with_space);
+                    buffer.replace(start + offset..start + offset + remove, "");
+                    (start + offset, -(remove as isize))
+                } else {
+                    buffer.replace(start + column..start + column, &format!("{marker} "));
+                    (start + column, marker.len() as isize + 1)
+                };
+                for position in [&mut anchor, &mut head] {
+                    if *position as usize > at {
+                        *position = (*position + delta).max(at as isize);
+                    }
+                }
+            }
+            Selection { anchor: anchor.max(0) as usize, head: head.max(0) as usize }
+        });
+    }
+
+    fn duplicate_line(&mut self) {
+        let (first, last) = self.selected_lines();
+        self.edit(false, |buffer, sel| {
+            let start = buffer.line_start(first);
+            let end = buffer.line_start(last) + buffer.line_len(last);
+            let text = buffer.slice(start..end);
+            buffer.replace(end..end, &format!("\n{text}"));
+            let shift = text.chars().count() + 1;
+            Selection { anchor: sel.anchor + shift, head: sel.head + shift }
+        });
+    }
+
+    fn delete_line(&mut self) {
+        let (first, last) = self.selected_lines();
+        self.edit(false, |buffer, _| {
+            let start = buffer.line_start(first);
+            let end = if last + 1 < buffer.line_count() { buffer.line_start(last + 1) } else { buffer.len_chars() };
+            let start = if last + 1 >= buffer.line_count() && start > 0 { start - 1 } else { start };
+            buffer.replace(start..end, "");
+            Selection::caret(buffer.line_start(first.min(buffer.line_count().saturating_sub(1))))
+        });
+    }
+
+    fn move_lines(&mut self, down: bool) {
+        let (first, last) = self.selected_lines();
+        if (!down && first == 0) || (down && last + 1 >= self.buffer.line_count()) {
+            return;
+        }
+        self.edit(false, |buffer, sel| {
+            if down {
+                let next = buffer.line(last + 1);
+                let next_start = buffer.line_start(last + 1);
+                buffer.replace(next_start - 1..next_start + next.chars().count(), "");
+                let start = buffer.line_start(first);
+                buffer.replace(start..start, &format!("{next}\n"));
+                let shift = next.chars().count() + 1;
+                Selection { anchor: sel.anchor + shift, head: sel.head + shift }
+            } else {
+                let previous = buffer.line(first - 1);
+                let previous_start = buffer.line_start(first - 1);
+                let shift = previous.chars().count() + 1;
+                buffer.replace(previous_start..previous_start + shift, "");
+                let end = buffer.line_start(last - 1) + buffer.line_len(last - 1);
+                buffer.replace(end..end, &format!("\n{previous}"));
+                Selection { anchor: sel.anchor - shift, head: sel.head - shift }
+            }
+        });
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(selection) = self.buffer.undo() {
+            self.sel = selection;
+            self.after_caret_move();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(selection) = self.buffer.redo() {
+            self.sel = selection;
+            self.after_caret_move();
+        }
+    }
+
+    fn move_to(&mut self, at: usize, select: bool, keep_column: bool) {
+        let at = at.min(self.buffer.len_chars());
+        let column = self.desired_column;
+        self.sel = if select { Selection { anchor: self.sel.anchor, head: at } } else { Selection::caret(at) };
+        self.after_caret_move();
+        if keep_column {
+            self.desired_column = column;
+        }
+    }
+
+    fn move_vertical(&mut self, delta: isize, select: bool) {
+        let (line, column) = self.buffer.line_col(self.sel.head);
+        let column = *self.desired_column.get_or_insert(column);
+        let target = (line as isize + delta).clamp(0, self.buffer.line_count() as isize - 1) as usize;
+        let at = self.buffer.char_at(target, column);
+        self.move_to(at, select, true);
+    }
+
+    fn selected_text(&self) -> String {
+        self.buffer.slice(self.sel.range())
+    }
+
+    // ----------------------------------------------------------------- completion
+
+    /// Installs the items the server returned for a completion request made at `requested_at`.
+    pub fn set_completion(&mut self, items: Vec<CompletionItem>) {
+        if items.is_empty() {
+            self.completion = None;
+            return;
+        }
+        let start = self.buffer.word_range(self.sel.head).start;
+        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0 };
+        self.refilter(&mut completion);
+        self.completion = (!completion.filtered.is_empty()).then_some(completion);
+    }
+
+    fn refilter(&self, completion: &mut Completion) {
+        let prefix = self.buffer.slice(completion.start..self.sel.head).to_lowercase();
+        let mut scored: Vec<(u8, &str, usize)> = completion
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let candidate = item.filter_text.to_lowercase();
+                let rank = if prefix.is_empty() {
+                    2
+                } else if item.filter_text.starts_with(&self.buffer.slice(completion.start..self.sel.head)) {
+                    0
+                } else if candidate.starts_with(&prefix) {
+                    1
+                } else if candidate.contains(&prefix) {
+                    3
+                } else if is_subsequence(&prefix, &candidate) {
+                    4
+                } else {
+                    return None;
+                };
+                Some((rank, item.sort_text.as_str(), index))
+            })
+            .collect();
+        scored.sort();
+        completion.filtered = scored.into_iter().map(|s| s.2).collect();
+        let preselected = completion.filtered.iter().position(|i| completion.items[*i].preselect);
+        completion.selected = if prefix.is_empty() { preselected.unwrap_or(0) } else { 0 };
+        completion.scroll = completion.selected.saturating_sub(COMPLETION_ROWS - 1);
+    }
+
+    fn update_completion_filter(&mut self) {
+        let Some(mut completion) = self.completion.take() else { return };
+        let caret = self.sel.head;
+        let still_in_word = caret >= completion.start && self.buffer.slice(completion.start..caret).chars().all(Buffer::is_word_char);
+        if still_in_word {
+            self.refilter(&mut completion);
+            if !completion.filtered.is_empty() {
+                self.completion = Some(completion);
+            }
+        }
+    }
+
+    fn accept_completion(&mut self) {
+        let Some(completion) = self.completion.take() else { return };
+        let Some(item) = completion.filtered.get(completion.selected).map(|i| completion.items[*i].clone()) else { return };
+        let caret = self.sel.head;
+        let start = match item.range {
+            Some(range) => self.buffer.from_lsp(range.start.line, range.start.character).min(completion.start),
+            None => completion.start,
+        };
+        let end = self.buffer.word_range(caret).end.max(caret);
+        self.edit(false, |buffer, _| {
+            buffer.replace(start..end, &item.insert_text);
+            Selection::caret(start + item.insert_text.chars().count())
+        });
+    }
+}
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut chars = haystack.chars();
+    needle.chars().all(|n| chars.any(|h| h == n))
+}
+
+fn completion_icon(kind: u8) -> &'static str {
+    match kind {
+        2 | 3 | 4 => icons::FUNCTION,
+        5 | 6 | 10 => icons::LABEL,
+        7 | 22 => icons::DATA_OBJECT,
+        8 => icons::HUB,
+        9 => icons::FOLDER,
+        13 | 20 | 21 => icons::LIST,
+        14 => icons::KEY,
+        23 => icons::BOLT,
+        _ => icons::CODE,
+    }
+}
+
+struct Metrics {
+    font: FontId,
+    row_height: f32,
+    gutter: f32,
+    origin: Pos2,
+}
+
+impl Metrics {
+    fn line_top(&self, line: usize) -> f32 {
+        self.origin.y + line as f32 * self.row_height
+    }
+    fn text_left(&self) -> f32 {
+        self.origin.x + self.gutter
+    }
+}
+
+fn plain_galley(ui: &Ui, text: String, font: &FontId) -> Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(text, font.clone(), Color32::WHITE)
+}
+
+fn column_x(galley: &egui::Galley, column: usize) -> f32 {
+    galley.pos_from_cursor(CCursor::new(column)).min.x
+}
+
+/// Shows the editor for `doc` in the remaining space of `ui`.
+pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<EditorAction> {
+    let mut actions = Vec::new();
+    let c = th.c;
+    let now = ui.input(|i| i.time);
+
+    if doc.find.is_some() {
+        find_bar(ui, th, doc);
+    }
+
+    let font = widgets::mono(th.editor_font_size);
+    let (row_height, char_width) = ui.ctx().fonts_mut(|f| (f.row_height(&font).ceil() + 3.0, f.glyph_width(&font, 'm')));
+    let line_count = doc.buffer.line_count();
+    let digits = line_count.max(1).ilog10() as usize + 1;
+    let gutter = (digits.max(3) as f32) * char_width + 36.0;
+    let editor_id = Id::unique(("nextide-editor", &doc.path));
+    let widest = doc.widest_line();
+
+    let available = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(available, 0.0, c.surface);
+
+    let scroll = egui::ScrollArea::both().id_salt(editor_id).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+        let content = vec2(
+            (gutter + widest as f32 * char_width + 120.0).max(viewport.width()),
+            (line_count as f32 * row_height + viewport.height() * 0.5).max(viewport.height()),
+        );
+        let (rect, _) = ui.allocate_exact_size(content, Sense::hover());
+        let response = ui.interact(rect, editor_id, Sense::click_and_drag());
+        let m = Metrics { font: font.clone(), row_height, gutter, origin: rect.min };
+        let clip = ui.clip_rect();
+        let painter = ui.painter().clone();
+
+        let first = ((viewport.min.y / row_height).floor().max(0.0) as usize).min(line_count.saturating_sub(1));
+        let last = ((viewport.max.y / row_height).ceil() as usize).min(line_count.saturating_sub(1));
+
+        if doc.request_focus {
+            ui.memory_mut(|mem| mem.request_focus(editor_id));
+            doc.request_focus = false;
+        }
+        let focused = ui.memory(|mem| mem.has_focus(editor_id));
+        if focused {
+            ui.memory_mut(|mem| {
+                mem.set_focus_lock_filter(editor_id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+            });
+        }
+
+        // ---------------------------------------------------------- pointer
+        let hit = |doc: &Doc, pos: Pos2| -> usize {
+            let line = (((pos.y - m.origin.y) / m.row_height).floor().max(0.0) as usize).min(doc.buffer.line_count().saturating_sub(1));
+            let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
+            let column = galley.cursor_from_pos(vec2(pos.x - m.text_left(), 0.0)).index.0;
+            doc.buffer.char_at(line, column)
+        };
+        let modifiers = ui.input(|i| i.modifiers);
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        if let Some(pos) = response.interact_pointer_pos() {
+            if response.drag_started() || response.clicked() || response.double_clicked() || response.triple_clicked() {
+                ui.memory_mut(|mem| mem.request_focus(editor_id));
+            }
+            let at = hit(doc, pos);
+            if response.triple_clicked() {
+                let (line, _) = doc.buffer.line_col(at);
+                let start = doc.buffer.line_start(line);
+                doc.sel = Selection { anchor: start, head: start + doc.buffer.line_len(line) };
+            } else if response.double_clicked() {
+                let word = doc.buffer.word_range(at);
+                doc.sel = Selection { anchor: word.start, head: word.end };
+            } else if response.clicked() && modifiers.command {
+                doc.sel = Selection::caret(at);
+                actions.push(EditorAction::GotoDefinition { at });
+            } else if response.drag_started() || response.clicked() {
+                doc.sel = if modifiers.shift { Selection { anchor: doc.sel.anchor, head: at } } else { Selection::caret(at) };
+                doc.completion = None;
+                doc.signature = None;
+            } else if response.dragged() {
+                doc.sel.head = at;
+                doc.reveal = true;
+            }
+            doc.desired_column = None;
+            doc.hover = None;
+            doc.caret_moved_at = now;
+        }
+
+        // Hover probe: resting on an identifier asks the language server about it.
+        if let Some(pos) = response.hover_pos().filter(|_| !response.dragged() && doc.completion.is_none()) {
+            let at = hit(doc, pos);
+            let word = doc.buffer.word_range(at);
+            let on_text = pos.x >= m.text_left() && !word.is_empty();
+            if on_text {
+                let inside_current = doc.hover.as_ref().map(|h| h.word == word).unwrap_or(false);
+                match doc.hover_probe {
+                    Some((start, since, requested)) if start == word.start => {
+                        if !requested && !inside_current && now - since > 0.45 {
+                            doc.hover_probe = Some((start, since, true));
+                            let diagnostic = doc.diagnostics.iter().filter(|d| d.range.start <= at && at <= d.range.end).map(|d| format!("{}: {}", d.code, d.message)).collect::<Vec<_>>();
+                            if !diagnostic.is_empty() {
+                                doc.hover = Some(Hover { word: word.clone(), text: diagnostic.join("\n") });
+                            }
+                            if lsp_ready && doc.is_csharp() {
+                                actions.push(EditorAction::Hover { at: word.start });
+                            }
+                        } else if !requested {
+                            ui.ctx().request_repaint_after_secs(0.1);
+                        }
+                    }
+                    _ => {
+                        doc.hover_probe = Some((word.start, now, false));
+                        if !inside_current {
+                            doc.hover = None;
+                        }
+                        ui.ctx().request_repaint_after_secs(0.5);
+                    }
+                }
+            } else {
+                doc.hover_probe = None;
+                doc.hover = None;
+            }
+        } else if !response.hovered() && doc.hover.is_some() && ui.input(|i| i.pointer.delta().length() > 2.0) {
+            doc.hover = None;
+            doc.hover_probe = None;
+        }
+
+        // --------------------------------------------------------- keyboard
+        if focused {
+            let version_before = doc.buffer.version;
+            let caret_before = doc.sel;
+            handle_keys(ui, doc, &mut actions, lsp_ready, (viewport.height() / row_height) as isize - 2);
+            if doc.buffer.version != version_before {
+                doc.last_edit_time = now;
+                doc.hover = None;
+            }
+            if doc.sel != caret_before {
+                doc.caret_moved_at = now;
+            }
+        }
+
+        // ------------------------------------------------------------ paint
+        let (caret_line, caret_column) = doc.buffer.line_col(doc.sel.head);
+        let selection = doc.sel.range();
+        let spans = doc.highlights(first, last);
+        let mut span_index = 0;
+        let rope = &doc.buffer.rope;
+        let find_matches: &[Range<usize>] = doc.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
+        let base_format = TextFormat { font_id: font.clone(), color: c.on_surface, ..Default::default() };
+        let mut caret_rect = None;
+
+        for line in first..=last {
+            let top = m.line_top(line);
+            let text = doc.buffer.line(line);
+            let line_start_char = rope.line_to_char(line);
+            let line_len = text.chars().count();
+            let line_start_byte = rope.line_to_byte(line);
+            let line_end_byte = line_start_byte + text.len();
+
+            if line == caret_line && selection.is_empty() {
+                painter.rect_filled(Rect::from_min_size(pos2(clip.left(), top), vec2(clip.width(), row_height)), 0.0, Theme::alpha(c.on_surface, 0.045));
+            }
+
+            // Highlighted text.
+            let mut job = LayoutJob::default();
+            let mut cursor = 0usize; // byte offset inside the line
+            while span_index < spans.len() && spans[span_index].0.end <= line_start_byte {
+                span_index += 1;
+            }
+            let mut index = span_index;
+            while index < spans.len() && spans[index].0.start < line_end_byte {
+                let (range, token) = &spans[index];
+                let start = range.start.max(line_start_byte) - line_start_byte;
+                let end = range.end.min(line_end_byte) - line_start_byte;
+                if start > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(start) {
+                    job.append(&text[cursor..start], 0.0, base_format.clone());
+                    cursor = start;
+                }
+                if end > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(end) {
+                    job.append(&text[cursor..end], 0.0, TextFormat { color: th.syntax(*token), ..base_format.clone() });
+                    cursor = end;
+                }
+                index += 1;
+            }
+            if cursor < text.len() && text.is_char_boundary(cursor) {
+                job.append(&text[cursor..], 0.0, base_format.clone());
+            }
+            let galley = painter.layout_job(job);
+            let x0 = m.text_left();
+            let text_y = top + (row_height - galley.size().y.max(1.0)) / 2.0;
+
+            // Selection and find matches behind the text.
+            let line_range = line_start_char..line_start_char + line_len;
+            let paint_range = |range: &Range<usize>, color: Color32, extend: bool| {
+                let start = range.start.max(line_range.start);
+                let end = range.end.min(line_range.end);
+                if start > end || range.end < line_range.start || range.start > line_range.end {
+                    return;
+                }
+                let left = x0 + column_x(&galley, start - line_range.start);
+                let mut right = x0 + column_x(&galley, end - line_range.start);
+                if extend && range.end > line_range.end {
+                    right += char_width * 0.6; // the line break is part of the selection
+                }
+                if right > left {
+                    painter.rect_filled(Rect::from_min_max(pos2(left, top), pos2(right, top + row_height)), CornerRadius::same(2), color);
+                }
+            };
+            for found in find_matches.iter().filter(|r| r.start <= line_range.end && r.end >= line_range.start) {
+                paint_range(found, Theme::alpha(c.tertiary, 0.30), false);
+            }
+            if !selection.is_empty() {
+                paint_range(&selection, Theme::alpha(c.primary, if th.dark { 0.34 } else { 0.26 }), true);
+            }
+
+            painter.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
+
+            // Squiggles under diagnostics.
+            for diagnostic in doc.diagnostics.iter().filter(|d| d.range.start <= line_range.end && d.range.end >= line_range.start) {
+                let start = diagnostic.range.start.max(line_range.start) - line_range.start;
+                let end = (diagnostic.range.end.min(line_range.end) - line_range.start).max(start);
+                let left = x0 + column_x(&galley, start);
+                let right = (x0 + column_x(&galley, end)).max(left + char_width);
+                squiggle(&painter, left, right, top + row_height - 2.5, th.severity(diagnostic.severity));
+            }
+
+            if line == caret_line {
+                let x = x0 + column_x(&galley, caret_column.min(line_len));
+                caret_rect = Some(Rect::from_min_size(pos2(x - 1.0, top + 1.0), vec2(2.0, row_height - 2.0)));
+            }
+        }
+
+        // Caret.
+        if let Some(caret) = caret_rect {
+            doc.caret_screen = Some(caret);
+            if focused {
+                let blink = ((now - doc.caret_moved_at) % 1.1) < 0.6;
+                if blink {
+                    painter.rect_filled(caret, 1.0, c.primary);
+                }
+                ui.ctx().request_repaint_after_secs(0.55);
+                ui.ctx().output_mut(|o| {
+                    o.ime = Some(egui::output::IMEOutput { rect, cursor_rect: caret, purpose: Default::default(), should_interrupt_composition: false });
+                });
+            }
+        } else {
+            doc.caret_screen = None;
+        }
+
+        // Gutter, painted last so it stays put while scrolling horizontally.
+        let gutter_rect = Rect::from_min_max(pos2(clip.left(), clip.top()), pos2(clip.left() + gutter - 8.0, clip.bottom()));
+        painter.rect_filled(gutter_rect, 0.0, c.surface);
+        for line in first..=last {
+            let top = m.line_top(line);
+            let color = if line == caret_line { c.on_surface } else { Theme::alpha(c.on_surface_variant, 0.6) };
+            painter.text(pos2(gutter_rect.right() - 10.0, top + row_height / 2.0), Align2::RIGHT_CENTER, (line + 1).to_string(), font.clone(), color);
+            let line_start = rope.line_to_char(line);
+            let line_end = line_start + doc.buffer.line_len(line);
+            if let Some(worst) = doc.diagnostics.iter().filter(|d| d.range.start <= line_end && d.range.end >= line_start).map(|d| d.severity).min() {
+                painter.circle_filled(pos2(gutter_rect.left() + 9.0, top + row_height / 2.0), 3.5, th.severity(worst));
+            }
+        }
+
+        // Keep the caret in view after it moved.
+        if doc.reveal {
+            let top = m.line_top(caret_line);
+            let x = m.text_left() + caret_column as f32 * char_width;
+            let target = Rect::from_min_max(pos2(x - gutter - char_width * 4.0, top - row_height * 2.0), pos2(x + char_width * 8.0, top + row_height * 3.0));
+            let visible = Rect::from_min_size(rect.min + viewport.min.to_vec2(), viewport.size());
+            if !visible.contains_rect(Rect::from_min_max(pos2(x - gutter, top), pos2(x + char_width * 2.0, top + row_height))) {
+                ui.scroll_to_rect(target, None);
+            }
+            doc.reveal = false;
+        }
+    });
+    let _ = scroll;
+
+    popups(ui, th, doc, row_height);
+    actions
+}
+
+fn squiggle(painter: &egui::Painter, left: f32, right: f32, y: f32, color: Color32) {
+    let step = 2.5;
+    let mut points = Vec::new();
+    let mut x = left;
+    let mut up = true;
+    while x <= right + 0.1 {
+        points.push(pos2(x, if up { y - 1.5 } else { y + 1.0 }));
+        up = !up;
+        x += step;
+    }
+    if points.len() >= 2 {
+        painter.line(points, Stroke::new(1.2, color));
+    }
+}
+
+fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_ready: bool, page: isize) {
+    let events = ui.input(|i| i.events.clone());
+    let intelligent = lsp_ready && doc.is_csharp();
+    for event in events {
+        match event {
+            Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
+                if text.is_empty() || text.chars().any(|c| c.is_control()) {
+                    continue;
+                }
+                doc.type_char(&text);
+                let typed = text.chars().last().unwrap_or(' ');
+                if doc.completion.is_some() {
+                    if Buffer::is_word_char(typed) {
+                        doc.update_completion_filter();
+                    } else {
+                        doc.completion = None;
+                    }
+                }
+                if intelligent {
+                    if typed == '.' {
+                        actions.push(EditorAction::Complete { trigger: Some('.') });
+                    } else if Buffer::is_word_char(typed) && doc.completion.is_none() {
+                        let word = doc.buffer.word_range(doc.sel.head);
+                        let first = doc.buffer.char(word.start).unwrap_or('0');
+                        if doc.sel.head - word.start == 1 && !first.is_ascii_digit() {
+                            actions.push(EditorAction::Complete { trigger: None });
+                        }
+                    }
+                    if matches!(typed, '(' | ',') {
+                        actions.push(EditorAction::SignatureHelp);
+                    } else if typed == ')' {
+                        doc.signature = None;
+                    }
+                }
+            }
+            Event::Copy => {
+                let text = if doc.sel.is_empty() { format!("{}\n", doc.buffer.line(doc.caret_line_col().0)) } else { doc.selected_text() };
+                ui.ctx().copy_text(text);
+            }
+            Event::Cut => {
+                if doc.sel.is_empty() {
+                    ui.ctx().copy_text(format!("{}\n", doc.buffer.line(doc.caret_line_col().0)));
+                    doc.delete_line();
+                } else {
+                    ui.ctx().copy_text(doc.selected_text());
+                    doc.insert("", false);
+                }
+            }
+            Event::Paste(text) => {
+                doc.completion = None;
+                doc.insert(&text, false);
+            }
+            Event::Key { key, pressed: true, modifiers, .. } => {
+                let (ctrl, shift, alt) = (modifiers.command, modifiers.shift, modifiers.alt);
+
+                // The completion list takes navigation keys while it is open.
+                if let Some(completion) = &mut doc.completion {
+                    let count = completion.filtered.len();
+                    let handled = match key {
+                        Key::ArrowDown => {
+                            completion.selected = (completion.selected + 1) % count;
+                            true
+                        }
+                        Key::ArrowUp => {
+                            completion.selected = (completion.selected + count - 1) % count;
+                            true
+                        }
+                        Key::PageDown => {
+                            completion.selected = (completion.selected + COMPLETION_ROWS).min(count - 1);
+                            true
+                        }
+                        Key::PageUp => {
+                            completion.selected = completion.selected.saturating_sub(COMPLETION_ROWS);
+                            true
+                        }
+                        Key::Enter | Key::Tab => {
+                            doc.accept_completion();
+                            true
+                        }
+                        Key::Escape => {
+                            doc.completion = None;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if let Some(completion) = &mut doc.completion {
+                        if completion.selected < completion.scroll {
+                            completion.scroll = completion.selected;
+                        } else if completion.selected >= completion.scroll + COMPLETION_ROWS {
+                            completion.scroll = completion.selected + 1 - COMPLETION_ROWS;
+                        }
+                    }
+                    if handled {
+                        continue;
+                    }
+                }
+
+                let head = doc.sel.head;
+                let (line, column) = doc.buffer.line_col(head);
+                match key {
+                    Key::ArrowLeft if alt => {}
+                    Key::ArrowLeft => {
+                        let target = if ctrl {
+                            doc.buffer.word_left(head)
+                        } else if !shift && !doc.sel.is_empty() {
+                            doc.sel.range().start
+                        } else {
+                            head.saturating_sub(1)
+                        };
+                        doc.move_to(target, shift, false);
+                    }
+                    Key::ArrowRight if alt => {}
+                    Key::ArrowRight => {
+                        let target = if ctrl {
+                            doc.buffer.word_right(head)
+                        } else if !shift && !doc.sel.is_empty() {
+                            doc.sel.range().end
+                        } else {
+                            head + 1
+                        };
+                        doc.move_to(target, shift, false);
+                    }
+                    Key::ArrowUp if alt => doc.move_lines(false),
+                    Key::ArrowDown if alt => doc.move_lines(true),
+                    Key::ArrowUp => doc.move_vertical(-1, shift),
+                    Key::ArrowDown => doc.move_vertical(1, shift),
+                    Key::PageUp => doc.move_vertical(-page.max(1), shift),
+                    Key::PageDown => doc.move_vertical(page.max(1), shift),
+                    Key::Home if ctrl => doc.move_to(0, shift, false),
+                    Key::End if ctrl => doc.move_to(doc.buffer.len_chars(), shift, false),
+                    Key::Home => {
+                        // Smart home: first non-blank character, then column 0.
+                        let indent = doc.buffer.indent_of(line).chars().count();
+                        let target = if column == indent { 0 } else { indent };
+                        doc.move_to(doc.buffer.line_start(line) + target, shift, false);
+                    }
+                    Key::End => doc.move_to(doc.buffer.line_start(line) + doc.buffer.line_len(line), shift, false),
+                    Key::Enter => {
+                        doc.newline();
+                        doc.signature = None;
+                    }
+                    Key::Tab => {
+                        let multi_line = doc.selected_lines().0 != doc.selected_lines().1;
+                        if shift {
+                            doc.indent_lines(true);
+                        } else if multi_line {
+                            doc.indent_lines(false);
+                        } else {
+                            let spaces = INDENT.len() - (column % INDENT.len());
+                            doc.insert(&" ".repeat(spaces), false);
+                        }
+                    }
+                    Key::Backspace => {
+                        doc.backspace(ctrl);
+                        doc.update_completion_filter();
+                    }
+                    Key::Delete => doc.delete_forward(ctrl),
+                    Key::Escape => {
+                        doc.signature = None;
+                        doc.hover = None;
+                        if doc.find.is_some() {
+                            doc.find = None;
+                        } else if !doc.sel.is_empty() {
+                            doc.sel = Selection::caret(head);
+                        }
+                    }
+                    Key::A if ctrl => {
+                        doc.sel = Selection { anchor: 0, head: doc.buffer.len_chars() };
+                    }
+                    Key::Z if ctrl && shift => doc.redo(),
+                    Key::Z if ctrl => doc.undo(),
+                    Key::Y if ctrl => doc.redo(),
+                    Key::D if ctrl => doc.duplicate_line(),
+                    Key::K if ctrl && shift => doc.delete_line(),
+                    Key::Slash if ctrl => doc.toggle_comment(),
+                    Key::Space if ctrl && shift => actions.push(EditorAction::SignatureHelp),
+                    Key::Space if ctrl => actions.push(EditorAction::Complete { trigger: None }),
+                    Key::F if ctrl && !shift => {
+                        let query = if doc.sel.is_empty() || doc.selected_text().contains('\n') { doc.find.take().map(|f| f.query).unwrap_or_default() } else { doc.selected_text() };
+                        doc.find = Some(Find { query, focus: true, ..Default::default() });
+                    }
+                    Key::S if ctrl && !shift => actions.push(EditorAction::Save),
+                    Key::L if ctrl && alt => actions.push(EditorAction::Format),
+                    Key::F if shift && alt => actions.push(EditorAction::Format),
+                    Key::F12 if shift => actions.push(EditorAction::FindReferences { at: head }),
+                    Key::F12 => actions.push(EditorAction::GotoDefinition { at: head }),
+                    Key::B if ctrl && !shift => actions.push(EditorAction::GotoDefinition { at: head }),
+                    Key::F2 => actions.push(EditorAction::Rename { at: head }),
+                    Key::F3 => find_step(doc, !shift),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn update_find(doc: &mut Doc) {
+    let Some(find) = &mut doc.find else { return };
+    if find.computed_for.0 == doc.buffer.version && find.computed_for.1 == find.query {
+        return;
+    }
+    find.matches.clear();
+    if !find.query.is_empty() {
+        let haystack: Vec<char> = doc.buffer.rope.chars().flat_map(char::to_lowercase).collect();
+        let needle: Vec<char> = find.query.chars().flat_map(char::to_lowercase).collect();
+        if haystack.len() == doc.buffer.len_chars() && !needle.is_empty() && needle.len() <= haystack.len() {
+            let mut index = 0;
+            while index + needle.len() <= haystack.len() && find.matches.len() < 5000 {
+                if haystack[index..index + needle.len()] == needle[..] {
+                    find.matches.push(index..index + needle.len());
+                    index += needle.len();
+                } else {
+                    index += 1;
+                }
+            }
+        }
+    }
+    find.computed_for = (doc.buffer.version, find.query.clone());
+}
+
+fn find_step(doc: &mut Doc, forward: bool) {
+    update_find(doc);
+    let Some(find) = &doc.find else { return };
+    if find.matches.is_empty() {
+        return;
+    }
+    let caret = doc.sel.range();
+    let target = if forward {
+        find.matches.iter().find(|m| m.start >= caret.end && **m != caret).or(find.matches.first())
+    } else {
+        find.matches.iter().rev().find(|m| m.end <= caret.start).or(find.matches.last())
+    };
+    if let Some(target) = target.cloned() {
+        doc.sel = Selection { anchor: target.start, head: target.end };
+        doc.reveal = true;
+    }
+}
+
+fn find_bar(ui: &mut Ui, th: &Theme, doc: &mut Doc) {
+    update_find(doc);
+    let c = th.c;
+    let mut close = false;
+    let mut step = None;
+    egui::Frame::NONE.fill(c.surface_container).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let Some(find) = &mut doc.find else { return };
+            let response = widgets::text_field(ui, th, &mut find.query, "Find in file", Some(icons::SEARCH), 320.0, true);
+            if find.focus {
+                response.request_focus();
+                find.focus = false;
+            }
+            if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                step = Some(!ui.input(|i| i.modifiers.shift));
+                response.request_focus();
+            }
+            if response.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                close = true;
+            }
+            let current = find.matches.iter().position(|m| *m == doc.sel.range()).map(|i| i + 1).unwrap_or(0);
+            let status = if find.query.is_empty() { String::new() } else if find.matches.is_empty() { "No results".to_string() } else { format!("{current} of {}", find.matches.len()) };
+            widgets::text(ui, status, widgets::small(), if find.matches.is_empty() && !find.query.is_empty() { c.error } else { c.on_surface_variant });
+            if widgets::icon_button(ui, th, icons::ARROW_UPWARD, "Previous (Shift+F3)").clicked() {
+                step = Some(false);
+            }
+            if widgets::icon_button(ui, th, icons::ARROW_DOWNWARD, "Next (F3)").clicked() {
+                step = Some(true);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button(ui, th, icons::CLOSE, "Close (Esc)").clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    if let Some(forward) = step {
+        find_step(doc, forward);
+    }
+    if close {
+        doc.find = None;
+        doc.request_focus = true;
+    }
+}
+
+/// Completion list, signature help and hover card, anchored to the caret / hovered word.
+fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) {
+    let c = th.c;
+    let Some(caret) = doc.caret_screen else {
+        return;
+    };
+    let screen = ui.ctx().content_rect();
+
+    // Signature help sits above the caret line.
+    if let Some(help) = &doc.signature {
+        if let Some(signature) = help.signatures.get(help.active_signature) {
+            let below_completion = doc.completion.is_some();
+            let _ = below_completion;
+            egui::Area::new(Id::unique("nextide-signature")).order(egui::Order::Foreground).fixed_pos(pos2(caret.left(), caret.top() - 8.0)).pivot(Align2::LEFT_BOTTOM).interactable(false).show(ui.ctx(), |ui| {
+                widgets::popup_frame(th).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.set_max_width(640.0);
+                    let mut job = LayoutJob::default();
+                    let plain = TextFormat { font_id: widgets::mono(12.5), color: c.on_surface_variant, ..Default::default() };
+                    let active = TextFormat { font_id: FontId::new(12.5, super::theme::mono_bold()), color: c.primary, ..Default::default() };
+                    let chars: Vec<char> = signature.label.chars().collect();
+                    let range = signature.parameters.get(help.active_parameter).copied();
+                    match range {
+                        Some((start, end)) if start <= end && end <= chars.len() => {
+                            job.append(&chars[..start].iter().collect::<String>(), 0.0, plain.clone());
+                            job.append(&chars[start..end].iter().collect::<String>(), 0.0, active);
+                            job.append(&chars[end..].iter().collect::<String>(), 0.0, plain);
+                        }
+                        _ => job.append(&signature.label, 0.0, plain),
+                    }
+                    ui.label(job);
+                    if help.signatures.len() > 1 {
+                        widgets::text(ui, format!("{} of {} overloads", help.active_signature + 1, help.signatures.len()), widgets::small(), c.outline);
+                    }
+                    if !signature.documentation.is_empty() {
+                        widgets::text(ui, &signature.documentation, widgets::small(), c.on_surface_variant);
+                    }
+                });
+            });
+        }
+    }
+
+    // Completion list below the caret (or above when there is no room).
+    let mut accept = None;
+    if let Some(completion) = &mut doc.completion {
+        let rows = completion.filtered.len().min(COMPLETION_ROWS);
+        let item_height = 26.0;
+        let height = rows as f32 * item_height + 12.0;
+        let below = caret.bottom() + 4.0 + height < screen.bottom();
+        let pos = if below { pos2(caret.left() - 30.0, caret.bottom() + 4.0) } else { pos2(caret.left() - 30.0, caret.top() - 4.0 - height) };
+        egui::Area::new(Id::unique("nextide-completion")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x.clamp(4.0, (screen.right() - 440.0).max(4.0)), pos.y)).show(ui.ctx(), |ui| {
+            widgets::popup_frame(th).show(ui, |ui| {
+                ui.set_width(420.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let scroll_delta = ui.input(|i| i.smooth_scroll_delta.y);
+                if ui.rect_contains_pointer(ui.max_rect()) && scroll_delta.abs() > 0.0 {
+                    let max_scroll = completion.filtered.len().saturating_sub(COMPLETION_ROWS);
+                    completion.scroll = (completion.scroll as f32 - scroll_delta.signum()).clamp(0.0, max_scroll as f32) as usize;
+                }
+                for row in completion.scroll..(completion.scroll + rows).min(completion.filtered.len()) {
+                    let item = &completion.items[completion.filtered[row]];
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), item_height), Sense::click());
+                    let selected = row == completion.selected;
+                    if selected {
+                        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_S), c.secondary_container);
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_S), th.hover());
+                    }
+                    let fg = if selected { c.on_secondary_container } else { c.on_surface };
+                    widgets::paint_icon(ui, Rect::from_min_size(rect.min + vec2(4.0, 3.0), Vec2::splat(20.0)), completion_icon(item.kind), 16.0, if selected { fg } else { c.primary });
+                    let kind = completion_kind_label(item.kind);
+                    let detail = if item.detail.is_empty() { kind.to_string() } else { item.detail.clone() };
+                    let detail_width = ui.painter().layout_no_wrap(detail.clone(), widgets::small(), fg).size().x.min(160.0);
+                    widgets::paint_text_clipped(ui, pos2(rect.left() + 30.0, rect.center().y), rect.width() - 46.0 - detail_width, &item.label, widgets::mono(12.5), fg);
+                    widgets::paint_text_clipped(ui, pos2(rect.right() - 8.0 - detail_width, rect.center().y), detail_width, &detail, widgets::small(), Theme::alpha(fg, 0.7));
+                    if response.clicked() {
+                        accept = Some(row);
+                    }
+                }
+            });
+        });
+    }
+    if let Some(row) = accept {
+        if let Some(completion) = &mut doc.completion {
+            completion.selected = row;
+        }
+        doc.accept_completion();
+        doc.request_focus = true;
+    }
+
+    // Hover card under the hovered word.
+    if let Some(hover) = &doc.hover {
+        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+            let pos = pos2(pointer.x - 12.0, pointer.y + row_height * 0.9);
+            egui::Area::new(Id::unique("nextide-hover")).order(egui::Order::Tooltip).fixed_pos(pos).constrain(true).interactable(false).show(ui.ctx(), |ui| {
+                widgets::popup_frame(th).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.set_max_width(620.0);
+                    let mut first = true;
+                    for paragraph in hover.text.split("\n\n") {
+                        if !first {
+                            ui.add_space(2.0);
+                        }
+                        let (font, color) = if first { (widgets::mono(12.5), c.on_surface) } else { (widgets::body(), c.on_surface_variant) };
+                        ui.add(egui::Label::new(egui::RichText::new(paragraph).font(font).color(color)).wrap());
+                        first = false;
+                    }
+                });
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(text: &str) -> Doc {
+        Doc::from_text(Path::new("/tmp/Test.cs"), text)
+    }
+
+    fn caret(doc: &mut Doc, at: usize) {
+        doc.sel = Selection::caret(at);
+    }
+
+    #[test]
+    fn brackets_auto_close_and_step_over() {
+        let mut d = doc("");
+        d.type_char("(");
+        assert_eq!((d.buffer.text().as_str(), d.sel.head), ("()", 1));
+        d.type_char(")");
+        assert_eq!((d.buffer.text().as_str(), d.sel.head), ("()", 2));
+        // No pairing right before an identifier.
+        let mut d = doc("name");
+        d.type_char("\"");
+        assert_eq!(d.buffer.text(), "\"name");
+        // Backspace inside an empty pair removes both halves.
+        let mut d = doc("");
+        d.type_char("{");
+        d.backspace(false);
+        assert_eq!(d.buffer.text(), "");
+    }
+
+    #[test]
+    fn enter_keeps_indentation_and_opens_blocks() {
+        let mut d = doc("class A\n{\n    void M() {}\n}");
+        let at = d.buffer.text().find("{}").unwrap() + 1;
+        caret(&mut d, at);
+        d.newline();
+        assert_eq!(d.buffer.text(), "class A\n{\n    void M() {\n        \n    }\n}");
+        assert_eq!(d.caret_line_col(), (3, 8));
+
+        let mut d = doc("    int x = 1;");
+        caret(&mut d, 14);
+        d.newline();
+        assert_eq!(d.buffer.text(), "    int x = 1;\n    ");
+    }
+
+    #[test]
+    fn backspace_removes_indent_steps() {
+        let mut d = doc("        x");
+        caret(&mut d, 8);
+        d.backspace(false);
+        assert_eq!(d.buffer.text(), "    x");
+        let mut d = doc("int value = 12;");
+        caret(&mut d, 9);
+        d.backspace(true);
+        assert_eq!(d.buffer.text(), "int  = 12;");
+    }
+
+    #[test]
+    fn comment_toggle_round_trips_a_selection() {
+        let source = "class A\n{\n    int x;\n\n    int y;\n}";
+        let mut d = doc(source);
+        d.sel = Selection { anchor: source.find("int x").unwrap(), head: source.find("int y").unwrap() + 3 };
+        d.toggle_comment();
+        assert_eq!(d.buffer.text(), "class A\n{\n    // int x;\n\n    // int y;\n}");
+        assert_eq!(d.selected_text(), "// int x;\n\n    // int");
+        d.toggle_comment();
+        assert_eq!(d.buffer.text(), source);
+        d.undo();
+        d.undo();
+        assert_eq!(d.buffer.text(), source);
+    }
+
+    #[test]
+    fn line_commands() {
+        let mut d = doc("one\ntwo\nthree");
+        caret(&mut d, 5);
+        d.duplicate_line();
+        assert_eq!(d.buffer.text(), "one\ntwo\ntwo\nthree");
+        assert_eq!(d.caret_line_col(), (2, 1));
+        d.move_lines(false);
+        assert_eq!(d.caret_line_col(), (1, 1));
+        d.move_lines(false);
+        assert_eq!(d.buffer.text(), "two\none\ntwo\nthree");
+        d.move_lines(true);
+        d.move_lines(true);
+        d.move_lines(true);
+        assert_eq!(d.buffer.text(), "one\ntwo\nthree\ntwo");
+        d.delete_line();
+        assert_eq!(d.buffer.text(), "one\ntwo\nthree");
+
+        d.sel = Selection { anchor: 0, head: 6 };
+        d.indent_lines(false);
+        assert_eq!(d.buffer.text(), "    one\n    two\nthree");
+        d.indent_lines(true);
+        assert_eq!(d.buffer.text(), "one\ntwo\nthree");
+    }
+
+    #[test]
+    fn vertical_movement_remembers_the_column() {
+        let mut d = doc("a long first line\nab\nanother long line");
+        caret(&mut d, 12);
+        d.move_vertical(1, false);
+        assert_eq!(d.caret_line_col(), (1, 2));
+        d.move_vertical(1, false);
+        assert_eq!(d.caret_line_col(), (2, 12));
+        d.move_vertical(-5, true);
+        assert_eq!(d.caret_line_col(), (0, 12));
+        assert!(!d.sel.is_empty());
+    }
+
+    fn item(label: &str, kind: u8) -> CompletionItem {
+        CompletionItem { label: label.into(), kind, detail: String::new(), sort_text: label.into(), filter_text: label.into(), insert_text: label.into(), range: None, preselect: false, raw: serde_json::Value::Null }
+    }
+
+    #[test]
+    fn completion_filters_ranks_and_replaces_the_typed_prefix() {
+        let mut d = doc("greeter.");
+        caret(&mut d, 8);
+        d.set_completion(vec![item("ToString", 2), item("Greet", 2), item("GetHashCode", 2), item("Equals", 2)]);
+        assert_eq!(d.completion.as_ref().unwrap().filtered.len(), 4);
+
+        d.insert("g", true);
+        d.update_completion_filter();
+        let labels = |d: &Doc| {
+            let completion = d.completion.as_ref().unwrap();
+            completion.filtered.iter().map(|i| completion.items[*i].label.clone()).collect::<Vec<_>>()
+        };
+        // Prefix matches first (case-insensitive), then substring / subsequence matches.
+        assert_eq!(labels(&d), ["GetHashCode", "Greet", "ToString"]);
+
+        d.insert("r", true);
+        d.update_completion_filter();
+        assert_eq!(labels(&d), ["Greet"]);
+        d.accept_completion();
+        assert_eq!(d.buffer.text(), "greeter.Greet");
+        assert!(d.completion.is_none());
+
+        // Typing something that matches nothing closes the list.
+        d.set_completion(vec![item("Greet", 2)]);
+        d.insert("zz", true);
+        d.update_completion_filter();
+        assert!(d.completion.is_none());
+    }
+
+    #[test]
+    fn diagnostics_are_resolved_to_char_ranges() {
+        use crate::core::lsp::{LspPosition, LspRange};
+        let mut d = doc("var s = \"😀\"; totl = 1;");
+        let column = d.buffer.to_lsp(d.buffer.text().chars().position(|c| c == 't').unwrap()).1;
+        d.diagnostic_sources.insert(
+            "semantic".into(),
+            vec![LspDiagnostic { range: LspRange { start: LspPosition { line: 0, character: column }, end: LspPosition { line: 0, character: column + 4 } }, severity: Severity::Error, code: "CS0103".into(), message: "The name 'totl' does not exist".into() }],
+        );
+        d.resolve_diagnostics();
+        assert_eq!(d.buffer.slice(d.diagnostics[0].range.clone()), "totl");
+        assert_eq!(d.diagnostics[0].line, 1);
+    }
+
+    #[test]
+    fn find_locates_matches_case_insensitively() {
+        let mut d = doc("Foo foo FOO bar");
+        d.find = Some(Find { query: "foo".into(), ..Default::default() });
+        find_step(&mut d, true);
+        assert_eq!(d.find.as_ref().unwrap().matches.len(), 3);
+        assert_eq!(d.sel.range(), 0..3);
+        find_step(&mut d, true);
+        assert_eq!(d.sel.range(), 4..7);
+        find_step(&mut d, true);
+        assert_eq!(d.sel.range(), 8..11);
+        find_step(&mut d, true);
+        assert_eq!(d.sel.range(), 0..3); // wraps around
+        find_step(&mut d, false);
+        assert_eq!(d.sel.range(), 8..11);
+    }
+}
