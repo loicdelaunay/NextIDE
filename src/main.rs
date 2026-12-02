@@ -67,12 +67,21 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "NextIDE",
         options,
         Box::new(move |creation| match App::new(&creation.egui_ctx, paths, startup) {
             Ok(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
             Err(error) => Err(error.into()),
         }),
-    )
+    );
+    // A release build has no console on Windows: say why it could not start.
+    if let Err(error) = &result {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("NextIDE could not start")
+            .set_description(format!("{error}\n\nNextIDE stores its database and workspace next to the executable: put it in a folder you can write to."))
+            .show();
+    }
+    result
 }
