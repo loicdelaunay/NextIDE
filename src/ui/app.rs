@@ -7,6 +7,7 @@ use super::keymap::{Command, Keymap, Preset};
 use super::editor::{Doc, EditorAction, Hover};
 use super::explorer::Explorer;
 use super::theme::{self, Theme, ThemePreset};
+use crate::core::buffer::Buffer;
 use crate::core::build::{self, BuildAction, BuildResult, Diagnostic, OutputKind, Severity};
 use crate::core::db::{Database, SavedTab, keys};
 use crate::core::index::{CodeIndex, FileHit, IndexStats, SymbolHit, TextHit, TextSearchOptions};
@@ -29,7 +30,6 @@ pub enum Side {
     Explorer,
     Search,
     NuGet,
-    Sdk,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub enum Msg {
     ProjectCreated(Result<PathBuf, String>),
     Restored(Result<(), String>),
     StorageSizes(Vec<(String, String, u64)>),
+    /// Full-text results for the search-everywhere window: (generation, hits).
+    QuickText(u64, Vec<TextHit>),
     /// The project was built for debugging: (program, working directory).
     DebugReady(Result<(PathBuf, PathBuf), String>),
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
@@ -84,6 +86,19 @@ pub enum UpdateState {
     /// Installed: takes effect at the next start.
     Ready(Release),
 }
+
+const CSHARP_KEYWORDS: &[&str] = &[
+    "abstract", "async", "await", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const", "continue",
+    "decimal", "default", "delegate", "double", "else", "enum", "event", "explicit", "extern", "false", "finally", "fixed", "float",
+    "for", "foreach", "get", "global", "goto", "if", "implicit", "init", "in", "int", "interface", "internal", "is", "lock", "long",
+    "namespace", "new", "null", "nameof", "object", "operator", "out", "override", "params", "partial", "private", "protected",
+    "public", "readonly", "record", "ref", "required", "return", "sbyte", "sealed", "set", "short", "sizeof", "stackalloc", "static",
+    "string", "struct", "switch", "this", "throw", "true", "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using",
+    "value", "var", "virtual", "void", "volatile", "when", "where", "while", "with", "yield",
+];
+
+/// Key of the language-server download in the list of installs in progress.
+pub const LANGUAGE_SERVER_KEY: &str = "C# language server";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LspState {
@@ -115,13 +130,60 @@ pub struct SearchPanel {
     pub focus: bool,
 }
 
+/// Categories of the "search everywhere" window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickTab {
+    #[default]
+    All,
+    Types,
+    Members,
+    Files,
+    Text,
+    Actions,
+}
+
+impl QuickTab {
+    pub const ALL: [QuickTab; 6] = [QuickTab::All, QuickTab::Types, QuickTab::Members, QuickTab::Files, QuickTab::Text, QuickTab::Actions];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            QuickTab::All => "All",
+            QuickTab::Types => "Types",
+            QuickTab::Members => "Members",
+            QuickTab::Files => "Files",
+            QuickTab::Text => "Text",
+            QuickTab::Actions => "Actions",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            QuickTab::All => super::icons::APPS,
+            QuickTab::Types => super::icons::DATA_OBJECT,
+            QuickTab::Members => super::icons::FUNCTION,
+            QuickTab::Files => super::icons::DESCRIPTION,
+            QuickTab::Text => super::icons::NOTES,
+            QuickTab::Actions => super::icons::BOLT,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct QuickOpen {
     pub query: String,
+    pub tab: QuickTab,
+    pub types: Vec<SymbolHit>,
+    pub members: Vec<SymbolHit>,
     pub files: Vec<FileHit>,
-    pub symbols: Vec<SymbolHit>,
+    pub actions: Vec<Command>,
+    pub text: Vec<TextHit>,
+    /// The shortened query actually used when nothing matched the full one.
+    pub near: Option<String>,
     pub selected: usize,
     pub searched: Option<String>,
+    pub text_searched: Option<String>,
+    pub text_generation: u64,
+    pub text_busy: bool,
     pub focus: bool,
 }
 
@@ -133,6 +195,7 @@ pub struct SdkPanel {
     pub workloads: Option<Vec<String>>,
     pub busy_tool: Option<String>,
     pub sizes: Vec<(String, String, u64)>,
+    pub sizes_requested: bool,
 }
 
 #[derive(Default)]
@@ -233,6 +296,9 @@ pub struct App {
     index_cancel: Arc<AtomicBool>,
 
     pub(super) keymap: Keymap,
+    /// The settings page shown last, reopened next time.
+    pub(super) settings_tab: super::dialogs::SettingsTab,
+    pub(super) quick_text: Option<(u64, Vec<TextHit>)>,
     pub(super) breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     pub(super) debug: Option<DebugSession>,
     pub(super) update: UpdateState,
@@ -299,6 +365,8 @@ impl App {
             index_progress: None,
             index_stats: None,
             index_cancel: Arc::new(AtomicBool::new(false)),
+            quick_text: None,
+            settings_tab: super::dialogs::SettingsTab::Appearance,
             keymap: Keymap::new(Preset::from_id(&startup.keymap.clone().unwrap_or_else(|| db.setting_or(keys::KEYMAP, "vscode")))),
             breakpoints: BTreeMap::new(),
             debug: None,
@@ -355,6 +423,11 @@ impl App {
         self.docs.get_mut(self.active)
     }
 
+    pub(super) fn open_settings(&mut self, tab: super::dialogs::SettingsTab) {
+        self.settings_tab = tab;
+        self.dialog = Some(Dialog::Settings(tab));
+    }
+
     pub(super) fn set_keymap(&mut self, preset: Preset) {
         self.keymap = Keymap::new(preset);
         self.db.set_setting(keys::KEYMAP, preset.id());
@@ -403,7 +476,7 @@ impl App {
             }
             Command::NewProject => self.dialog = Some(Dialog::new_project(self)),
             Command::OpenFolder => self.pick_folder(),
-            Command::Settings => self.dialog = Some(Dialog::Settings),
+            Command::Settings => self.open_settings(self.settings_tab),
             Command::ToggleExplorer => {
                 self.side_open = !(self.side_open && self.side == Side::Explorer);
                 self.side = Side::Explorer;
@@ -759,17 +832,25 @@ impl App {
     }
 
     fn start_language_server(&mut self) {
-        let (Some(solution), Some(server), Some(installation)) = (self.solution.clone(), sdk::language_server_executable(&self.paths), self.env.active()) else { return };
+        let (Some(solution), Some(server), Some(installation)) = (self.solution.clone(), sdk::language_server(&self.paths), self.env.active()) else { return };
         let mut variables = self.env.environment(Some(&installation));
         variables.insert("DOTNET_gcServer".into(), "0".into());
         variables.insert("DOTNET_ROLL_FORWARD".into(), "Major".into());
-        let args = vec![
+        let mut args: Vec<String> = Vec::new();
+        let server = match server {
+            sdk::ServerLaunch::Assembly(assembly) => {
+                args.push(assembly.to_string_lossy().to_string());
+                installation.host()
+            }
+            sdk::ServerLaunch::Executable(executable) => executable,
+        };
+        args.extend([
             "--stdio".to_string(),
             "--logLevel".into(),
             "Information".into(),
             "--extensionLogDirectory".into(),
             self.paths.logs.to_string_lossy().to_string(),
-        ];
+        ]);
         let is_solution_file = crate::core::project::is_solution_file(&solution.path);
         let projects: Vec<PathBuf> = solution.projects.iter().filter(|p| p.load_error.is_none()).map(|p| p.path.clone()).collect();
         let ctx = self.ctx.clone();
@@ -876,6 +957,7 @@ impl App {
                         }
                     }
                 }
+                EditorAction::Complete { .. } if !self.server_completes(index) => self.local_completion(index),
                 other => {
                     if self.lsp.is_none() || !self.docs.get(index).map(Doc::is_csharp).unwrap_or(false) {
                         if matches!(other, EditorAction::GotoDefinition { .. } | EditorAction::FindReferences { .. }) {
@@ -912,6 +994,89 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Completion comes from the language server once it has loaded the projects.
+    fn server_completes(&self, index: usize) -> bool {
+        self.lsp.is_some() && self.lsp_state == LspState::Ready && self.docs.get(index).map(Doc::is_csharp).unwrap_or(false)
+    }
+
+    /// Completion without the language server: declarations from the code index (SQLite),
+    /// identifiers of the document and C# keywords. Available instantly, even before a .NET
+    /// SDK or the language server is installed.
+    pub(super) fn local_completion(&mut self, index: usize) {
+        use crate::core::lsp::CompletionItem;
+        use crate::core::syntax::SymbolKind;
+        let Some(doc) = self.docs.get(index) else { return };
+        let (prefix, after_dot) = doc.completion_prefix();
+        if prefix.is_empty() && !after_dot {
+            return;
+        }
+        let is_csharp = doc.is_csharp();
+        let mut seen = std::collections::HashSet::new();
+        let mut items: Vec<CompletionItem> = Vec::new();
+        let mut push = |label: String, kind: u8, detail: String, rank: u8| {
+            if label.len() < 2 || label == prefix || !seen.insert(label.clone()) {
+                return;
+            }
+            items.push(CompletionItem {
+                sort_text: format!("{rank}{label}"),
+                filter_text: label.clone(),
+                insert_text: label.clone(),
+                label,
+                kind,
+                detail,
+                range: None,
+                preselect: false,
+                raw: serde_json::Value::Null,
+            });
+        };
+
+        if let (Some(solution), false) = (&self.solution, prefix.is_empty()) {
+            for symbol in self.index.search_symbols(&solution.root, &prefix, 80) {
+                // After a `.` only members make sense; elsewhere types come first.
+                if after_dot && symbol.kind.is_type() {
+                    continue;
+                }
+                let kind = match symbol.kind {
+                    SymbolKind::Class | SymbolKind::Record => 7,
+                    SymbolKind::Struct => 22,
+                    SymbolKind::Interface => 8,
+                    SymbolKind::Enum => 13,
+                    SymbolKind::Delegate => 7,
+                    SymbolKind::Method => 2,
+                    SymbolKind::Constructor => 4,
+                    SymbolKind::Property => 10,
+                    SymbolKind::Field => 5,
+                    SymbolKind::Event => 23,
+                    SymbolKind::EnumMember => 20,
+                };
+                let container = symbol.container.rsplit('.').next().unwrap_or("").to_string();
+                push(symbol.name, kind, container, if symbol.kind.is_type() { 1 } else { 2 });
+            }
+        }
+
+        let text = doc.buffer.text();
+        let mut count = 0;
+        for word in text.split(|c: char| !Buffer::is_word_char(c)) {
+            if word.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false) && word.len() > 2 {
+                push(word.to_string(), 6, String::new(), 3);
+                count += 1;
+                if count > 4000 {
+                    break;
+                }
+            }
+        }
+
+        if is_csharp && !after_dot {
+            for keyword in CSHARP_KEYWORDS {
+                push(keyword.to_string(), 14, "keyword".into(), 0);
+            }
+        }
+
+        if let Some(doc) = self.docs.get_mut(index) {
+            doc.set_completion(items);
         }
     }
 
@@ -1017,7 +1182,16 @@ impl App {
                     // Typing continued while the server was answering: the list is still valid
                     // as long as the caret stayed in the same word; the filter narrows it.
                     let _ = version;
-                    doc.set_completion(lsp::parse_completion(&value));
+                    let items = lsp::parse_completion(&value);
+                    let empty = items.is_empty();
+                    doc.set_completion(items);
+                    // Nothing from the server (e.g. a word it does not know yet): offer what
+                    // the code index and the document contain instead.
+                    if empty {
+                        if let Some(index) = self.doc_index(&path) {
+                            self.local_completion(index);
+                        }
+                    }
                 }
             }
             Pending::Hover { path, at } => {
@@ -1150,8 +1324,7 @@ impl App {
         }
         if self.env.active().is_none() {
             self.error(sdk::NO_SDK);
-            self.side = Side::Sdk;
-            self.side_open = true;
+            self.open_settings(super::dialogs::SettingsTab::Sdk);
             return;
         }
         self.save_all();
@@ -1296,7 +1469,22 @@ impl App {
     }
 
     pub(super) fn install_language_server(&mut self) {
-        self.run_tool("Install C# language server", false, |env, sink| sdk::install_language_server(env, &CancelToken::new(), sink));
+        let key = LANGUAGE_SERVER_KEY.to_string();
+        if self.sdk.installs.contains_key(&key) {
+            return;
+        }
+        // A running server keeps its files open (and locked on Windows).
+        self.lsp = None;
+        self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
+        let paths = self.paths.clone();
+        self.spawn(move |tx, ctx| {
+            let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
+            let result = sdk::install_language_server(&paths, &CancelToken::new(), &move |progress| {
+                let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::InstallDone(key, result.map(|_| ())));
+        });
     }
 
     pub(super) fn install_workload(&mut self, id: &str) {
@@ -1319,16 +1507,13 @@ impl App {
                 ResourceKind::Runtime => self.install_component(&resource.id, Component::Runtime),
                 ResourceKind::AspNetCoreRuntime => self.install_component(&resource.id, Component::AspNetCoreRuntime),
                 ResourceKind::Workload => self.install_workload(&resource.id),
-                ResourceKind::LanguageServer => {
-                    if self.env.active().is_some() {
-                        self.install_language_server();
-                    }
-                }
+                ResourceKind::LanguageServer => self.install_language_server(),
                 ResourceKind::Debugger => self.install_debugger(),
             }
         }
-        self.side = Side::Sdk;
-        self.side_open = true;
+        // Stay in the editor: progress is shown in the status bar (and in Settings › SDKs & tools).
+        let count = resources.len();
+        self.toast(format!("Downloading {count} component(s) into the workspace — progress is shown in the status bar."), None);
     }
 
     pub(super) fn install_debugger(&mut self) {
@@ -1529,12 +1714,7 @@ impl App {
                             self.toast(format!("{key} installed in the workspace."), Some(Severity::Info));
                             self.refresh_resources(false);
                             self.refresh_storage();
-                            // A language server waiting for an SDK can be installed now.
-                            if self.missing.iter().any(|m| m.kind == ResourceKind::LanguageServer) && self.sdk.installs.is_empty() {
-                                self.install_language_server();
-                            } else {
-                                self.prepare_language_server();
-                            }
+                            self.prepare_language_server();
                         }
                         Err(error) => self.error(format!("{key}: {error}")),
                     }
@@ -1598,6 +1778,7 @@ impl App {
                     self.start_language_server();
                 }
                 Msg::StorageSizes(sizes) => self.sdk.sizes = sizes,
+                Msg::QuickText(generation, hits) => self.quick_text = Some((generation, hits)),
                 Msg::DebugReady(result) => match result {
                     Ok((program, cwd)) => self.launch_debugger(program, cwd),
                     Err(error) => self.error(error),

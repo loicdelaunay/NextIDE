@@ -226,10 +226,10 @@ impl Stroke {
         let key = match self.key {
             Key::Slash => "/".to_string(),
             Key::Comma => ",".to_string(),
-            Key::ArrowUp => "↑".to_string(),
-            Key::ArrowDown => "↓".to_string(),
-            Key::ArrowLeft => "←".to_string(),
-            Key::ArrowRight => "→".to_string(),
+            Key::ArrowUp => "Up".to_string(),
+            Key::ArrowDown => "Down".to_string(),
+            Key::ArrowLeft => "Left".to_string(),
+            Key::ArrowRight => "Right".to_string(),
             other => other.name().trim_start_matches("Num").to_string(),
         };
         let mut parts = Vec::new();
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(rider.label(Command::Run), "Shift+F10");
         assert_eq!((rider.label(Command::Debug), rider.label(Command::StepOver), rider.label(Command::ToggleBreakpoint)), ("Shift+F9".to_string(), "F8".to_string(), "Ctrl+F8".to_string()));
         assert_eq!((code.label(Command::Debug), code.label(Command::StepInto), vs.label(Command::ToggleBreakpoint)), ("F5".to_string(), "F11".to_string(), "F9".to_string()));
-        assert_eq!(rider.label(Command::MoveLineUp), "Shift+Alt+↑");
+        assert_eq!(rider.label(Command::MoveLineUp), "Shift+Alt+Up");
         assert_eq!(Preset::from_id("rider"), Preset::Rider);
         assert_eq!(Preset::from_id("unknown"), Preset::VsCode);
     }

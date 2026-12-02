@@ -101,6 +101,9 @@ pub struct Doc {
     pub diagnostics_pulled_version: Option<u64>,
 
     pub completion: Option<Completion>,
+    /// Start of the word for which completion was last requested while typing, so each
+    /// word asks once instead of on every keystroke.
+    pub completion_word: Option<usize>,
     pub hover: Option<Hover>,
     pub signature: Option<SignatureHelp>,
     pub find: Option<Find>,
@@ -148,6 +151,7 @@ impl Doc {
             last_edit_time: 0.0,
             diagnostics_pulled_version: None,
             completion: None,
+            completion_word: None,
             hover: None,
             signature: None,
             find: None,
@@ -161,6 +165,19 @@ impl Doc {
 
     pub fn is_csharp(&self) -> bool {
         self.language == Language::CSharp
+    }
+
+    /// Whether completion pops up while typing in this document.
+    pub fn completes_while_typing(&self) -> bool {
+        self.language != Language::Plain
+            || matches!(self.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("razor" | "cshtml"))
+    }
+
+    /// The word (identifier) being typed before the caret, and whether it follows a `.`.
+    pub fn completion_prefix(&self) -> (String, bool) {
+        let word = self.buffer.word_range(self.sel.head);
+        let after_dot = word.start > 0 && self.buffer.char(word.start - 1) == Some('.');
+        (self.buffer.slice(word.start..self.sel.head), after_dot)
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -1007,16 +1024,21 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         doc.completion = None;
                     }
                 }
-                if intelligent {
-                    if typed == '.' {
+                // Completion pops up while typing: after a `.`, and once per identifier as soon
+                // as its first letter is typed (again later in the word if nothing was offered).
+                if doc.completes_while_typing() {
+                    if typed == '.' && doc.is_csharp() {
                         actions.push(EditorAction::Complete { trigger: Some('.') });
                     } else if Buffer::is_word_char(typed) && doc.completion.is_none() {
                         let word = doc.buffer.word_range(doc.sel.head);
                         let first = doc.buffer.char(word.start).unwrap_or('0');
-                        if doc.sel.head - word.start == 1 && !first.is_ascii_digit() {
+                        if !first.is_ascii_digit() && doc.completion_word != Some(word.start) {
+                            doc.completion_word = Some(word.start);
                             actions.push(EditorAction::Complete { trigger: None });
                         }
                     }
+                }
+                if intelligent {
                     if matches!(typed, '(' | ',') {
                         actions.push(EditorAction::SignatureHelp);
                     } else if typed == ')' {

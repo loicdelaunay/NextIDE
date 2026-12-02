@@ -643,32 +643,143 @@ pub fn analyze(solution: &Solution, installation: Option<&Installation>, workloa
 
 // ------------------------------------------------------------- language server
 
-/// The C# language server (Microsoft's Roslyn server, distributed as a dotnet tool) is
-/// installed on demand into `workspace/tools/roslyn-language-server`.
+/// The C# language server is Microsoft's Roslyn server. It is published on nuget.org as a
+/// .NET tool whose real payload lives in one package per platform
+/// (`roslyn-language-server.win-x64`…). NextIDE downloads that package directly and unpacks
+/// its tool folder into `workspace/tools/roslyn-language-server`: no `dotnet tool install`,
+/// so it works with any SDK version and does not depend on how a given SDK creates tool shims.
 pub const LANGUAGE_SERVER_PACKAGE: &str = "roslyn-language-server";
+const NUGET_FLAT_CONTAINER: &str = "https://api.nuget.org/v3-flatcontainer";
 
 pub fn language_server_dir(paths: &WorkspacePaths) -> PathBuf {
     paths.tools.join(LANGUAGE_SERVER_PACKAGE)
 }
 
-pub fn language_server_executable(paths: &WorkspacePaths) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "roslyn-language-server.exe" } else { "roslyn-language-server" };
-    let path = language_server_dir(paths).join(name);
-    path.is_file().then_some(path)
+/// How to start the language server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerLaunch {
+    /// A framework-dependent assembly, run with `dotnet <dll>`.
+    Assembly(PathBuf),
+    /// A native launcher (layout left by older NextIDE versions that used `dotnet tool install`).
+    Executable(PathBuf),
 }
 
-/// `dotnet tool install` into the workspace tools folder (packages come from nuget.org).
-pub fn install_language_server(env: &DotnetEnv, cancel: &CancelToken, on_line: impl Fn(&str, bool) + Send + Sync + 'static) -> Res<()> {
-    let dir = language_server_dir(&env.paths);
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let dir_text = dir.to_string_lossy().to_string();
-    let verb = if language_server_executable(&env.paths).is_some() { "update" } else { "install" };
-    let spec = env.dotnet(&["tool", verb, LANGUAGE_SERVER_PACKAGE, "--tool-path", &dir_text, "--prerelease"], None)?;
-    match process::run(&spec, cancel, on_line)? {
-        Some(0) => Ok(()),
-        Some(code) => Err(format!("dotnet tool {verb} exited with code {code}.")),
-        None => Err("Cancelled.".into()),
+/// The server assembly itself. (`roslyn-language-server.dll` in the same package is only a
+/// thin client that spawns it as a native child process; starting the server directly
+/// removes that indirection.)
+pub const LANGUAGE_SERVER_ASSEMBLY: &str = "Microsoft.CodeAnalysis.LanguageServer.dll";
+
+pub fn language_server(paths: &WorkspacePaths) -> Option<ServerLaunch> {
+    let dir = language_server_dir(paths);
+    let assembly = dir.join(LANGUAGE_SERVER_ASSEMBLY);
+    if assembly.is_file() {
+        return Some(ServerLaunch::Assembly(assembly));
     }
+    let shim = dir.join(if cfg!(windows) { "roslyn-language-server.exe" } else { "roslyn-language-server" });
+    shim.is_file().then_some(ServerLaunch::Executable(shim))
+}
+
+pub fn language_server_executable(paths: &WorkspacePaths) -> Option<PathBuf> {
+    language_server(paths).map(|launch| match launch {
+        ServerLaunch::Assembly(path) | ServerLaunch::Executable(path) => path,
+    })
+}
+
+/// The newest published version of a NuGet package (prereleases included).
+pub fn latest_package_version(package: &str) -> Res<String> {
+    let index = http_get_json(&format!("{NUGET_FLAT_CONTAINER}/{}/index.json", package.to_lowercase()))?;
+    index
+        .get("versions")
+        .and_then(|v| v.as_array())
+        .and_then(|versions| versions.last())
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("{package} is not published on nuget.org."))
+}
+
+/// Downloads the language server for this platform into the workspace. Returns its version.
+pub fn install_language_server(paths: &WorkspacePaths, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<String> {
+    let package = format!("{LANGUAGE_SERVER_PACKAGE}.{}", current_rid()).to_lowercase();
+    let version = latest_package_version(&package)?;
+    let url = format!("{NUGET_FLAT_CONTAINER}/{package}/{version}/{package}.{version}.nupkg");
+    paths.ensure_created().map_err(err)?;
+    let archive = paths.downloads.join(format!("{package}.{version}.nupkg.partial"));
+    let staging = paths.tools.join(format!("{LANGUAGE_SERVER_PACKAGE}.new"));
+    let result = (|| {
+        download_file(&url, &archive, cancel, progress)?;
+        progress(InstallProgress::Extracting);
+        let _ = std::fs::remove_dir_all(&staging);
+        extract_tool_folder(&archive, &staging, cancel)?;
+        if !staging.join(LANGUAGE_SERVER_ASSEMBLY).is_file() {
+            return Err(format!("{package} {version} does not contain {LANGUAGE_SERVER_ASSEMBLY}."));
+        }
+        std::fs::write(staging.join("version.txt"), &version).map_err(err)?;
+        // Swap in the new version (the old folder may hold a previous install or a broken one).
+        let target = language_server_dir(paths);
+        if target.exists() {
+            std::fs::remove_dir_all(&target).map_err(|e| format!("Could not replace {}: {e}. Is the language server still running?", target.display()))?;
+        }
+        std::fs::rename(&staging, &target).map_err(err)?;
+        Ok(version.clone())
+    })();
+    let _ = std::fs::remove_file(&archive);
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+pub fn language_server_version(paths: &WorkspacePaths) -> Option<String> {
+    std::fs::read_to_string(language_server_dir(paths).join("version.txt")).ok().map(|v| v.trim().to_string())
+}
+
+/// Unpacks the tool folder of a .NET tool package (the folder that holds
+/// `DotnetToolSettings.xml`, e.g. `tools/net10.0/win-x64/`) into `destination`.
+pub fn extract_tool_folder(archive: &Path, destination: &Path, cancel: &CancelToken) -> Res<()> {
+    let file = std::fs::File::open(archive).map_err(err)?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("The package is not a valid archive: {e}"))?;
+    let settings = (0..zip.len())
+        .filter_map(|index| zip.by_index(index).ok().and_then(|entry| entry.name().ok().map(|n| n.replace('\\', "/"))))
+        .filter(|name| name.starts_with("tools/") && name.ends_with("/DotnetToolSettings.xml"))
+        .min_by_key(|name| name.len())
+        .ok_or("The package does not contain a .NET tool.")?;
+    let prefix = settings.trim_end_matches("DotnetToolSettings.xml").to_string();
+
+    std::fs::create_dir_all(destination).map_err(err)?;
+    for index in 0..zip.len() {
+        if cancel.is_cancelled() {
+            return Err("Cancelled.".into());
+        }
+        let mut entry = zip.by_index(index).map_err(err)?;
+        let name = entry.name().map_err(err)?.replace('\\', "/");
+        let Some(relative) = name.strip_prefix(&prefix) else { continue };
+        if relative.is_empty() {
+            continue;
+        }
+        // Refuse anything that would escape the destination.
+        let mut target = destination.to_path_buf();
+        for part in relative.split('/').filter(|p| !p.is_empty()) {
+            if part == ".." || part.contains(':') {
+                return Err("The package contains an unsafe path.".into());
+            }
+            target.push(part);
+        }
+        if name.ends_with('/') {
+            std::fs::create_dir_all(&target).map_err(err)?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(err)?;
+        }
+        let mut out = std::fs::File::create(&target).map_err(err)?;
+        std::io::copy(&mut entry, &mut out).map_err(err)?;
+        // Packages built on Windows carry no Unix permissions: native launchers (files without
+        // an extension, like `Microsoft.CodeAnalysis.LanguageServer`) must be executable.
+        #[cfg(unix)]
+        if target.extension().is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------- debugger
@@ -829,6 +940,51 @@ mod tests {
         let output = "\nInstalled Workload Id      Manifest Version       Installation Source\n--------------------------------------------------------------------\nmaui-android               10.0.1/10.0.100        SDK 10.0.100\nwasm-tools                 10.0.1/10.0.100        SDK 10.0.100\n\nUse `dotnet workload search` to find additional workloads to install.\n";
         assert_eq!(parse_workload_list(output), ["maui-android", "wasm-tools"]);
         assert!(parse_workload_list("No workloads installed.").is_empty());
+    }
+
+    #[test]
+    fn tool_packages_are_unpacked_from_their_tool_folder() {
+        let dir = TempDir::new();
+        let archive = dir.0.join("tool.nupkg");
+        {
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, body) in [
+                ("roslyn-language-server.win-x64.nuspec", "<package/>"),
+                ("tools/net10.0/win-x64/DotnetToolSettings.xml", "<DotNetCliTool/>"),
+                ("tools/net10.0/win-x64/Microsoft.CodeAnalysis.LanguageServer.dll", "server"),
+                ("tools/net10.0/win-x64/BuildHost-netcore/BuildHost.dll", "host"),
+                ("_rels/.rels", "x"),
+            ] {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(body.as_bytes()).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let out = dir.0.join("server");
+        extract_tool_folder(&archive, &out, &CancelToken::new()).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join(LANGUAGE_SERVER_ASSEMBLY)).unwrap(), "server");
+        assert_eq!(std::fs::read_to_string(out.join("BuildHost-netcore/BuildHost.dll")).unwrap(), "host");
+        assert!(!out.join("_rels").exists() && !out.join("roslyn-language-server.win-x64.nuspec").exists());
+
+        // Detection: the unpacked assembly is preferred over a legacy launcher.
+        let paths = WorkspacePaths::new(&dir.0);
+        assert!(language_server(&paths).is_none());
+        std::fs::create_dir_all(language_server_dir(&paths)).unwrap();
+        std::fs::write(language_server_dir(&paths).join(LANGUAGE_SERVER_ASSEMBLY), "").unwrap();
+        assert!(matches!(language_server(&paths), Some(ServerLaunch::Assembly(_))));
+    }
+
+    /// Downloads the real server from nuget.org: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn downloads_the_real_language_server() {
+        let dir = TempDir::new();
+        let paths = WorkspacePaths::new(&dir.0);
+        let version = install_language_server(&paths, &CancelToken::new(), &|_| {}).unwrap();
+        assert!(!version.is_empty());
+        assert_eq!(language_server_version(&paths).as_deref(), Some(version.as_str()));
+        assert!(matches!(language_server(&paths), Some(ServerLaunch::Assembly(_))));
     }
 
     #[test]

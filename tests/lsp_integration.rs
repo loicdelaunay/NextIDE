@@ -96,7 +96,13 @@ fn csharp_language_server_end_to_end() {
     assert!(restore.ok(), "restore failed: {}{}", restore.stdout, restore.stderr);
 
     let variables = env.environment(env.active().as_ref());
-    let args = vec!["--stdio".to_string(), "--logLevel".into(), "Information".into(), "--extensionLogDirectory".into(), root.join("ide/logs").to_string_lossy().to_string()];
+    // A `.dll` is the unpacked package NextIDE installs: run it with the dotnet host.
+    let (server, mut args) = if server.extension().map(|e| e == "dll").unwrap_or(false) {
+        (env.active().expect("a .NET SDK").host(), vec![server.to_string_lossy().to_string()])
+    } else {
+        (server, Vec::new())
+    };
+    args.extend(["--stdio".to_string(), "--logLevel".into(), "Information".into(), "--extensionLogDirectory".into(), root.join("ide/logs").to_string_lossy().to_string()]);
     let client = LspClient::start(
         LspLaunch { program: &server, args: &args, env: &variables, root: &root, solution: None, projects: &[app.clone(), lib.clone()] },
         || {},

@@ -326,12 +326,16 @@ impl App {
 
     // ----------------------------------------------------------------- side: SDK
 
-    pub(super) fn sdk_panel(&mut self, ui: &mut Ui) {
+    /// The "SDKs & tools" page of the settings.
+    pub(super) fn sdk_settings(&mut self, ui: &mut Ui) {
         let th = self.th.clone();
         let c = th.c;
         let mut reload = false;
-        panel_header(ui, &th, ".NET SDKs & tools", |ui| {
-            reload = widgets::icon_button(ui, &th, icons::REFRESH, "Check for available versions").clicked();
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(egui::RichText::new("SDKs, runtimes and tools are downloaded into the workspace folder next to NextIDE.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                reload = widgets::icon_button(ui, &th, icons::REFRESH, "Check for available versions").clicked();
+            });
         });
         if self.sdk.channels.is_none() && !self.sdk.loading {
             reload = true;
@@ -352,13 +356,13 @@ impl App {
         let mut install_debugger = false;
 
         ui.spacing_mut().item_spacing.y = 4.0;
-        egui::ScrollArea::vertical().id_salt("sdk").auto_shrink([false, false]).show(ui, |ui| {
+        ui.vertical(|ui| {
             // Active installation.
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width() - 12.0);
-                    widgets::card(ui, c.surface_container_high, |ui| {
+                    widgets::card(ui, c.surface_container_highest, |ui| {
                         ui.set_width(ui.available_width());
                         match &active {
                             Some(installation) => {
@@ -507,12 +511,16 @@ impl App {
                         (LspState::Loading, _) | (LspState::Starting, _) => (icons::HOURGLASS_EMPTY, c.primary, if self.lsp_status.is_empty() { "Starting…".to_string() } else { self.lsp_status.clone() }),
                         (LspState::Off(reason), _) => (icons::INFO, c.outline, reason.clone()),
                     };
+                    let text = match sdk::language_server_version(&self.paths) {
+                        Some(version) => format!("{text} · version {version}"),
+                        None => text,
+                    };
                     ui.horizontal(|ui| {
                         widgets::icon(ui, glyph, 17.0, color);
                         ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     });
                     ui.horizontal(|ui| {
-                        ui.add_enabled_ui(active.is_some() && self.sdk.busy_tool.is_none(), |ui| {
+                        ui.add_enabled_ui(!self.sdk.installs.contains_key(super::app::LANGUAGE_SERVER_KEY), |ui| {
                             if widgets::button(ui, &th, Btn::Tonal, Some(icons::DOWNLOAD), if server.is_some() { "Update" } else { "Install" }).clicked() {
                                 install_server = true;
                             }
@@ -567,20 +575,6 @@ impl App {
                 }
             }
 
-            // Storage.
-            ui.add_space(6.0);
-            widgets::section(ui, &th, "Workspace storage");
-            let total: u64 = self.sdk.sizes.iter().map(|s| s.2).sum();
-            for (title, folder, size) in &self.sdk.sizes {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-                ui.painter().text(pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, title, widgets::small(), c.on_surface);
-                ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, format_size(*size), widgets::mono(11.0), c.on_surface_variant);
-                ui.painter().text(pos2(rect.right() - 90.0, rect.center().y), Align2::RIGHT_CENTER, format!("workspace/{folder}"), widgets::mono(10.5), c.outline);
-            }
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.add(egui::Label::new(egui::RichText::new(format!("Total {} · {}", format_size(total), self.paths.root.display())).font(widgets::small()).color(c.outline)).wrap());
-            });
             ui.add_space(16.0);
         });
 
@@ -609,6 +603,28 @@ impl App {
         if let Some(id) = install_workload {
             self.install_workload(&id);
         }
+    }
+
+    /// Size of each workspace sub-folder (Workspace page of the settings).
+    pub(super) fn storage_settings(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let c = th.c;
+        if !self.sdk.sizes_requested {
+            self.sdk.sizes_requested = true;
+            self.refresh_storage();
+        }
+        widgets::section(ui, &th, "Workspace storage");
+        let total: u64 = self.sdk.sizes.iter().map(|s| s.2).sum();
+        for (title, folder, size) in &self.sdk.sizes {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+            ui.painter().text(pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, title, widgets::small(), c.on_surface);
+            ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, format_size(*size), widgets::mono(11.0), c.on_surface_variant);
+            ui.painter().text(pos2(rect.right() - 90.0, rect.center().y), Align2::RIGHT_CENTER, format!("workspace/{folder}"), widgets::mono(10.5), c.outline);
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.add(egui::Label::new(egui::RichText::new(format!("Total {} · {}", format_size(total), self.paths.root.display())).font(widgets::small()).color(c.outline)).wrap());
+        });
     }
 
     // ------------------------------------------------------------- bottom panels

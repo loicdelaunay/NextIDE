@@ -37,13 +37,54 @@ pub struct NewProjectState {
     pub focus: bool,
 }
 
+/// Pages of the settings dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Appearance,
+    Editor,
+    Keyboard,
+    Sdk,
+    Updates,
+    Workspace,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 6] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Updates, SettingsTab::Workspace];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "Appearance",
+            SettingsTab::Editor => "Editor",
+            SettingsTab::Keyboard => "Keymap",
+            SettingsTab::Sdk => "SDKs & tools",
+            SettingsTab::Updates => "Updates",
+            SettingsTab::Workspace => "Workspace",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => icons::PALETTE,
+            SettingsTab::Editor => icons::CODE,
+            SettingsTab::Keyboard => icons::KEYBOARD,
+            SettingsTab::Sdk => icons::DEPLOYED_CODE,
+            SettingsTab::Updates => icons::SYSTEM_UPDATE_ALT,
+            SettingsTab::Workspace => icons::STORAGE,
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|t| t.title().to_lowercase().starts_with(&id.to_lowercase())).unwrap_or(SettingsTab::Appearance)
+    }
+}
+
 pub enum Dialog {
     Resources { items: Vec<(MissingResource, bool)>, dont_ask: bool },
     NewProject(NewProjectState),
     Rename { path: PathBuf, at: usize, original: String, name: String, focus: bool },
     Input { title: String, hint: String, value: String, kind: InputKind, focus: bool },
     Confirm { title: String, message: String, confirm: String, action: ConfirmAction },
-    Settings,
+    Settings(SettingsTab),
     /// Shows the state of the self-update (available, downloading, ready to restart).
     Update,
 }
@@ -366,13 +407,46 @@ impl App {
                     });
                 }
 
-                Dialog::Settings => {
-                    ui.set_width(620.0);
+                Dialog::Settings(tab) => {
+                    let screen = ui.ctx().content_rect();
+                    let width = (screen.width() - 80.0).clamp(560.0, 980.0);
+                    let height = (screen.height() - 240.0).clamp(260.0, 620.0);
+                    ui.set_width(width);
                     dialog_title(ui, &th, icons::SETTINGS, "Settings");
-                    let max_height = (ui.ctx().content_rect().height() - 220.0).max(240.0);
-                    egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
-                        ui.set_width(ui.available_width() - 12.0);
-                        self.settings_content(ui, &th);
+                    ui.horizontal_top(|ui| {
+                        // Navigation between pages.
+                        ui.vertical(|ui| {
+                            ui.set_width(200.0);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for page in SettingsTab::ALL {
+                                let selected = *tab == page;
+                                let (rect, response) = widgets::row(ui, &th, ("settings-page", page.title()), 40.0, selected);
+                                let fg = if selected { c.on_secondary_container } else { c.on_surface_variant };
+                                ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), egui::Align2::CENTER_CENTER, page.icon(), widgets::icon_font(20.0), fg);
+                                ui.painter().text(pos2(rect.left() + 48.0, rect.center().y), egui::Align2::LEFT_CENTER, page.title(), widgets::label(), if selected { fg } else { c.on_surface });
+                                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    *tab = page;
+                                    self.settings_tab = page;
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        let (line, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
+                        ui.painter().rect_filled(line, 0.0, c.outline_variant);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            widgets::text(ui, tab.title(), widgets::title_large(), c.on_surface);
+                            ui.add_space(6.0);
+                            egui::ScrollArea::vertical().id_salt(("settings", tab.title())).min_scrolled_height(height - 40.0).max_height(height - 40.0).auto_shrink([false, false]).show(ui, |ui| {
+                                ui.set_width(ui.available_width() - 14.0);
+                                match *tab {
+                                    SettingsTab::Sdk => self.sdk_settings(ui),
+                                    page => self.settings_content(ui, &th, page),
+                                }
+                                ui.add_space(12.0);
+                            });
+                        });
                     });
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -451,7 +525,7 @@ impl App {
         }
     }
 
-    fn settings_content(&mut self, ui: &mut Ui, th: &Theme) {
+    fn settings_content(&mut self, ui: &mut Ui, th: &Theme, page: SettingsTab) {
         let c = th.c;
         let setting_row = |ui: &mut Ui, title: &str, detail: &str, add: &mut dyn FnMut(&mut Ui)| {
             ui.horizontal(|ui| {
@@ -467,14 +541,14 @@ impl App {
             ui.add_space(4.0);
         };
 
-        widgets::text(ui, "APPEARANCE", widgets::label_small(), c.primary);
-        let mut preset = th.preset;
-        setting_row(ui, "Colour theme", "Material You follows the accent colour; the others use the palettes of those editors.", &mut |ui| {
-            for candidate in ThemePreset::ALL.iter().rev() {
-                if widgets::chip(ui, th, None, candidate.title(), preset == *candidate).clicked() {
-                    preset = *candidate;
-                }
-            }
+        if page == SettingsTab::Appearance {
+            let mut preset = th.preset;
+            setting_row(ui, "Colour theme", "Material You follows the accent colour; the others use the palettes of those editors.", &mut |ui| {
+                for candidate in ThemePreset::ALL.iter().rev() {
+                    if widgets::chip(ui, th, None, candidate.title(), preset == *candidate).clicked() {
+                        preset = *candidate;
+                    }
+        }
         });
         let mut dark = th.dark;
         setting_row(ui, "Mode", "", &mut |ui| {
@@ -515,12 +589,13 @@ impl App {
         }
 
         ui.add_space(4.0);
-        widgets::text(ui, "EDITOR", widgets::label_small(), c.primary);
-        let mut size = self.th.editor_font_size;
-        setting_row(ui, "Font size", "JetBrains Mono", &mut |ui| {
-            if widgets::icon_button(ui, th, icons::ADD, "Larger").clicked() {
-                size = (size + 0.5).min(28.0);
-            }
+        }
+        if page == SettingsTab::Editor {
+            let mut size = self.th.editor_font_size;
+            setting_row(ui, "Font size", "JetBrains Mono", &mut |ui| {
+                if widgets::icon_button(ui, th, icons::ADD, "Larger").clicked() {
+                    size = (size + 0.5).min(28.0);
+        }
             widgets::text(ui, format!("{size:.1}"), widgets::mono(13.0), c.on_surface);
             if widgets::icon_button(ui, th, icons::REMOVE, "Smaller").clicked() {
                 size = (size - 0.5).max(9.0);
@@ -537,19 +612,20 @@ impl App {
         self.db.set_setting_bool(keys::EDITOR_FORMAT_ON_SAVE, format_on_save);
 
         ui.add_space(4.0);
-        widgets::text(ui, "KEYBOARD", widgets::label_small(), c.primary);
-        let mut keymap = self.keymap.preset;
-        setting_row(ui, "Keymap", "Shortcuts follow the conventions of the selected editor.", &mut |ui| {
-            let options: Vec<(&str, &str)> = Preset::ALL.iter().map(|p| ("", p.title())).collect();
-            let selected = Preset::ALL.iter().position(|p| *p == keymap).unwrap_or(0);
-            if let Some(clicked) = widgets::segmented(ui, th, &options, selected) {
-                keymap = Preset::ALL[clicked];
-            }
+        }
+        if page == SettingsTab::Keyboard {
+            let mut keymap = self.keymap.preset;
+            setting_row(ui, "Keymap", "Shortcuts follow the conventions of the selected editor.", &mut |ui| {
+                let options: Vec<(&str, &str)> = Preset::ALL.iter().map(|p| ("", p.title())).collect();
+                let selected = Preset::ALL.iter().position(|p| *p == keymap).unwrap_or(0);
+                if let Some(clicked) = widgets::segmented(ui, th, &options, selected) {
+                    keymap = Preset::ALL[clicked];
+        }
         });
         if keymap != self.keymap.preset {
             self.set_keymap(keymap);
         }
-        egui::CollapsingHeader::new(egui::RichText::new("All shortcuts").font(widgets::label()).color(c.on_surface)).id_salt("shortcuts").show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new("All shortcuts").font(widgets::label()).color(c.on_surface)).id_salt("shortcuts").default_open(true).show(ui, |ui| {
             for command in Command::ALL {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
                 ui.painter().text(pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, command.title(), widgets::body(), c.on_surface);
@@ -561,14 +637,15 @@ impl App {
         });
 
         ui.add_space(4.0);
-        widgets::text(ui, "UPDATES", widgets::label_small(), c.primary);
-        let mut auto_update = self.db.setting_bool(keys::UPDATE_AUTO_CHECK, true);
-        let mut check_now = false;
-        setting_row(ui, "Check for updates automatically", &format!("NextIDE {} — new versions are downloaded from GitHub releases.", crate::core::update::CURRENT_VERSION), &mut |ui| {
-            widgets::switch(ui, th, &mut auto_update);
-            if widgets::button(ui, th, Btn::Text, None, if self.update == UpdateState::Checking { "Checking…" } else { "Check now" }).clicked() {
-                check_now = true;
-            }
+        }
+        if page == SettingsTab::Updates {
+            let mut auto_update = self.db.setting_bool(keys::UPDATE_AUTO_CHECK, true);
+            let mut check_now = false;
+            setting_row(ui, "Check for updates automatically", &format!("NextIDE {} — new versions are downloaded from GitHub releases.", crate::core::update::CURRENT_VERSION), &mut |ui| {
+                widgets::switch(ui, th, &mut auto_update);
+                if widgets::button(ui, th, Btn::Text, None, if self.update == UpdateState::Checking { "Checking…" } else { "Check now" }).clicked() {
+                    check_now = true;
+        }
         });
         self.db.set_setting_bool(keys::UPDATE_AUTO_CHECK, auto_update);
         if check_now {
@@ -576,25 +653,31 @@ impl App {
         }
 
         ui.add_space(4.0);
-        widgets::text(ui, "ENVIRONMENT", widgets::label_small(), c.primary);
-        let mut prefer = self.env.prefer_workspace;
-        setting_row(ui, "Prefer the workspace SDK", "Use the .NET SDK downloaded next to NextIDE rather than a system-wide installation.", &mut |ui| {
-            widgets::switch(ui, th, &mut prefer);
-        });
-        if prefer != self.env.prefer_workspace {
-            self.env.prefer_workspace = prefer;
-            self.db.set_setting_bool(keys::PREFER_WORKSPACE_SDK, prefer);
-            self.refresh_resources(false);
         }
-        let mut reopen = self.db.setting_bool(keys::REOPEN_LAST, true);
-        setting_row(ui, "Reopen the last solution on startup", "", &mut |ui| {
-            widgets::switch(ui, th, &mut reopen);
-        });
-        self.db.set_setting_bool(keys::REOPEN_LAST, reopen);
+        if page == SettingsTab::Workspace {
+            let mut prefer = self.env.prefer_workspace;
+            setting_row(ui, "Prefer the workspace SDK", "Use the .NET SDK downloaded next to NextIDE rather than a system-wide installation.", &mut |ui| {
+                widgets::switch(ui, th, &mut prefer);
+            });
+            if prefer != self.env.prefer_workspace {
+                self.env.prefer_workspace = prefer;
+                self.db.set_setting_bool(keys::PREFER_WORKSPACE_SDK, prefer);
+                self.refresh_resources(false);
+            }
+            let mut reopen = self.db.setting_bool(keys::REOPEN_LAST, true);
+            setting_row(ui, "Reopen the last solution on startup", "", &mut |ui| {
+                widgets::switch(ui, th, &mut reopen);
+            });
+            self.db.set_setting_bool(keys::REOPEN_LAST, reopen);
 
-        ui.add_space(4.0);
-        let database_size = std::fs::metadata(self.db.path()).map(|m| m.len()).unwrap_or(0);
-        ui.add(egui::Label::new(egui::RichText::new(format!("Workspace: {}\nDatabase: {} ({})", self.paths.root.display(), self.db.path().display(), format_size(database_size))).font(widgets::small()).color(c.outline)).wrap());
+            ui.add_space(4.0);
+            let database_size = std::fs::metadata(self.db.path()).map(|m| m.len()).unwrap_or(0);
+            ui.add(egui::Label::new(egui::RichText::new(format!("Workspace: {}\nDatabase: {} ({})", self.paths.root.display(), self.db.path().display(), format_size(database_size))).font(widgets::small()).color(c.outline)).wrap());
+        }
+        if page == SettingsTab::Workspace {
+                ui.add_space(8.0);
+                self.storage_settings(ui);
+        }
     }
 
     fn apply_input(&mut self, kind: &InputKind, value: &str) {

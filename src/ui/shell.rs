@@ -1,8 +1,8 @@
 //! The application shell: top app bar, navigation rail, side and bottom panels, editor tabs,
 //! status bar, welcome screen and the "search everywhere" overlay.
 
-use super::app::{App, Bottom, LspState, QuickOpen, Side};
-use super::dialogs::Dialog;
+use super::app::{App, Bottom, LspState, Msg, QuickOpen, QuickTab, Side};
+use super::dialogs::{Dialog, SettingsTab};
 use super::editor;
 use super::explorer::{file_icon, project_icon};
 use super::icons;
@@ -14,6 +14,21 @@ use crate::core::db::keys;
 use crate::core::syntax::SymbolKind;
 use egui::{Align, Align2, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Sense, Ui, pos2, vec2};
 use std::path::PathBuf;
+
+const QUICK_LIMIT: usize = 200;
+
+/// A line of the "search everywhere" list.
+#[derive(Clone, Copy)]
+enum QuickRow {
+    Header(QuickTab, usize),
+    Type(usize),
+    Member(usize),
+    File(usize),
+    Action(usize),
+    Text(usize),
+    /// "Show all …" (switches to that tab).
+    More(QuickTab, usize),
+}
 
 fn symbol_icon(kind: SymbolKind) -> &'static str {
     match kind {
@@ -44,7 +59,6 @@ impl eframe::App for App {
                     Side::Explorer => self.explorer_panel(ui),
                     Side::Search => self.search_panel(ui),
                     Side::NuGet => self.nuget_panel(ui),
-                    Side::Sdk => self.sdk_panel(ui),
                 }
             });
         }
@@ -130,7 +144,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let tip = |title: &str, shortcut: String| if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") };
                 if widgets::icon_button(ui, th, icons::SETTINGS, &tip("Settings", self.keymap.label(Command::Settings))).clicked() {
-                    self.dialog = Some(Dialog::Settings);
+                    self.open_settings(self.settings_tab);
                 }
                 if widgets::icon_button(ui, th, if th.dark { icons::LIGHT_MODE } else { icons::DARK_MODE }, "Switch between light and dark").clicked() {
                     self.set_theme(th.preset, th.seed, !th.dark);
@@ -200,7 +214,7 @@ impl App {
                     ui.painter().rect_filled(pill, CornerRadius::same(17), th.hover());
                 }
                 ui.painter().text(pos2(pill.left() + 22.0, pill.center().y), Align2::CENTER_CENTER, icons::SEARCH, widgets::icon_font(18.0), c.on_surface_variant);
-                ui.painter().text(pos2(pill.left() + 40.0, pill.center().y), Align2::LEFT_CENTER, "Search files and symbols", widgets::body(), c.on_surface_variant);
+                ui.painter().text(pos2(pill.left() + 40.0, pill.center().y), Align2::LEFT_CENTER, "Search everywhere", widgets::body(), c.on_surface_variant);
                 if pill.width() > 300.0 {
                     widgets::paint_badge(ui, pos2(pill.right() - 12.0, pill.center().y), &self.keymap.label(Command::SearchEverywhere), c.surface_container, c.on_surface_variant);
                 }
@@ -332,10 +346,7 @@ impl App {
                 self.db.set_setting(keys::LAST_SOLUTION, "");
             }
             Some("exit") => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-            Some("sdk") => {
-                self.side = Side::Sdk;
-                self.side_open = true;
-            }
+            Some("sdk") => self.open_settings(SettingsTab::Sdk),
             Some("nuget") => {
                 self.side = Side::NuGet;
                 self.side_open = true;
@@ -353,7 +364,7 @@ impl App {
         ui.add_space(8.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            for (side, glyph, text) in [(Side::Explorer, icons::FOLDER, "Explorer"), (Side::Search, icons::SEARCH, "Search"), (Side::NuGet, icons::PACKAGE_2, "NuGet"), (Side::Sdk, icons::DEPLOYED_CODE, "SDKs")] {
+            for (side, glyph, text) in [(Side::Explorer, icons::FOLDER, "Explorer"), (Side::Search, icons::SEARCH, "Search"), (Side::NuGet, icons::PACKAGE_2, "NuGet")] {
                 if widgets::rail_item(ui, th, glyph, text, self.side_open && self.side == side).clicked() {
                     if self.side_open && self.side == side {
                         self.side_open = false;
@@ -449,8 +460,7 @@ impl App {
                 };
                 let response = widgets::text(ui, sdk_text, widgets::small(), if self.env.active().is_some() { c.on_surface_variant } else { c.error }).interact(Sense::click());
                 if response.on_hover_text("Manage SDKs").clicked() {
-                    self.side = Side::Sdk;
-                    self.side_open = true;
+                    self.open_settings(SettingsTab::Sdk);
                 }
                 let (glyph, color, tip) = match &self.lsp_state {
                     LspState::Ready => (icons::AUTO_AWESOME, c.primary, "C# code intelligence is ready".to_string()),
@@ -707,8 +717,7 @@ impl App {
                             self.pick_solution();
                         }
                         if widgets::button(ui, th, Btn::Text, Some(icons::DEPLOYED_CODE), "Manage .NET SDKs").clicked() {
-                            self.side = Side::Sdk;
-                            self.side_open = true;
+                            self.open_settings(SettingsTab::Sdk);
                         }
                     });
                     ui.add_space(26.0);
@@ -776,36 +785,151 @@ impl App {
         let c = th.c;
         let root = self.solution.as_ref().map(|s| s.root.clone());
 
-        if quick.searched.as_deref() != Some(quick.query.as_str()) {
+        // ------------------------------------------------------------ results
+        let query = quick.query.trim().to_string();
+        if quick.searched.as_deref() != Some(query.as_str()) {
+            quick.types.clear();
+            quick.members.clear();
             quick.files.clear();
-            quick.symbols.clear();
-            if let (Some(root), false) = (&root, quick.query.trim().is_empty()) {
-                quick.symbols = self.index.search_symbols(root, quick.query.trim(), 30);
-                quick.files = self.index.search_files(root, quick.query.trim(), 20);
+            quick.near = None;
+            if let (Some(root), false) = (&root, query.is_empty()) {
+                // Typo tolerance: when nothing matches, retry without the last letters typed.
+                let mut used = query.clone();
+                loop {
+                    let symbols = self.index.search_symbols(root, &used, QUICK_LIMIT * 2);
+                    let (types, members): (Vec<_>, Vec<_>) = symbols.into_iter().partition(|s| s.kind.is_type());
+                    quick.types = types.into_iter().take(QUICK_LIMIT).collect();
+                    quick.members = members.into_iter().take(QUICK_LIMIT).collect();
+                    quick.files = self.index.search_files(root, &used, QUICK_LIMIT);
+                    if used != query {
+                        // Near matches only when they are close (word starts or substring), not any scattered letters.
+                        let close = |name: &str| crate::core::index::match_score(&used, name).map(|s| s >= 4_000).unwrap_or(false);
+                        quick.types.retain(|s| close(&s.name));
+                        quick.members.retain(|s| close(&s.name));
+                        quick.files.retain(|f| close(f.name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&f.name)));
+                    }
+                    let found = !quick.types.is_empty() || !quick.members.is_empty() || !quick.files.is_empty();
+                    if found || used.chars().count() <= 3 {
+                        break;
+                    }
+                    used.pop();
+                    quick.near = Some(used.clone());
+                }
+                if quick.types.is_empty() && quick.members.is_empty() && quick.files.is_empty() {
+                    quick.near = None;
+                }
             }
+            let mut actions: Vec<(i32, Command)> = Command::ALL.iter().filter_map(|command| Some((crate::core::index::match_score(&query, command.title())?, *command))).collect();
+            actions.sort_by(|a, b| b.0.cmp(&a.0));
+            quick.actions = if query.is_empty() { Vec::new() } else { actions.into_iter().map(|(_, command)| command).collect() };
             quick.selected = 0;
-            quick.searched = Some(quick.query.clone());
+            quick.searched = Some(query.clone());
         }
-        let total = quick.files.len() + quick.symbols.len();
-        let mut keep = true;
-        let mut chosen: Option<usize> = None;
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            keep = false;
+        // Full-text search runs in the background (it reads files).
+        if quick.tab == QuickTab::Text && query.chars().count() >= 2 && quick.text_searched.as_deref() != Some(query.as_str()) {
+            if let Some(root) = root.clone() {
+                quick.text_generation += 1;
+                quick.text_busy = true;
+                quick.text_searched = Some(query.clone());
+                let (generation, index, text) = (quick.text_generation, self.index.clone(), query.clone());
+                self.spawn(move |tx, _| {
+                    let _ = tx.send(Msg::QuickText(generation, index.search_text(&root, &text, Default::default(), 300)));
+                });
+            }
         }
-        if total > 0 {
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
-                quick.selected = (quick.selected + 1) % total;
-            }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
-                quick.selected = (quick.selected + total - 1) % total;
-            }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-                chosen = Some(quick.selected);
+        if let Some((generation, hits)) = self.quick_text.take() {
+            if generation == quick.text_generation {
+                quick.text = hits;
+                quick.text_busy = false;
             }
         }
 
+        // --------------------------------------------------------------- rows
+        let counts = |tab: QuickTab, quick: &QuickOpen| match tab {
+            QuickTab::All => quick.types.len() + quick.members.len() + quick.files.len() + quick.actions.len(),
+            QuickTab::Types => quick.types.len(),
+            QuickTab::Members => quick.members.len(),
+            QuickTab::Files => quick.files.len(),
+            QuickTab::Text => quick.text.len(),
+            QuickTab::Actions => quick.actions.len(),
+        };
+        let mut rows: Vec<QuickRow> = Vec::new();
+        match quick.tab {
+            QuickTab::All => {
+                for (tab, count, make) in [
+                    (QuickTab::Types, quick.types.len(), QuickRow::Type as fn(usize) -> QuickRow),
+                    (QuickTab::Members, quick.members.len(), QuickRow::Member),
+                    (QuickTab::Files, quick.files.len(), QuickRow::File),
+                    (QuickTab::Actions, quick.actions.len(), QuickRow::Action),
+                ] {
+                    if count == 0 {
+                        continue;
+                    }
+                    let shown = if tab == QuickTab::Actions { 3 } else { 6 };
+                    rows.push(QuickRow::Header(tab, count));
+                    rows.extend((0..count.min(shown)).map(make));
+                    if count > shown {
+                        rows.push(QuickRow::More(tab, count));
+                    }
+                }
+                if self.solution.is_some() && query.chars().count() >= 2 {
+                    rows.push(QuickRow::More(QuickTab::Text, 0));
+                }
+            }
+            QuickTab::Types => rows.extend((0..quick.types.len()).map(QuickRow::Type)),
+            QuickTab::Members => rows.extend((0..quick.members.len()).map(QuickRow::Member)),
+            QuickTab::Files => rows.extend((0..quick.files.len()).map(QuickRow::File)),
+            QuickTab::Text => rows.extend((0..quick.text.len()).map(QuickRow::Text)),
+            QuickTab::Actions => rows.extend((0..quick.actions.len()).map(QuickRow::Action)),
+        }
+        let selectable: Vec<usize> = (0..rows.len()).filter(|i| !matches!(rows[*i], QuickRow::Header(..))).collect();
+
+        // ----------------------------------------------------------- keyboard
+        let mut keep = true;
+        let mut activate: Option<usize> = None;
+        let mut moved = false;
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            keep = false;
+        }
+        let switch = if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
+            -1
+        } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+            1
+        } else {
+            0
+        };
+        if switch != 0 {
+            let position = QuickTab::ALL.iter().position(|t| *t == quick.tab).unwrap_or(0) as i32;
+            quick.tab = QuickTab::ALL[(position + switch).rem_euclid(QuickTab::ALL.len() as i32) as usize];
+            quick.selected = 0;
+            quick.focus = true;
+        }
+        if !selectable.is_empty() {
+            let count = selectable.len();
+            quick.selected = quick.selected.min(count - 1);
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+                quick.selected = (quick.selected + 1) % count;
+                moved = true;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+                quick.selected = (quick.selected + count - 1) % count;
+                moved = true;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::PageDown)) {
+                quick.selected = (quick.selected + 10).min(count - 1);
+                moved = true;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::PageUp)) {
+                quick.selected = quick.selected.saturating_sub(10);
+                moved = true;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                activate = Some(selectable[quick.selected]);
+            }
+        }
+
+        // ---------------------------------------------------------------- UI
         let screen = ui.ctx().content_rect();
-        // Scrim: a click outside closes.
         let scrim = egui::Area::new(Id::unique("quick-scrim")).order(egui::Order::Middle).fixed_pos(screen.min).show(ui.ctx(), |ui| {
             let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, 0.0, Theme::alpha(egui::Color32::BLACK, 0.32));
@@ -815,77 +939,180 @@ impl App {
             keep = false;
         }
 
-        let width = 640.0_f32.min(screen.width() - 40.0);
-        egui::Area::new(Id::unique("quick-open")).order(egui::Order::Foreground).fixed_pos(pos2(screen.center().x - width / 2.0, screen.top() + 80.0)).show(ui.ctx(), |ui| {
+        let width = 760.0_f32.min(screen.width() - 40.0);
+        let mut switch_to: Option<QuickTab> = None;
+        egui::Area::new(Id::unique("quick-open")).order(egui::Order::Foreground).fixed_pos(pos2(screen.center().x - width / 2.0, screen.top() + 70.0)).show(ui.ctx(), |ui| {
             widgets::popup_frame(th).corner_radius(CornerRadius::same(widgets::RADIUS_XL)).inner_margin(Margin::same(10)).show(ui, |ui| {
                 ui.set_width(width - 20.0);
-                let response = widgets::text_field(ui, th, &mut quick.query, "Search files, types and members", Some(icons::SEARCH), 0.0, true);
-                if quick.focus {
+                let response = widgets::text_field(ui, th, &mut quick.query, "Search types, members, files, text and actions", Some(icons::SEARCH), 0.0, true);
+                if quick.focus || (!response.has_focus() && keep) {
                     response.request_focus();
                     quick.focus = false;
                 }
-                if !response.has_focus() && keep {
-                    response.request_focus();
-                }
+
+                // Category tabs (Tab / Shift+Tab to switch).
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for tab in QuickTab::ALL {
+                        let count = counts(tab, &quick);
+                        let badge = (count > 0 && tab != QuickTab::All).then_some((count, c.primary));
+                        if widgets::tab(ui, th, Some(tab.icon()), tab.title(), badge, quick.tab == tab).clicked() {
+                            switch_to = Some(tab);
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        widgets::paint_badge(ui, pos2(ui.max_rect().right() - 4.0, ui.max_rect().center().y), "Tab / Shift+Tab", c.surface_container_highest, c.on_surface_variant);
+                    });
+                });
+                widgets::divider(ui, th);
                 ui.add_space(4.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if self.solution.is_none() {
-                    widgets::text(ui, "  Open a solution to search it.", widgets::body(), c.on_surface_variant);
-                } else if quick.query.trim().is_empty() {
-                    widgets::text(ui, "  Type to search — “usrsvc” finds UserService.", widgets::small(), c.outline);
-                } else if total == 0 {
-                    widgets::text(ui, "  Nothing found.", widgets::body(), c.on_surface_variant);
+
+                if let Some(near) = &quick.near {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        widgets::icon(ui, icons::TIPS_AND_UPDATES, 14.0, c.tertiary);
+                        widgets::text(ui, format!("No exact match — showing results for “{near}”"), widgets::small(), c.on_surface_variant);
+                    });
                 }
-                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for (index, symbol) in quick.symbols.iter().enumerate() {
-                        let selected = index == quick.selected;
-                        let (rect, response) = widgets::row(ui, th, ("qs", index), 36.0, selected);
+                let message = if self.solution.is_none() && quick.tab != QuickTab::Actions {
+                    Some("Open a solution to search it. Actions are always available.".to_string())
+                } else if query.is_empty() {
+                    Some("Type to search. “usrsvc” or “US” find UserService · “Greeter.” lists its members · “Services/card” filters by folder.".to_string())
+                } else if quick.tab == QuickTab::Text && quick.text_busy && quick.text.is_empty() {
+                    Some("Searching…".to_string())
+                } else if quick.tab == QuickTab::Text && query.chars().count() < 2 {
+                    Some("Type at least two characters.".to_string())
+                } else if rows.is_empty() {
+                    Some("Nothing found.".to_string())
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(egui::RichText::new(message).font(widgets::small()).color(c.outline)).wrap());
+                    });
+                }
+
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let selected_row = selectable.get(quick.selected).copied();
+                egui::ScrollArea::vertical().max_height((screen.height() - 260.0).clamp(200.0, 560.0)).auto_shrink([false, true]).show(ui, |ui| {
+                    for (index, row) in rows.iter().enumerate() {
+                        if let QuickRow::Header(tab, count) = row {
+                            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                            ui.painter().text(pos2(rect.left() + 10.0, rect.center().y + 2.0), Align2::LEFT_CENTER, tab.title().to_uppercase(), widgets::label_small(), c.primary);
+                            ui.painter().text(pos2(rect.right() - 10.0, rect.center().y + 2.0), Align2::RIGHT_CENTER, count.to_string(), widgets::label_small(), c.outline);
+                            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                switch_to = Some(*tab);
+                            }
+                            continue;
+                        }
+                        let selected = Some(index) == selected_row;
+                        let height = if matches!(row, QuickRow::Text(_)) { 40.0 } else { 34.0 };
+                        let (rect, response) = widgets::row(ui, th, ("quick", index), height, selected);
                         let fg = if selected { c.on_secondary_container } else { c.on_surface };
-                        widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(12.0, 8.0), egui::Vec2::splat(20.0)), symbol_icon(symbol.kind), 18.0, if selected { fg } else { c.primary });
-                        let name_width = widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() * 0.5, &symbol.name, widgets::label(), fg);
-                        let location = format!("{} · {}:{}", symbol.container, symbol.path.file_name().and_then(|n| n.to_str()).unwrap_or(""), symbol.line);
-                        let kind_width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), symbol.kind.label(), c.surface_container_highest, c.on_surface_variant);
-                        widgets::paint_text_clipped(ui, pos2(rect.left() + 52.0 + name_width, rect.center().y), rect.width() - name_width - kind_width - 76.0, &location, widgets::small(), Theme::alpha(fg, 0.65));
-                        if selected && chosen.is_none() && ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)) {
+                        let muted = Theme::alpha(fg, 0.65);
+                        let icon_rect = egui::Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 10.0), egui::Vec2::splat(20.0));
+                        match row {
+                            QuickRow::Type(i) | QuickRow::Member(i) => {
+                                let symbol = if matches!(row, QuickRow::Type(_)) { &quick.types[*i] } else { &quick.members[*i] };
+                                widgets::paint_icon(ui, icon_rect, symbol_icon(symbol.kind), 18.0, if selected { fg } else { c.primary });
+                                let name_width = widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() * 0.45, &symbol.name, widgets::label(), fg);
+                                let kind_width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), symbol.kind.label(), c.surface_container_highest, c.on_surface_variant);
+                                let file = symbol.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                                let location = if symbol.container.is_empty() { format!("{file}:{}", symbol.line) } else { format!("{} · {file}:{}", symbol.container, symbol.line) };
+                                widgets::paint_text_clipped(ui, pos2(rect.left() + 52.0 + name_width, rect.center().y), rect.width() - name_width - kind_width - 76.0, &location, widgets::small(), muted);
+                            }
+                            QuickRow::File(i) => {
+                                let file = &quick.files[*i];
+                                widgets::paint_icon(ui, icon_rect, file_icon(&file.path), 18.0, if selected { fg } else { c.on_surface_variant });
+                                let name_width = widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() * 0.5, &file.name, widgets::label(), fg);
+                                let directory = root.as_ref().and_then(|r| file.path.parent()?.strip_prefix(r).ok()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                                widgets::paint_text_clipped(ui, pos2(rect.left() + 52.0 + name_width, rect.center().y), rect.width() - name_width - 70.0, &directory, widgets::small(), muted);
+                            }
+                            QuickRow::Action(i) => {
+                                let command = quick.actions[*i];
+                                widgets::paint_icon(ui, icon_rect, icons::BOLT, 18.0, if selected { fg } else { c.tertiary });
+                                widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() - 200.0, command.title(), widgets::label(), fg);
+                                let shortcut = self.keymap.label(command);
+                                if !shortcut.is_empty() {
+                                    widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), &shortcut, c.surface_container_highest, c.on_surface);
+                                }
+                            }
+                            QuickRow::Text(i) => {
+                                let hit = &quick.text[*i];
+                                widgets::paint_icon(ui, icon_rect, icons::NOTES, 18.0, if selected { fg } else { c.on_surface_variant });
+                                let location = format!("{}:{}", root.as_ref().and_then(|r| hit.path.strip_prefix(r).ok()).unwrap_or(&hit.path).display(), hit.line);
+                                widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.top() + 12.0), rect.width() - 56.0, &location, widgets::small(), muted);
+                                let line = hit.text.trim();
+                                widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.top() + 28.0), rect.width() - 56.0, line, widgets::mono(12.0), fg);
+                            }
+                            QuickRow::More(tab, count) => {
+                                widgets::paint_icon(ui, icon_rect, if *tab == QuickTab::Text { icons::MANAGE_SEARCH } else { icons::EXPAND_MORE }, 18.0, c.primary);
+                                let text = if *tab == QuickTab::Text { format!("Search “{query}” in the content of every file") } else { format!("Show all {count} {}", tab.title().to_lowercase()) };
+                                widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() - 56.0, &text, widgets::label(), c.primary);
+                            }
+                            QuickRow::Header(..) => {}
+                        }
+                        if selected && moved {
                             ui.scroll_to_rect(rect, None);
                         }
                         if response.clicked() {
-                            chosen = Some(index);
-                        }
-                    }
-                    for (offset, file) in quick.files.iter().enumerate() {
-                        let index = quick.symbols.len() + offset;
-                        let selected = index == quick.selected;
-                        let (rect, response) = widgets::row(ui, th, ("qf", index), 36.0, selected);
-                        let fg = if selected { c.on_secondary_container } else { c.on_surface };
-                        widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(12.0, 8.0), egui::Vec2::splat(20.0)), file_icon(&file.path), 18.0, if selected { fg } else { c.on_surface_variant });
-                        let name_width = widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() * 0.5, &file.name, widgets::label(), fg);
-                        let directory = root.as_ref().and_then(|r| file.path.parent()?.strip_prefix(r).ok()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-                        widgets::paint_text_clipped(ui, pos2(rect.left() + 52.0 + name_width, rect.center().y), rect.width() - name_width - 70.0, &directory, widgets::small(), Theme::alpha(fg, 0.65));
-                        if response.clicked() {
-                            chosen = Some(index);
+                            activate = Some(index);
                         }
                     }
                 });
             });
         });
 
-        if let Some(index) = chosen {
-            if let Some(symbol) = quick.symbols.get(index) {
-                let (path, line, column, length) = (symbol.path.clone(), symbol.line, symbol.column.saturating_sub(1), symbol.name.chars().count());
-                self.open_at(&path, line, column, length);
-                self.explorer.reveal(&path);
-            } else if let Some(file) = quick.files.get(index - quick.symbols.len()) {
-                let path = file.path.clone();
-                self.open_file(&path);
-                self.explorer.reveal(&path);
+        if let Some(tab) = switch_to {
+            quick.tab = tab;
+            quick.selected = 0;
+            quick.focus = true;
+        }
+
+        // ----------------------------------------------------------- activate
+        let mut command: Option<Command> = None;
+        if let Some(index) = activate {
+            match rows[index] {
+                QuickRow::Type(i) | QuickRow::Member(i) => {
+                    let symbol = if matches!(rows[index], QuickRow::Type(_)) { quick.types[i].clone() } else { quick.members[i].clone() };
+                    self.open_at(&symbol.path, symbol.line, symbol.column.saturating_sub(1), symbol.name.chars().count());
+                    self.explorer.reveal(&symbol.path);
+                    keep = false;
+                }
+                QuickRow::File(i) => {
+                    let path = quick.files[i].path.clone();
+                    self.open_file(&path);
+                    self.explorer.reveal(&path);
+                    keep = false;
+                }
+                QuickRow::Text(i) => {
+                    let hit = quick.text[i].clone();
+                    self.open_at(&hit.path, hit.line, hit.column, hit.length);
+                    self.explorer.reveal(&hit.path);
+                    keep = false;
+                }
+                QuickRow::Action(i) => {
+                    command = Some(quick.actions[i]);
+                    keep = false;
+                }
+                QuickRow::More(tab, _) => {
+                    quick.tab = tab;
+                    quick.selected = 0;
+                    quick.focus = true;
+                }
+                QuickRow::Header(..) => {}
             }
-            keep = false;
         }
         if keep {
             self.quick = Some(quick);
         } else if let Some(doc) = self.active_doc() {
             doc.request_focus = true;
+        }
+        if let Some(command) = command {
+            self.run_command(command);
         }
     }
 
@@ -934,7 +1161,6 @@ impl App {
             self.side = match side.as_str() {
                 "search" => Side::Search,
                 "nuget" => Side::NuGet,
-                "sdk" => Side::Sdk,
                 "none" => {
                     self.side_open = false;
                     Side::Explorer
@@ -955,7 +1181,8 @@ impl App {
         if let Some(dialog) = self.startup.dialog.take() {
             self.dialog = match dialog.as_str() {
                 "new" => Some(Dialog::new_project(self)),
-                "settings" => Some(Dialog::Settings),
+                "settings" => Some(Dialog::Settings(self.settings_tab)),
+                other if other.starts_with("settings-") => Some(Dialog::Settings(SettingsTab::from_id(&other["settings-".len()..]))),
                 "resources" => Some(Dialog::resources(&self.missing)),
                 _ => None,
             };

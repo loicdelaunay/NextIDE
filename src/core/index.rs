@@ -220,52 +220,86 @@ impl CodeIndex {
     }
 
     /// File-name search. "usrsvc" matches "UserService.cs": every character in order.
+    /// File-name search with fuzzy ranking (see [`match_score`]). A query containing `/` also
+    /// filters on the folder: `Services/card` finds `Services/Game/CardController.cs`.
     pub fn search_files(&self, root: &Path, query: &str, limit: usize) -> Vec<FileHit> {
+        let query = query.trim().replace('\\', "/");
+        let (folder, name) = match query.rsplit_once('/') {
+            Some((folder, name)) => (Some(folder.trim_matches('/').to_lowercase()), name.to_string()),
+            None => (None, query.clone()),
+        };
+        let name: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+        if name.is_empty() && folder.is_none() {
+            return vec![];
+        }
         let reader = self.db.reader();
-        let Ok(mut statement) = reader.prepare(
-            r"SELECT path, name FROM files
-              WHERE root = ?1 AND name LIKE ?2 ESCAPE '\'
-              ORDER BY (name LIKE ?3 ESCAPE '\') DESC, (name LIKE ?4 ESCAPE '\') DESC, length(name), name
-              LIMIT ?5",
-        ) else {
+        let Ok(mut statement) = reader.prepare(r"SELECT path, name FROM files WHERE root = ?1 AND name LIKE ?2 ESCAPE '\' LIMIT 5000") else {
             return vec![];
         };
-        statement
-            .query_map(params![root.to_string_lossy(), subsequence(query), format!("{}%", escape_like(query)), format!("%{}%", escape_like(query)), limit as i64], |r| {
-                Ok(FileHit { path: PathBuf::from(r.get::<_, String>(0)?), name: r.get(1)? })
-            })
+        let candidates: Vec<FileHit> = statement
+            .query_map(params![root.to_string_lossy(), subsequence(&name)], |r| Ok(FileHit { path: PathBuf::from(r.get::<_, String>(0)?), name: r.get(1)? }))
             .map(|rows| rows.flatten().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let mut scored: Vec<(i32, FileHit)> = candidates
+            .into_iter()
+            .filter(|hit| match &folder {
+                Some(folder) => hit.path.parent().map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase().contains(folder.as_str())).unwrap_or(false),
+                None => true,
+            })
+            .filter_map(|hit| {
+                let stem = hit.name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&hit.name);
+                let score = match_score(&name, stem).max(match_score(&name, &hit.name))?;
+                Some((score, hit))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.len().cmp(&b.1.name.len())).then_with(|| a.1.path.cmp(&b.1.path)));
+        scored.into_iter().take(limit).map(|(_, hit)| hit).collect()
     }
 
+    /// Declaration search with fuzzy ranking. `Type.member` restricts members to a type:
+    /// `Greeter.gr` finds `Greeter.Greet`, `Greeter.` lists every member of `Greeter`.
     pub fn search_symbols(&self, root: &Path, query: &str, limit: usize) -> Vec<SymbolHit> {
+        let query = query.trim();
+        let (container, name) = match query.rsplit_once('.') {
+            Some((container, name)) if !container.trim().is_empty() => (Some(container.trim().to_string()), name.to_string()),
+            _ => (None, query.trim_start_matches('.').to_string()),
+        };
+        let name: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+        if name.is_empty() && container.is_none() {
+            return vec![];
+        }
         let reader = self.db.reader();
         let Ok(mut statement) = reader.prepare(
             r"SELECT s.name, s.kind, s.container, f.path, s.line, s.col
               FROM symbols s JOIN files f ON f.id = s.file_id
-              WHERE f.root = ?1 AND s.name LIKE ?2 ESCAPE '\'
-              ORDER BY (s.name = ?3 COLLATE NOCASE) DESC, (s.name LIKE ?4 ESCAPE '\') DESC,
-                       (s.name LIKE ?5 ESCAPE '\') DESC, (s.kind <= 6) DESC, length(s.name), s.name
-              LIMIT ?6",
+              WHERE f.root = ?1 AND s.name LIKE ?2 ESCAPE '\' AND s.container LIKE ?3 ESCAPE '\'
+              LIMIT 5000",
         ) else {
             return vec![];
         };
-        statement
-            .query_map(
-                params![root.to_string_lossy(), subsequence(query), query, format!("{}%", escape_like(query)), format!("%{}%", escape_like(query)), limit as i64],
-                |r| {
-                    Ok(SymbolHit {
-                        name: r.get(0)?,
-                        kind: SymbolKind::from_u8(r.get::<_, i64>(1)? as u8),
-                        container: r.get(2)?,
-                        path: PathBuf::from(r.get::<_, String>(3)?),
-                        line: r.get::<_, i64>(4)? as usize,
-                        column: r.get::<_, i64>(5)? as usize,
-                    })
-                },
-            )
+        let container_pattern = container.as_deref().map(|c| format!("%{}%", escape_like(c))).unwrap_or_else(|| "%".into());
+        let candidates: Vec<SymbolHit> = statement
+            .query_map(params![root.to_string_lossy(), subsequence(&name), container_pattern], |r| {
+                Ok(SymbolHit {
+                    name: r.get(0)?,
+                    kind: SymbolKind::from_u8(r.get::<_, i64>(1)? as u8),
+                    container: r.get(2)?,
+                    path: PathBuf::from(r.get::<_, String>(3)?),
+                    line: r.get::<_, i64>(4)? as usize,
+                    column: r.get::<_, i64>(5)? as usize,
+                })
+            })
             .map(|rows| rows.flatten().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let mut scored: Vec<(i32, SymbolHit)> = candidates.into_iter().filter_map(|hit| Some((match_score(&name, &hit.name)?, hit))).collect();
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.kind.is_type().cmp(&a.1.kind.is_type()))
+                .then_with(|| a.1.name.len().cmp(&b.1.name.len()))
+                .then_with(|| a.1.name.cmp(&b.1.name))
+                .then_with(|| a.1.path.cmp(&b.1.path))
+        });
+        scored.into_iter().take(limit).map(|(_, hit)| hit).collect()
     }
 
     /// Find in files. The trigram index narrows the candidates to the files that contain
@@ -386,6 +420,94 @@ fn delete(tx: &rusqlite::Transaction, id: i64) -> Res<()> {
     Ok(())
 }
 
+/// How well `query` matches `candidate` (higher is better), or `None` when it does not.
+///
+/// Exact name > prefix > camel humps (`US` → `UserService`, `CaCon` → `CardController`)
+/// > substring > any subsequence (`usrsvc` → `UserService`). Case is ignored for matching;
+/// shorter names win ties.
+pub fn match_score(query: &str, candidate: &str) -> Option<i32> {
+    let query_text = query;
+    let query: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    if query.is_empty() {
+        return Some(0);
+    }
+    let chars: Vec<char> = candidate.chars().collect();
+    let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let length = chars.len() as i32;
+
+    if lower == query {
+        return Some(10_000 - length);
+    }
+    let mut prefix = None;
+    if lower.starts_with(&query) {
+        // Upper-case letters in the query are hump hints: "US" means User·Service more than "Users".
+        let original: Vec<char> = query_text.chars().filter(|c| !c.is_whitespace()).collect();
+        let ignores_hints = original.iter().zip(&chars).any(|(q, c)| q.is_uppercase() && !c.is_uppercase());
+        if !ignores_hints {
+            return Some(8_000 - length);
+        }
+        prefix = Some(5_500 - length);
+    }
+    let boundaries: Vec<usize> = (0..chars.len())
+        .filter(|&i| {
+            i == 0
+                || (chars[i].is_uppercase() && !chars[i - 1].is_uppercase())
+                // End of an acronym: the `C` of `IController`, the `P` of `HTTPParser`.
+                || (chars[i].is_uppercase() && chars.get(i + 1).map(|c| c.is_lowercase()).unwrap_or(false))
+                || (chars[i].is_alphanumeric() && !chars[i - 1].is_alphanumeric())
+                || (chars[i].is_ascii_digit() && !chars[i - 1].is_ascii_digit())
+        })
+        .collect();
+    let original: Vec<char> = query_text.chars().filter(|c| !c.is_whitespace()).collect();
+    if query.len() <= 64 && original.len() == query.len() && humps(&lower, &boundaries, &query, &original, 0, 0) {
+        return Some(6_000 - length);
+    }
+    if prefix.is_some() {
+        return prefix;
+    }
+    if let Some(position) = lower.windows(query.len()).position(|w| w == query.as_slice()) {
+        return Some(5_000 - position as i32 * 10 - length);
+    }
+    let mut next = 0;
+    let mut gaps = 0;
+    let mut last: Option<usize> = None;
+    for (i, c) in lower.iter().enumerate() {
+        if next < query.len() && *c == query[next] {
+            if let Some(previous) = last {
+                gaps += (i - previous - 1) as i32;
+            }
+            last = Some(i);
+            next += 1;
+        }
+    }
+    (next == query.len()).then(|| 2_000 - gaps * 5 - length)
+}
+
+/// Whether the query can be split into pieces that each start a word of the candidate. An
+/// upper-case letter typed in the query must start a piece ("US" is two words, not "Us…").
+fn humps(lower: &[char], boundaries: &[usize], query: &[char], original: &[char], at: usize, from: usize) -> bool {
+    if at == query.len() {
+        return true;
+    }
+    for b in from..boundaries.len() {
+        let start = boundaries[b];
+        let end = boundaries.get(b + 1).copied().unwrap_or(lower.len());
+        let mut matched = 0;
+        while at + matched < query.len() && start + matched < end && lower[start + matched] == query[at + matched] {
+            matched += 1;
+        }
+        for take in (1..=matched).rev() {
+            if original[at + 1..at + take].iter().any(|c| c.is_uppercase()) {
+                continue;
+            }
+            if humps(lower, boundaries, query, original, at + take, b + 1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn escape_like(text: &str) -> String {
     text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
@@ -403,6 +525,22 @@ fn subsequence(query: &str) -> String {
 mod tests {
     use super::*;
     use crate::core::db::tests::TempDir;
+
+    #[test]
+    fn fuzzy_matching_ranks_like_an_ide() {
+        let rank = |query: &str, names: &[&'static str]| {
+            let mut scored: Vec<(i32, &str)> = names.iter().filter_map(|n| Some((match_score(query, n)?, *n))).collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0));
+            scored.into_iter().map(|(_, n)| n).collect::<Vec<_>>()
+        };
+        assert_eq!(rank("cardcontroller", &["CardControllerTests", "CardController", "BorderController"]), ["CardController", "CardControllerTests"]);
+        assert_eq!(rank("controller", &["CardController", "ControllerBase", "IController"]), ["ControllerBase", "IController", "CardController"]);
+        assert_eq!(rank("US", &["UnusedSetting", "UserService", "Users"]), ["UserService", "UnusedSetting", "Users"]);
+        assert_eq!(rank("CaCon", &["CardController", "CacheConfig", "Cancel"]), ["CacheConfig", "CardController"]);
+        assert_eq!(rank("usrsvc", &["UserService", "UserSettings"]), ["UserService"]);
+        assert!(match_score("xyz", "CardController").is_none());
+        assert!(match_score("card ctrl", "CardController").is_some()); // spaces are ignored
+    }
 
     #[test]
     fn index_finds_files_symbols_and_text_and_updates_incrementally() {
@@ -429,6 +567,13 @@ mod tests {
         assert_eq!((register.kind, register.container.as_str(), register.line), (SymbolKind::Method, "App.Services.UserService", 7));
         assert_eq!(index.search_symbols(&root, "Fast", 5)[0].container, "App.Services.UserService.Mode");
         assert_eq!(index.search_symbols(&root, "_retry", 5)[0].kind, SymbolKind::Field);
+        // `Type.member` narrows to one type; `Type.` lists its members.
+        assert_eq!(index.search_symbols(&root, "UserService.reg", 5)[0].name, "RegisterUser");
+        assert!(index.search_symbols(&root, "UserService.", 50).iter().any(|s| s.name == "DisplayName"));
+        assert!(index.search_symbols(&root, "Mode.reg", 5).is_empty());
+        // Folder-qualified file search.
+        assert_eq!(index.search_files(&root, "services/usersvc", 5)[0].name, "UserService.cs");
+        assert!(index.search_files(&root, "nothing/usersvc", 5).is_empty());
 
         let plain = TextSearchOptions::default();
         let hits = index.search_text(&root, "NEEDLE_in_haystack", plain, 100);
