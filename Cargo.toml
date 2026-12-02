@@ -1,6 +1,6 @@
 [package]
 name = "nextide"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "NextIDE — a fast, standalone C# / .NET IDE written in Rust"
 
