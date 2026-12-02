@@ -1,1 +1,948 @@
-pub fn placeholder() {}
+//! Language Server Protocol client (JSON-RPC over stdio) for the C# language server.
+//!
+//! The client never blocks the UI: requests return an id, and everything the server says
+//! comes back as [`LspEvent`]s on a channel that the UI drains once per frame.
+
+use super::build::Severity;
+use super::process::hide_console;
+use super::{Res, err};
+use crossbeam_channel::{Receiver, unbounded};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+// ----------------------------------------------------------------------- URIs
+
+pub fn path_to_uri(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from("file://");
+    if !text.starts_with('/') {
+        uri.push('/'); // Windows drive paths: file:///C:/…
+    }
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => uri.push(byte as char),
+            other => uri.push_str(&format!("%{other:02X}")),
+        }
+    }
+    uri
+}
+
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let mut bytes = Vec::with_capacity(rest.len());
+    let raw = rest.as_bytes();
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] == b'%' && index + 2 < raw.len() && rest.is_char_boundary(index + 1) && rest.is_char_boundary(index + 3) {
+            if let Ok(value) = u8::from_str_radix(&rest[index + 1..index + 3], 16) {
+                bytes.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[index]);
+        index += 1;
+    }
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    // "/C:/dir" → "C:/dir"
+    let drive = text.as_bytes();
+    if drive.len() >= 3 && drive[0] == b'/' && drive[1].is_ascii_alphabetic() && drive[2] == b':' {
+        text.remove(0);
+    }
+    if cfg!(windows) {
+        text = text.replace('/', "\\");
+    }
+    Some(PathBuf::from(text))
+}
+
+// ---------------------------------------------------------------------- models
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LspPosition {
+    pub line: usize,
+    /// UTF-16 code units, as the protocol counts.
+    pub character: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LspRange {
+    pub start: LspPosition,
+    pub end: LspPosition,
+}
+
+fn parse_position(value: &Value) -> LspPosition {
+    LspPosition {
+        line: value.get("line").and_then(Value::as_u64).unwrap_or(0) as usize,
+        character: value.get("character").and_then(Value::as_u64).unwrap_or(0) as usize,
+    }
+}
+
+fn parse_range(value: &Value) -> Option<LspRange> {
+    Some(LspRange { start: parse_position(value.get("start")?), end: parse_position(value.get("end")?) })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LspDiagnostic {
+    pub range: LspRange,
+    pub severity: Severity,
+    pub code: String,
+    pub message: String,
+}
+
+pub fn parse_diagnostics(items: &Value) -> Vec<LspDiagnostic> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some(LspDiagnostic {
+                range: parse_range(item.get("range")?)?,
+                severity: match item.get("severity").and_then(Value::as_u64).unwrap_or(1) {
+                    1 => Severity::Error,
+                    2 => Severity::Warning,
+                    3 => Severity::Info,
+                    _ => Severity::Hint,
+                },
+                code: match item.get("code") {
+                    Some(Value::String(code)) => code.clone(),
+                    Some(Value::Number(code)) => code.to_string(),
+                    _ => String::new(),
+                },
+                message: item.get("message").and_then(Value::as_str).unwrap_or("").to_string(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletionItem {
+    pub label: String,
+    /// LSP CompletionItemKind (2 = method, 7 = class, 10 = property, 14 = keyword…).
+    pub kind: u8,
+    pub detail: String,
+    pub sort_text: String,
+    pub filter_text: String,
+    pub insert_text: String,
+    /// Range the insert text replaces; when absent the identifier before the caret.
+    pub range: Option<LspRange>,
+    pub preselect: bool,
+    /// The raw item, sent back for `completionItem/resolve`.
+    pub raw: Value,
+}
+
+pub fn completion_kind_label(kind: u8) -> &'static str {
+    match kind {
+        2 | 3 => "method",
+        4 => "constructor",
+        5 => "field",
+        6 => "variable",
+        7 => "class",
+        8 => "interface",
+        9 => "namespace",
+        10 => "property",
+        13 => "enum",
+        14 => "keyword",
+        15 => "snippet",
+        20 => "enum member",
+        21 => "constant",
+        22 => "struct",
+        23 => "event",
+        25 => "type parameter",
+        _ => "",
+    }
+}
+
+pub fn parse_completion(result: &Value) -> Vec<CompletionItem> {
+    let (items, defaults) = match result {
+        Value::Array(items) => (items.as_slice(), None),
+        Value::Object(map) => (map.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]), map.get("itemDefaults")),
+        _ => (&[][..], None),
+    };
+    let default_range = defaults.and_then(|d| d.get("editRange")).and_then(|r| parse_range(r).or_else(|| parse_range(r.get("replace")?)));
+    let default_data = defaults.and_then(|d| d.get("data"));
+
+    items
+        .iter()
+        .filter_map(|item| {
+            let label = item.get("label")?.as_str()?.to_string();
+            let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
+            let edit = item.get("textEdit");
+            let insert_text = edit
+                .and_then(|e| e.get("newText"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| text("textEditText"))
+                .or_else(|| text("insertText"))
+                .unwrap_or_else(|| label.clone());
+            let range = edit.and_then(|e| e.get("range").and_then(parse_range).or_else(|| e.get("replace").and_then(parse_range))).or(default_range);
+            let mut raw = item.clone();
+            if raw.get("data").is_none() {
+                if let (Some(data), Some(object)) = (default_data, raw.as_object_mut()) {
+                    object.insert("data".into(), data.clone());
+                }
+            }
+            Some(CompletionItem {
+                kind: item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u8,
+                detail: text("detail")
+                    .or_else(|| item.get("labelDetails").and_then(|d| d.get("description")).and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_default(),
+                sort_text: text("sortText").unwrap_or_else(|| label.clone()),
+                filter_text: text("filterText").unwrap_or_else(|| label.clone()),
+                insert_text,
+                range,
+                preselect: item.get("preselect").and_then(Value::as_bool).unwrap_or(false),
+                raw,
+                label,
+            })
+        })
+        .collect()
+}
+
+/// Hover text with Markdown reduced to plain text (code fences removed).
+pub fn parse_hover(result: &Value) -> Option<String> {
+    fn text_of(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            Value::Object(map) => map.get("value").and_then(Value::as_str).unwrap_or("").to_string(),
+            Value::Array(items) => items.iter().map(text_of).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n"),
+            _ => String::new(),
+        }
+    }
+    let text = text_of(result.get("contents")?);
+    let cleaned = strip_markdown(&text);
+    (!cleaned.trim().is_empty()).then_some(cleaned)
+}
+
+pub fn strip_markdown(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim_start().starts_with("```") {
+            continue;
+        }
+        let mut cleaned = trimmed.replace("&nbsp;", " ").replace("\\.", ".").replace("\\_", "_").replace("\\*", "*").replace("\\<", "<").replace("\\>", ">");
+        for marker in ["**", "__"] {
+            cleaned = cleaned.replace(marker, "");
+        }
+        lines.push(cleaned);
+    }
+    // Collapse runs of blank lines.
+    let mut result = String::new();
+    let mut blank = false;
+    for line in lines {
+        if line.trim().is_empty() {
+            blank = !result.is_empty();
+            continue;
+        }
+        if blank {
+            result.push('\n');
+        }
+        blank = false;
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        result.push_str(&line);
+    }
+    result
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Location {
+    pub path: PathBuf,
+    pub range: LspRange,
+}
+
+/// Accepts `Location`, `Location[]` and `LocationLink[]`.
+pub fn parse_locations(result: &Value) -> Vec<Location> {
+    let one = |value: &Value| -> Option<Location> {
+        let uri = value.get("uri").or(value.get("targetUri"))?.as_str()?;
+        let range = value.get("range").or(value.get("targetSelectionRange")).and_then(parse_range)?;
+        Some(Location { path: uri_to_path(uri)?, range })
+    };
+    match result {
+        Value::Array(items) => items.iter().filter_map(one).collect(),
+        Value::Object(_) => one(result).into_iter().collect(),
+        _ => vec![],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextEdit {
+    pub range: LspRange,
+    pub new_text: String,
+}
+
+pub fn parse_text_edits(result: &Value) -> Vec<TextEdit> {
+    result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|edit| Some(TextEdit { range: parse_range(edit.get("range")?)?, new_text: edit.get("newText")?.as_str()?.to_string() }))
+        .collect()
+}
+
+/// Flattens a `WorkspaceEdit` (both `changes` and `documentChanges` shapes).
+pub fn parse_workspace_edit(result: &Value) -> Vec<(PathBuf, Vec<TextEdit>)> {
+    let mut files: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
+    if let Some(changes) = result.get("changes").and_then(Value::as_object) {
+        for (uri, edits) in changes {
+            if let Some(path) = uri_to_path(uri) {
+                files.push((path, parse_text_edits(edits)));
+            }
+        }
+    }
+    for change in result.get("documentChanges").and_then(Value::as_array).into_iter().flatten() {
+        let Some(uri) = change.get("textDocument").and_then(|d| d.get("uri")).and_then(Value::as_str) else { continue };
+        if let (Some(path), Some(edits)) = (uri_to_path(uri), change.get("edits")) {
+            files.push((path, parse_text_edits(edits)));
+        }
+    }
+    files
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SignatureHelp {
+    pub signatures: Vec<Signature>,
+    pub active_signature: usize,
+    pub active_parameter: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Signature {
+    pub label: String,
+    pub documentation: String,
+    /// Char ranges of each parameter inside `label`.
+    pub parameters: Vec<(usize, usize)>,
+}
+
+pub fn parse_signature_help(result: &Value) -> Option<SignatureHelp> {
+    let doc = |value: Option<&Value>| match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Object(map)) => strip_markdown(map.get("value").and_then(Value::as_str).unwrap_or("")),
+        _ => String::new(),
+    };
+    let signatures: Vec<Signature> = result
+        .get("signatures")?
+        .as_array()?
+        .iter()
+        .filter_map(|signature| {
+            let label = signature.get("label")?.as_str()?.to_string();
+            let parameters = signature
+                .get("parameters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|parameter| match parameter.get("label")? {
+                    Value::Array(offsets) => {
+                        // UTF-16 offsets; identical to char offsets for the BMP text signatures consist of.
+                        Some((offsets.first()?.as_u64()? as usize, offsets.get(1)?.as_u64()? as usize))
+                    }
+                    Value::String(text) => {
+                        let start = label.find(text.as_str())?;
+                        let start_chars = label[..start].chars().count();
+                        Some((start_chars, start_chars + text.chars().count()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            Some(Signature { label, documentation: doc(signature.get("documentation")), parameters })
+        })
+        .collect();
+    if signatures.is_empty() {
+        return None;
+    }
+    let active_signature = result.get("activeSignature").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let active_parameter = result
+        .get("activeParameter")
+        .and_then(Value::as_u64)
+        .or_else(|| result.get("signatures")?.get(active_signature)?.get("activeParameter")?.as_u64())
+        .unwrap_or(0) as usize;
+    Some(SignatureHelp { active_signature: active_signature.min(signatures.len() - 1), active_parameter, signatures })
+}
+
+// ---------------------------------------------------------------------- client
+
+#[derive(Debug, Clone)]
+pub enum LspEvent {
+    /// The server answered `initialize` and the solution was handed over.
+    Initialized,
+    /// Projects are loaded: semantic features are fully available.
+    ProjectsLoaded,
+    Response { id: i64, result: Result<Value, String> },
+    /// Diagnostics of one document from one source (pull identifier or "push").
+    Diagnostics { path: PathBuf, source: String, items: Vec<LspDiagnostic> },
+    /// The server asks for diagnostics to be pulled again (project loaded, config changed).
+    RefreshDiagnostics,
+    Status(String),
+    Log(String),
+    Exited,
+}
+
+struct Shared {
+    stdin: Mutex<ChildStdin>,
+    /// Messages queued until the server answered `initialize`.
+    outbox: Mutex<Option<Vec<Value>>>,
+    diagnostic_sources: Mutex<Vec<String>>,
+    pulls: Mutex<HashMap<i64, (PathBuf, String)>>,
+    next_id: AtomicI64,
+}
+
+impl Shared {
+    fn write(&self, message: &Value) {
+        let body = message.to_string();
+        let mut stdin = self.stdin.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body);
+        let _ = stdin.flush();
+    }
+
+    fn send(&self, message: Value) {
+        let mut outbox = self.outbox.lock().unwrap_or_else(|p| p.into_inner());
+        match outbox.as_mut() {
+            Some(queue) => queue.push(message),
+            None => {
+                drop(outbox);
+                self.write(&message);
+            }
+        }
+    }
+}
+
+pub struct LspClient {
+    shared: Arc<Shared>,
+    child: Mutex<Child>,
+    pub events: Receiver<LspEvent>,
+    versions: Mutex<HashMap<PathBuf, i64>>,
+}
+
+pub struct LspLaunch<'a> {
+    pub program: &'a Path,
+    pub args: &'a [String],
+    pub env: &'a HashMap<String, String>,
+    pub root: &'a Path,
+    /// A .sln/.slnx file to load, else the individual projects.
+    pub solution: Option<&'a Path>,
+    pub projects: &'a [PathBuf],
+}
+
+impl LspClient {
+    /// Starts the server and begins the handshake. `wake` is called (from a background
+    /// thread) whenever new events are available.
+    pub fn start(launch: LspLaunch, wake: impl Fn() + Send + Sync + 'static) -> Res<Self> {
+        let mut command = Command::new(launch.program);
+        command.args(launch.args).envs(launch.env).current_dir(launch.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        hide_console(&mut command);
+        let mut child = command.spawn().map_err(|e| format!("Could not start the language server: {e}"))?;
+        let stdin = child.stdin.take().ok_or("no stdin")?;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stderr = child.stderr.take().ok_or("no stderr")?;
+
+        let (sender, events) = unbounded::<LspEvent>();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let shared = Arc::new(Shared {
+            stdin: Mutex::new(stdin),
+            outbox: Mutex::new(Some(Vec::new())),
+            diagnostic_sources: Mutex::new(Vec::new()),
+            pulls: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(2),
+        });
+
+        // Handshake: `initialize` is id 1; everything else waits in the outbox.
+        let root_uri = path_to_uri(launch.root);
+        shared.write(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "processId": std::process::id(),
+                "clientInfo": { "name": "NextIDE", "version": env!("CARGO_PKG_VERSION") },
+                "rootUri": root_uri,
+                "workspaceFolders": [{ "uri": root_uri, "name": launch.root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace") }],
+                "capabilities": {
+                    "workspace": {
+                        "configuration": true,
+                        "workspaceFolders": true,
+                        "diagnostics": { "refreshSupport": true },
+                    },
+                    "textDocument": {
+                        "synchronization": { "didSave": true, "dynamicRegistration": false },
+                        "completion": {
+                            "contextSupport": true,
+                            "completionItem": {
+                                "snippetSupport": false,
+                                "documentationFormat": ["plaintext", "markdown"],
+                                "labelDetailsSupport": true,
+                                "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits", "textEdit"] },
+                            },
+                            "completionList": { "itemDefaults": ["editRange", "commitCharacters", "data"] },
+                        },
+                        "hover": { "contentFormat": ["markdown", "plaintext"] },
+                        "signatureHelp": { "signatureInformation": { "documentationFormat": ["plaintext", "markdown"], "parameterInformation": { "labelOffsetSupport": true }, "activeParameterSupport": true } },
+                        "definition": { "linkSupport": false },
+                        "references": {},
+                        "rename": { "prepareSupport": false },
+                        "formatting": {},
+                        "diagnostic": { "dynamicRegistration": true, "relatedDocumentSupport": false },
+                        "publishDiagnostics": { "relatedInformation": false },
+                    },
+                    "window": { "workDoneProgress": true },
+                },
+            },
+        }));
+
+        let open_message = match launch.solution {
+            Some(solution) => json!({ "jsonrpc": "2.0", "method": "solution/open", "params": { "solution": path_to_uri(solution) } }),
+            None => json!({ "jsonrpc": "2.0", "method": "project/open", "params": { "projects": launch.projects.iter().map(|p| path_to_uri(p)).collect::<Vec<_>>() } }),
+        };
+
+        // stderr → log
+        {
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let _ = sender.send(LspEvent::Log(line));
+                }
+            });
+        }
+
+        // stdout → events
+        {
+            let shared = shared.clone();
+            let wake = wake.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                while let Some(message) = read_message(&mut reader) {
+                    for event in dispatch(&shared, &message, &open_message) {
+                        let _ = sender.send(event);
+                    }
+                    wake();
+                }
+                let _ = sender.send(LspEvent::Exited);
+                wake();
+            });
+        }
+
+        Ok(Self { shared, child: Mutex::new(child), events, versions: Mutex::new(HashMap::new()) })
+    }
+
+    pub fn request(&self, method: &str, params: Value) -> i64 {
+        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        self.shared.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
+    pub fn notify(&self, method: &str, params: Value) {
+        self.shared.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    // ------------------------------------------------------- document lifecycle
+
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.versions.lock().unwrap_or_else(|p| p.into_inner()).contains_key(path)
+    }
+
+    /// Opens the document, or pushes its new full text when it is already open.
+    pub fn sync(&self, path: &Path, text: &str) {
+        let uri = path_to_uri(path);
+        let mut versions = self.versions.lock().unwrap_or_else(|p| p.into_inner());
+        match versions.get_mut(path) {
+            None => {
+                versions.insert(path.to_path_buf(), 1);
+                self.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": "csharp", "version": 1, "text": text } }));
+            }
+            Some(version) => {
+                *version += 1;
+                self.notify("textDocument/didChange", json!({ "textDocument": { "uri": uri, "version": *version }, "contentChanges": [{ "text": text }] }));
+            }
+        }
+    }
+
+    pub fn did_save(&self, path: &Path) {
+        if self.is_open(path) {
+            self.notify("textDocument/didSave", json!({ "textDocument": { "uri": path_to_uri(path) } }));
+        }
+    }
+
+    pub fn close(&self, path: &Path) {
+        if self.versions.lock().unwrap_or_else(|p| p.into_inner()).remove(path).is_some() {
+            self.notify("textDocument/didClose", json!({ "textDocument": { "uri": path_to_uri(path) } }));
+        }
+    }
+
+    /// Tells the server that files changed on disk outside of open editors.
+    pub fn files_changed(&self, paths: &[PathBuf]) {
+        let changes: Vec<Value> = paths.iter().map(|p| json!({ "uri": path_to_uri(p), "type": if p.exists() { 2 } else { 3 } })).collect();
+        self.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+    }
+
+    /// Asks every diagnostic source the server registered for fresh diagnostics.
+    pub fn pull_diagnostics(&self, path: &Path) {
+        let sources = self.shared.diagnostic_sources.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        for source in sources {
+            let mut params = json!({ "textDocument": { "uri": path_to_uri(path) } });
+            if !source.is_empty() {
+                params["identifier"] = json!(source);
+            }
+            let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+            self.shared.pulls.lock().unwrap_or_else(|p| p.into_inner()).insert(id, (path.to_path_buf(), source));
+            self.shared.send(json!({ "jsonrpc": "2.0", "id": id, "method": "textDocument/diagnostic", "params": params }));
+        }
+    }
+
+    // ------------------------------------------------------------ feature calls
+
+    fn position_params(path: &Path, position: LspPosition) -> Value {
+        json!({ "textDocument": { "uri": path_to_uri(path) }, "position": { "line": position.line, "character": position.character } })
+    }
+
+    pub fn completion(&self, path: &Path, position: LspPosition, trigger: Option<char>) -> i64 {
+        let mut params = Self::position_params(path, position);
+        params["context"] = match trigger {
+            Some(c) => json!({ "triggerKind": 2, "triggerCharacter": c.to_string() }),
+            None => json!({ "triggerKind": 1 }),
+        };
+        self.request("textDocument/completion", params)
+    }
+
+    pub fn resolve_completion(&self, item: &Value) -> i64 {
+        self.request("completionItem/resolve", item.clone())
+    }
+
+    pub fn hover(&self, path: &Path, position: LspPosition) -> i64 {
+        self.request("textDocument/hover", Self::position_params(path, position))
+    }
+
+    pub fn signature_help(&self, path: &Path, position: LspPosition) -> i64 {
+        self.request("textDocument/signatureHelp", Self::position_params(path, position))
+    }
+
+    pub fn definition(&self, path: &Path, position: LspPosition) -> i64 {
+        self.request("textDocument/definition", Self::position_params(path, position))
+    }
+
+    pub fn references(&self, path: &Path, position: LspPosition) -> i64 {
+        let mut params = Self::position_params(path, position);
+        params["context"] = json!({ "includeDeclaration": true });
+        self.request("textDocument/references", params)
+    }
+
+    pub fn rename(&self, path: &Path, position: LspPosition, new_name: &str) -> i64 {
+        let mut params = Self::position_params(path, position);
+        params["newName"] = json!(new_name);
+        self.request("textDocument/rename", params)
+    }
+
+    pub fn formatting(&self, path: &Path) -> i64 {
+        self.request("textDocument/formatting", json!({ "textDocument": { "uri": path_to_uri(path) }, "options": { "tabSize": 4, "insertSpaces": true } }))
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        let mut child = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if matches!(child.try_wait(), Ok(None)) {
+            super::process::kill_tree(child.id());
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+    }
+}
+
+impl Drop for LspClient {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn read_message(reader: &mut impl BufRead) -> Option<Value> {
+    let mut length = 0usize;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).ok()? == 0 {
+            return None;
+        }
+        let header = header.trim_end();
+        if header.is_empty() {
+            if length > 0 {
+                break;
+            }
+            continue;
+        }
+        if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().ok()?;
+        }
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).map_err(err).ok()?;
+    serde_json::from_slice(&body).ok().or(Some(Value::Null))
+}
+
+/// Handles one message from the server; returns the events it produces for the UI.
+fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEvent> {
+    let id = message.get("id");
+    let method = message.get("method").and_then(Value::as_str);
+    let params = message.get("params").unwrap_or(&Value::Null);
+
+    match (id, method) {
+        // Server → client request: always answer, the server blocks on some of them.
+        (Some(id), Some(method)) => {
+            let mut events = Vec::new();
+            let result = match method {
+                "client/registerCapability" => {
+                    let mut sources = shared.diagnostic_sources.lock().unwrap_or_else(|p| p.into_inner());
+                    for registration in params.get("registrations").and_then(Value::as_array).into_iter().flatten() {
+                        if registration.get("method").and_then(Value::as_str) == Some("textDocument/diagnostic") {
+                            let source = registration.get("registerOptions").and_then(|o| o.get("identifier")).and_then(Value::as_str).unwrap_or("").to_string();
+                            if !sources.contains(&source) {
+                                sources.push(source);
+                                events.push(LspEvent::RefreshDiagnostics);
+                            }
+                        }
+                    }
+                    Value::Null
+                }
+                "workspace/configuration" => {
+                    let count = params.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+                    Value::Array(vec![Value::Null; count])
+                }
+                "workspace/diagnostic/refresh" => {
+                    events.push(LspEvent::RefreshDiagnostics);
+                    Value::Null
+                }
+                _ => Value::Null,
+            };
+            shared.write(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+            events
+        }
+
+        // Response to one of our requests.
+        (Some(id), None) => {
+            let id = id.as_i64().unwrap_or(-1);
+            let result = match message.get("error") {
+                Some(error) => Err(error.get("message").and_then(Value::as_str).unwrap_or("request failed").to_string()),
+                None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+            };
+
+            if id == 1 {
+                // `initialize` answered: finish the handshake and release the queue.
+                let capabilities = result.as_ref().ok().and_then(|r| r.get("capabilities")).cloned().unwrap_or(Value::Null);
+                if let Some(provider) = capabilities.get("diagnosticProvider").filter(|p| !p.is_null()) {
+                    let source = provider.get("identifier").and_then(Value::as_str).unwrap_or("").to_string();
+                    let mut sources = shared.diagnostic_sources.lock().unwrap_or_else(|p| p.into_inner());
+                    if !sources.contains(&source) {
+                        sources.push(source);
+                    }
+                }
+                shared.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+                shared.write(open_message);
+                let queued = shared.outbox.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap_or_default();
+                for message in queued {
+                    shared.write(&message);
+                }
+                return vec![LspEvent::Initialized];
+            }
+
+            if let Some((path, source)) = shared.pulls.lock().unwrap_or_else(|p| p.into_inner()).remove(&id) {
+                return match result {
+                    // "unchanged" reports carry no items: keep what we have.
+                    Ok(report) if report.get("kind").and_then(Value::as_str) != Some("unchanged") => {
+                        vec![LspEvent::Diagnostics { path, source, items: parse_diagnostics(report.get("items").unwrap_or(&Value::Null)) }]
+                    }
+                    _ => vec![],
+                };
+            }
+            vec![LspEvent::Response { id, result }]
+        }
+
+        // Notification.
+        (None, Some(method)) => match method {
+            "textDocument/publishDiagnostics" => params
+                .get("uri")
+                .and_then(Value::as_str)
+                .and_then(uri_to_path)
+                .map(|path| vec![LspEvent::Diagnostics { path, source: "push".into(), items: parse_diagnostics(params.get("diagnostics").unwrap_or(&Value::Null)) }])
+                .unwrap_or_default(),
+            "workspace/projectInitializationComplete" => vec![LspEvent::ProjectsLoaded],
+            "window/logMessage" | "window/showMessage" => {
+                vec![LspEvent::Log(params.get("message").and_then(Value::as_str).unwrap_or("").to_string())]
+            }
+            "$/progress" => {
+                let value = params.get("value").unwrap_or(&Value::Null);
+                let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or("");
+                match text("kind") {
+                    "end" => vec![LspEvent::Status(String::new())],
+                    _ => {
+                        let status = [text("title"), text("message")].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
+                        if status.is_empty() { vec![] } else { vec![LspEvent::Status(status)] }
+                    }
+                }
+            }
+            _ => vec![],
+        },
+        (None, None) => vec![],
+    }
+}
+
+/// Applies LSP text edits to a text, given a converter from LSP positions to char indices.
+/// Edits are applied back to front so earlier offsets stay valid.
+pub fn apply_text_edits(buffer: &mut super::buffer::Buffer, edits: &[TextEdit]) {
+    let mut resolved: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|edit| {
+            let start = buffer.from_lsp(edit.range.start.line, edit.range.start.character);
+            let end = buffer.from_lsp(edit.range.end.line, edit.range.end.character);
+            (start, end.max(start), edit.new_text.as_str())
+        })
+        .collect();
+    resolved.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    for (start, end, text) in resolved {
+        buffer.replace(start..end, text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uris_round_trip() {
+        let path = Path::new("/home/dev/My Project/Ünïcode#1/Program.cs");
+        let uri = path_to_uri(path);
+        assert_eq!(uri, "file:///home/dev/My%20Project/%C3%9Cn%C3%AFcode%231/Program.cs");
+        assert_eq!(uri_to_path(&uri).unwrap(), path);
+        let windows = uri_to_path("file:///c%3A/Users/dev/App/Program.cs").unwrap();
+        assert!(windows.to_string_lossy().replace('\\', "/").ends_with("c:/Users/dev/App/Program.cs"));
+        assert_eq!(path_to_uri(Path::new("C:\\src\\App.cs")), "file:///C:/src/App.cs");
+        assert!(uri_to_path("untitled:Untitled-1").is_none());
+    }
+
+    #[test]
+    fn completion_lists_use_item_defaults() {
+        let result = json!({
+            "isIncomplete": false,
+            "itemDefaults": { "editRange": { "start": { "line": 3, "character": 8 }, "end": { "line": 3, "character": 10 } }, "data": { "resultId": 7 } },
+            "items": [
+                { "label": "Greet", "kind": 2, "sortText": "Greet", "labelDetails": { "description": "string" } },
+                { "label": "ToString", "kind": 2, "textEditText": "ToString", "preselect": true, "data": { "own": true } },
+                { "label": "override Equals", "kind": 2, "textEdit": { "newText": "public override bool Equals(object? obj)", "range": { "start": { "line": 3, "character": 0 }, "end": { "line": 3, "character": 10 } } } },
+            ],
+        });
+        let items = parse_completion(&result);
+        assert_eq!(items.len(), 3);
+        assert_eq!((items[0].label.as_str(), items[0].insert_text.as_str(), items[0].detail.as_str()), ("Greet", "Greet", "string"));
+        assert_eq!(items[0].range.unwrap().start, LspPosition { line: 3, character: 8 });
+        assert_eq!(items[0].raw["data"]["resultId"], 7); // default data attached for resolve
+        assert!(items[1].preselect);
+        assert_eq!(items[1].raw["data"]["own"], true);
+        assert_eq!(items[2].range.unwrap().start.character, 0);
+        assert!(items[2].insert_text.starts_with("public override"));
+        assert_eq!(completion_kind_label(items[0].kind), "method");
+        assert_eq!(parse_completion(&json!([{ "label": "x" }])).len(), 1);
+        assert!(parse_completion(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn hover_markdown_becomes_plain_text() {
+        let result = json!({ "contents": { "kind": "markdown", "value": "```csharp\nstring Greeter.Greet()\n```\n\n\nBuilds the **greeting**\\.\n" } });
+        assert_eq!(parse_hover(&result).unwrap(), "string Greeter.Greet()\n\nBuilds the greeting.");
+        assert!(parse_hover(&json!({ "contents": "" })).is_none());
+        assert!(parse_hover(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn locations_and_workspace_edits_are_flattened() {
+        let range = json!({ "start": { "line": 5, "character": 18 }, "end": { "line": 5, "character": 23 } });
+        let single = json!({ "uri": "file:///src/Greeter.cs", "range": range });
+        assert_eq!(parse_locations(&single)[0].path, Path::new("/src/Greeter.cs"));
+        let links = json!([{ "targetUri": "file:///src/A.cs", "targetRange": range, "targetSelectionRange": range }, { "uri": "file:///src/B.cs", "range": range }]);
+        assert_eq!(parse_locations(&links).iter().map(|l| l.path.to_string_lossy().to_string()).collect::<Vec<_>>(), ["/src/A.cs", "/src/B.cs"]);
+        assert!(parse_locations(&Value::Null).is_empty());
+
+        let edit = json!({
+            "changes": { "file:///src/A.cs": [{ "range": range, "newText": "SayHello" }] },
+            "documentChanges": [{ "textDocument": { "uri": "file:///src/B.cs", "version": 3 }, "edits": [{ "range": range, "newText": "SayHello" }, { "range": range, "newText": "x" }] }],
+        });
+        let files = parse_workspace_edit(&edit);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].1.len(), 2);
+    }
+
+    #[test]
+    fn text_edits_apply_back_to_front() {
+        let mut buffer = super::super::buffer::Buffer::from_text("class   Messy{\nvoid M( ){}\n}");
+        let edit = |l1, c1, l2, c2, text: &str| TextEdit {
+            range: LspRange { start: LspPosition { line: l1, character: c1 }, end: LspPosition { line: l2, character: c2 } },
+            new_text: text.into(),
+        };
+        apply_text_edits(&mut buffer, &[edit(0, 5, 0, 8, " "), edit(0, 13, 0, 13, "\n"), edit(1, 0, 1, 0, "    "), edit(1, 7, 1, 8, "")]);
+        assert_eq!(buffer.text(), "class Messy\n{\n    void M(){}\n}");
+    }
+
+    #[test]
+    fn signature_help_is_parsed() {
+        let result = json!({
+            "signatures": [
+                { "label": "int Calculator.Add(int left, int right)", "documentation": { "kind": "markdown", "value": "Adds two numbers\\." }, "parameters": [{ "label": [19, 27] }, { "label": "int right" }] },
+                { "label": "int Calculator.Add(int a, int b, int c)", "parameters": [] },
+            ],
+            "activeSignature": 0,
+            "activeParameter": 1,
+        });
+        let help = parse_signature_help(&result).unwrap();
+        assert_eq!((help.signatures.len(), help.active_parameter), (2, 1));
+        assert_eq!(help.signatures[0].documentation, "Adds two numbers.");
+        assert_eq!(help.signatures[0].parameters, [(19, 27), (29, 38)]);
+        assert!(parse_signature_help(&json!({ "signatures": [] })).is_none());
+    }
+
+    #[test]
+    fn server_requests_are_answered_and_diagnostics_routed() {
+        // A fake server process is not needed to test dispatch: use `cat`-less plumbing with a real pipe.
+        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "cat" }).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let shared = Shared {
+            stdin: Mutex::new(child.stdin.take().unwrap()),
+            outbox: Mutex::new(Some(vec![json!({ "queued": true })])),
+            diagnostic_sources: Mutex::new(vec![]),
+            pulls: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(2),
+        };
+        let open = json!({ "jsonrpc": "2.0", "method": "solution/open", "params": {} });
+
+        // initialize response → Initialized, queue flushed.
+        let events = dispatch(&shared, &json!({ "id": 1, "result": { "capabilities": { "diagnosticProvider": { "identifier": "syntax" } } } }), &open);
+        assert!(matches!(events[..], [LspEvent::Initialized]));
+        assert!(shared.outbox.lock().unwrap().is_none());
+
+        // Dynamic registration of another diagnostic source.
+        let events = dispatch(&shared, &json!({ "id": 9, "method": "client/registerCapability", "params": { "registrations": [
+            { "id": "a", "method": "textDocument/diagnostic", "registerOptions": { "identifier": "DocumentCompilerSemantic" } },
+            { "id": "b", "method": "workspace/didChangeWatchedFiles" },
+        ]}}), &open);
+        assert!(matches!(events[..], [LspEvent::RefreshDiagnostics]));
+        assert_eq!(*shared.diagnostic_sources.lock().unwrap(), ["syntax", "DocumentCompilerSemantic"]);
+
+        // Pull response routed to its document and source.
+        shared.pulls.lock().unwrap().insert(42, (PathBuf::from("/src/A.cs"), "syntax".into()));
+        let report = json!({ "id": 42, "result": { "kind": "full", "items": [{ "range": { "start": { "line": 5, "character": 18 }, "end": { "line": 5, "character": 22 } }, "severity": 1, "code": "CS0103", "message": "The name 'totl' does not exist" }] } });
+        match &dispatch(&shared, &report, &open)[..] {
+            [LspEvent::Diagnostics { path, source, items }] => {
+                assert_eq!((path.as_path(), source.as_str(), items.len()), (Path::new("/src/A.cs"), "syntax", 1));
+                assert_eq!((items[0].severity, items[0].code.as_str(), items[0].range.start.line), (Severity::Error, "CS0103", 5));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // Plain responses, errors and notifications.
+        assert!(matches!(&dispatch(&shared, &json!({ "id": 7, "result": [] }), &open)[..], [LspEvent::Response { id: 7, result: Ok(_) }]));
+        assert!(matches!(&dispatch(&shared, &json!({ "id": 8, "error": { "code": -32603, "message": "boom" } }), &open)[..], [LspEvent::Response { id: 8, result: Err(e) }] if e == "boom"));
+        assert!(matches!(dispatch(&shared, &json!({ "method": "workspace/projectInitializationComplete" }), &open)[..], [LspEvent::ProjectsLoaded]));
+        assert!(matches!(&dispatch(&shared, &json!({ "method": "$/progress", "params": { "token": "t", "value": { "kind": "begin", "title": "Loading", "message": "Demo.sln" } } }), &open)[..], [LspEvent::Status(s)] if s == "Loading — Demo.sln"));
+
+        drop(shared);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}

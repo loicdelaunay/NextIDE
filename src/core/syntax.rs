@@ -219,7 +219,8 @@ impl Syntax {
             }
             spans.push((range, token, matched.pattern_index));
         }
-        flatten(spans)
+        let window = bytes.start.min(rope.len_bytes())..bytes.end.min(rope.len_bytes());
+        flatten(spans, window)
     }
 
     /// Declarations in the document (C# only), in source order.
@@ -233,28 +234,29 @@ impl Syntax {
     }
 }
 
-/// Resolves overlaps: inner (smaller) spans win over the spans that contain them, and for
-/// identical spans the pattern declared last wins.
-fn flatten(mut spans: Vec<(Range<usize>, Token, usize)>) -> Vec<(Range<usize>, Token)> {
-    spans.sort_by(|a, b| a.0.start.cmp(&b.0.start).then(b.0.end.cmp(&a.0.end)).then(a.2.cmp(&b.2)));
-    let mut result: Vec<(Range<usize>, Token)> = Vec::with_capacity(spans.len());
+/// Resolves overlaps by painting: wider spans first, so inner (more specific) spans win
+/// over the ones that contain them, and for identical spans the pattern declared last wins.
+/// The window is the visible byte range, so this stays proportional to what is on screen.
+fn flatten(mut spans: Vec<(Range<usize>, Token, usize)>, window: Range<usize>) -> Vec<(Range<usize>, Token)> {
+    if window.is_empty() {
+        return vec![];
+    }
+    spans.sort_by(|a, b| (b.0.end - b.0.start).cmp(&(a.0.end - a.0.start)).then(a.2.cmp(&b.2)));
+    let mut cells: Vec<Option<Token>> = vec![None; window.end - window.start];
     for (range, token, _) in spans {
-        match result.last_mut() {
-            Some((last, last_token)) if *last == range => *last_token = token,
-            Some((last, last_token)) if range.start < last.end => {
-                // Nested inside the previous span: split the outer one around it.
-                let (outer, outer_token) = (last.clone(), *last_token);
-                last.end = range.start;
-                let tail = range.end..outer.end;
-                if last.is_empty() {
-                    result.pop();
-                }
-                result.push((range, token));
-                if tail.start < tail.end {
-                    result.push((tail, outer_token));
-                }
+        let start = range.start.max(window.start) - window.start;
+        let end = range.end.min(window.end) - window.start;
+        cells[start..end].fill(Some(token));
+    }
+
+    let mut result = Vec::new();
+    let mut run_start = 0;
+    for index in 1..=cells.len() {
+        if index == cells.len() || cells[index] != cells[run_start] {
+            if let Some(token) = cells[run_start] {
+                result.push((window.start + run_start..window.start + index, token));
             }
-            _ => result.push((range, token)),
+            run_start = index;
         }
     }
     result
