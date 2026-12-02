@@ -5,6 +5,7 @@ use super::theme::Theme;
 use super::widgets;
 use crate::core::paths::is_ignored_dir;
 use crate::core::project::{Project, ProjectKind, Solution, SolutionSource};
+use crate::core::toolchain::Toolchain;
 use egui::{Align2, Color32, Sense, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,17 +61,17 @@ pub struct Explorer {
 
 pub fn file_icon(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-        "cs" | "csx" | "fs" | "vb" => icons::CODE,
+        "cs" | "csx" | "fs" | "vb" | "rs" | "go" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" | "inl" | "ixx" | "py" => icons::CODE,
         "razor" | "cshtml" | "html" | "htm" => icons::WEB,
-        "json" => icons::DATA_OBJECT,
+        "json" | "jsonc" => icons::DATA_OBJECT,
         "csproj" | "fsproj" | "vbproj" | "props" | "targets" | "sln" | "slnx" => icons::SETTINGS,
         "xml" | "xaml" | "axaml" | "config" | "resx" => icons::CODE_BLOCKS,
         "md" | "txt" => icons::ARTICLE,
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" => icons::IMAGE,
         "css" | "scss" => icons::STYLE,
-        "js" | "ts" => icons::JAVASCRIPT,
+        "js" | "ts" | "mjs" | "cjs" | "jsx" | "tsx" | "mts" | "cts" => icons::JAVASCRIPT,
         "sql" | "db" => icons::DATABASE,
-        "yml" | "yaml" | "toml" | "ini" | "editorconfig" => icons::TUNE,
+        "yml" | "yaml" | "toml" | "ini" | "editorconfig" | "lock" | "mod" | "sum" | "cmake" => icons::TUNE,
         _ => icons::DESCRIPTION,
     }
 }
@@ -86,6 +87,10 @@ pub fn project_icon(kind: ProjectKind) -> &'static str {
         ProjectKind::Test => icons::SCIENCE,
         ProjectKind::Desktop => icons::DESKTOP_WINDOWS,
         ProjectKind::Other => icons::WIDGETS,
+        ProjectKind::Native(Toolchain::Rust) => icons::SETTINGS_SUGGEST,
+        ProjectKind::Native(Toolchain::Go) => icons::ROCKET_LAUNCH,
+        ProjectKind::Native(Toolchain::Node) => icons::JAVASCRIPT,
+        ProjectKind::Native(Toolchain::Cpp) => icons::MEMORY,
     }
 }
 
@@ -271,7 +276,7 @@ impl Explorer {
                     RowKind::VirtualFolder => (if row.expanded { icons::FOLDER_OPEN } else { icons::FOLDER }, c.tertiary),
                     RowKind::Project(_) => (project.map(|p| project_icon(p.kind)).unwrap_or(icons::WIDGETS), c.primary),
                     RowKind::Dir => (if row.expanded { icons::FOLDER_OPEN } else { icons::FOLDER }, c.on_surface_variant),
-                    RowKind::File => (file_icon(&row.path), if row.label.ends_with(".cs") { c.primary } else { c.on_surface_variant }),
+                    RowKind::File => (file_icon(&row.path), if file_icon(&row.path) == icons::CODE { c.primary } else { c.on_surface_variant }),
                 };
                 ui.painter().text(pos2(x + 9.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(17.0), if selected { fg } else { glyph_color });
                 x += 24.0;

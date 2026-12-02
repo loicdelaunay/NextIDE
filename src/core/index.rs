@@ -16,7 +16,9 @@ const MAX_INDEXED_SIZE: u64 = 2 * 1024 * 1024;
 const TEXT_EXTENSIONS: &[&str] = &[
     "cs", "csx", "razor", "cshtml", "xaml", "axaml", "csproj", "fsproj", "vbproj", "props", "targets", "sln", "slnx", "json", "xml",
     "config", "resx", "md", "txt", "yml", "yaml", "css", "scss", "js", "ts", "html", "htm", "sql", "editorconfig", "gitignore", "http",
-    "proto", "sh", "ps1", "cmd", "bat", "fs", "vb", "toml", "ini", "env", "plist", "manifest", "svg",
+    "proto", "sh", "ps1", "cmd", "bat", "fs", "vb", "toml", "ini", "env", "plist", "manifest", "svg", "jsonc", "rs", "go", "mod", "sum",
+    "mjs", "cjs", "jsx", "mts", "cts", "tsx", "vue", "svelte", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "ipp", "inl", "ixx",
+    "cppm", "cmake", "py", "lock", "vcxproj", "filters", "gradle", "kt", "java", "swift", "less",
 ];
 
 pub fn is_text_file(path: &Path) -> bool {
@@ -24,7 +26,8 @@ pub fn is_text_file(path: &Path) -> bool {
         Some(extension) => TEXT_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()),
         None => matches!(
             path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-            "Dockerfile" | "Makefile" | "LICENSE" | "README" | ".editorconfig" | ".gitignore" | ".gitattributes"
+            "Dockerfile" | "Makefile" | "LICENSE" | "README" | ".editorconfig" | ".gitignore" | ".gitattributes" | ".clang-format" | ".clangd"
+                | ".npmrc" | ".nvmrc" | ".prettierrc" | ".eslintrc" | ".babelrc" | "CMakeLists.txt" | "go.work"
         ),
     }
 }
@@ -106,9 +109,7 @@ fn prepare(path: &Path, mtime: i64, size: u64) -> Prepared {
     }
     let Ok(bytes) = std::fs::read(path) else { return prepared };
     let content = String::from_utf8_lossy(&bytes).into_owned();
-    if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("cs")).unwrap_or(false) {
-        prepared.symbols = syntax::extract_symbols(&content);
-    }
+    prepared.symbols = syntax::extract_symbols(syntax::Language::from_path(path), &content);
     prepared.content = Some(content);
     prepared
 }

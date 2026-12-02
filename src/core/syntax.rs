@@ -14,17 +14,42 @@ pub enum Language {
     CSharp,
     Json,
     Xml,
+    Yaml,
+    Toml,
+    Rust,
+    Go,
+    JavaScript,
+    TypeScript,
+    Tsx,
+    C,
+    Cpp,
     Plain,
 }
 
 impl Language {
     pub fn from_path(path: &Path) -> Self {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+        match name.as_str() {
+            "cargo.lock" | "pipfile" | "poetry.lock" => return Self::Toml,
+            ".babelrc" | ".eslintrc" | ".prettierrc" | "tsconfig.json" | "jsconfig.json" => return Self::Json,
+            ".clang-format" | ".clang-tidy" | ".clangd" => return Self::Yaml,
+            _ => {}
+        }
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         match extension.as_str() {
             "cs" | "csx" => Self::CSharp,
-            "json" => Self::Json,
-            "xml" | "csproj" | "fsproj" | "vbproj" | "props" | "targets" | "xaml" | "axaml" | "resx" | "config" | "slnx" | "manifest"
-            | "nuspec" | "svg" | "plist" | "appxmanifest" => Self::Xml,
+            "json" | "jsonc" | "json5" | "code-workspace" => Self::Json,
+            "xml" | "csproj" | "fsproj" | "vbproj" | "vcxproj" | "props" | "targets" | "xaml" | "axaml" | "resx" | "config" | "slnx"
+            | "manifest" | "nuspec" | "svg" | "plist" | "appxmanifest" => Self::Xml,
+            "yaml" | "yml" => Self::Yaml,
+            "toml" => Self::Toml,
+            "rs" => Self::Rust,
+            "go" => Self::Go,
+            "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
+            "ts" | "mts" | "cts" => Self::TypeScript,
+            "tsx" => Self::Tsx,
+            "c" => Self::C,
+            "cpp" | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "inl" | "ixx" | "cppm" | "tpp" => Self::Cpp,
             _ => Self::Plain,
         }
     }
@@ -34,14 +59,76 @@ impl Language {
             Self::CSharp => "C#",
             Self::Json => "JSON",
             Self::Xml => "XML",
+            Self::Yaml => "YAML",
+            Self::Toml => "TOML",
+            Self::Rust => "Rust",
+            Self::Go => "Go",
+            Self::JavaScript => "JavaScript",
+            Self::TypeScript => "TypeScript",
+            Self::Tsx => "TSX",
+            Self::C => "C",
+            Self::Cpp => "C++",
             Self::Plain => "Plain text",
         }
     }
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Self::CSharp | Self::Json => Some("//"),
-            _ => None,
+            Self::CSharp | Self::Json | Self::Rust | Self::Go | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp => Some("//"),
+            Self::Yaml | Self::Toml => Some("#"),
+            Self::Xml | Self::Plain => None,
+        }
+    }
+
+    /// Data formats: no declarations, but syntax errors are worth reporting without a server.
+    pub fn is_data(self) -> bool {
+        matches!(self, Self::Json | Self::Yaml | Self::Toml)
+    }
+
+    /// Keywords offered by the local (server-less) completion.
+    pub fn keywords(self) -> &'static [&'static str] {
+        match self {
+            Self::CSharp => &[
+                "abstract", "as", "async", "await", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const",
+                "continue", "decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern", "false",
+                "finally", "fixed", "float", "for", "foreach", "get", "goto", "if", "implicit", "in", "init", "int", "interface",
+                "internal", "is", "lock", "long", "namespace", "new", "null", "nameof", "object", "operator", "out", "override",
+                "params", "partial", "private", "protected", "public", "readonly", "record", "ref", "required", "return", "sbyte",
+                "sealed", "set", "short", "sizeof", "stackalloc", "static", "string", "struct", "switch", "this", "throw", "true",
+                "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "var", "virtual", "void", "volatile",
+                "when", "where", "while", "with", "yield",
+            ],
+            Self::Rust => &[
+                "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for",
+                "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static",
+                "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "Option", "Some", "None", "Result",
+                "Ok", "Err", "String", "Vec", "Box", "println!", "format!", "vec!", "assert_eq!", "bool", "u8", "u16", "u32", "u64",
+                "usize", "i32", "i64", "isize", "f32", "f64", "str", "char",
+            ],
+            Self::Go => &[
+                "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto",
+                "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var", "nil",
+                "true", "false", "error", "string", "int", "int64", "float64", "bool", "byte", "rune", "make", "len", "append", "new",
+                "panic", "recover",
+            ],
+            Self::JavaScript | Self::TypeScript | Self::Tsx => &[
+                "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
+                "else", "export", "extends", "false", "finally", "for", "from", "function", "if", "import", "in", "instanceof", "let",
+                "new", "null", "of", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "undefined",
+                "var", "void", "while", "yield", "console", "interface", "type", "enum", "implements", "readonly", "private",
+                "protected", "public", "abstract", "string", "number", "boolean", "any", "unknown", "never", "keyof",
+            ],
+            Self::C | Self::Cpp => &[
+                "auto", "bool", "break", "case", "catch", "char", "class", "const", "constexpr", "continue", "default", "delete",
+                "do", "double", "else", "enum", "explicit", "extern", "false", "float", "for", "friend", "goto", "if", "include",
+                "inline", "int", "long", "namespace", "new", "noexcept", "nullptr", "operator", "override", "private", "protected",
+                "public", "return", "short", "signed", "sizeof", "static", "static_cast", "struct", "switch", "template", "this",
+                "throw", "true", "try", "typedef", "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "while",
+                "std", "string", "vector", "size_t",
+            ],
+            Self::Yaml => &["true", "false", "null"],
+            Self::Toml => &["true", "false"],
+            Self::Json | Self::Xml | Self::Plain => &[],
         }
     }
 }
@@ -125,10 +212,6 @@ struct Grammar {
 }
 
 fn grammar(language: Language) -> Option<&'static Grammar> {
-    static CSHARP: OnceLock<Option<Grammar>> = OnceLock::new();
-    static JSON: OnceLock<Option<Grammar>> = OnceLock::new();
-    static XML: OnceLock<Option<Grammar>> = OnceLock::new();
-
     fn build(language: tree_sitter::Language, sources: &[String]) -> Option<Grammar> {
         // Try the richest query first; fall back if the grammar rejects a pattern.
         let query = sources.iter().find_map(|source| Query::new(&language, source).ok())?;
@@ -136,17 +219,63 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
         Some(Grammar { language, query, tokens })
     }
 
-    match language {
-        Language::CSharp => CSHARP
-            .get_or_init(|| {
+    fn load(language: Language) -> Option<Grammar> {
+        let join = |parts: &[&str]| parts.join("\n");
+        match language {
+            Language::CSharp => {
                 let base = tree_sitter_c_sharp::HIGHLIGHTS_QUERY;
                 build(tree_sitter_c_sharp::LANGUAGE.into(), &[format!("{base}\n{CSHARP_EXTRA}"), base.to_string()])
-            })
-            .as_ref(),
-        Language::Json => JSON.get_or_init(|| build(tree_sitter_json::LANGUAGE.into(), &[tree_sitter_json::HIGHLIGHTS_QUERY.to_string()])).as_ref(),
-        Language::Xml => XML.get_or_init(|| build(tree_sitter_xml::LANGUAGE_XML.into(), &[XML_QUERY.to_string(), tree_sitter_xml::XML_HIGHLIGHT_QUERY.to_string()])).as_ref(),
-        Language::Plain => None,
+            }
+            Language::Json => build(tree_sitter_json::LANGUAGE.into(), &[tree_sitter_json::HIGHLIGHTS_QUERY.to_string()]),
+            Language::Xml => build(tree_sitter_xml::LANGUAGE_XML.into(), &[XML_QUERY.to_string(), tree_sitter_xml::XML_HIGHLIGHT_QUERY.to_string()]),
+            Language::Yaml => build(tree_sitter_yaml::LANGUAGE.into(), &[tree_sitter_yaml::HIGHLIGHTS_QUERY.to_string()]),
+            Language::Toml => build(tree_sitter_toml_ng::LANGUAGE.into(), &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY.to_string()]),
+            Language::Rust => build(tree_sitter_rust::LANGUAGE.into(), &[tree_sitter_rust::HIGHLIGHTS_QUERY.to_string()]),
+            Language::Go => build(tree_sitter_go::LANGUAGE.into(), &[tree_sitter_go::HIGHLIGHTS_QUERY.to_string()]),
+            Language::JavaScript => build(
+                tree_sitter_javascript::LANGUAGE.into(),
+                &[join(&[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY]), tree_sitter_javascript::HIGHLIGHT_QUERY.to_string()],
+            ),
+            // The TypeScript queries only add to the JavaScript ones.
+            Language::TypeScript => build(
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+                &[join(&[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY]), tree_sitter_typescript::HIGHLIGHTS_QUERY.to_string()],
+            ),
+            Language::Tsx => build(
+                tree_sitter_typescript::LANGUAGE_TSX.into(),
+                &[
+                    join(&[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY]),
+                    join(&[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY]),
+                ],
+            ),
+            Language::C => build(tree_sitter_c::LANGUAGE.into(), &[tree_sitter_c::HIGHLIGHT_QUERY.to_string()]),
+            // Likewise the C++ query extends the C one.
+            Language::Cpp => build(
+                tree_sitter_cpp::LANGUAGE.into(),
+                &[join(&[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY]), tree_sitter_cpp::HIGHLIGHT_QUERY.to_string()],
+            ),
+            Language::Plain => None,
+        }
     }
+
+    const ALL: [Language; 12] = [
+        Language::CSharp,
+        Language::Json,
+        Language::Xml,
+        Language::Yaml,
+        Language::Toml,
+        Language::Rust,
+        Language::Go,
+        Language::JavaScript,
+        Language::TypeScript,
+        Language::Tsx,
+        Language::C,
+        Language::Cpp,
+    ];
+    // Queries are compiled lazily, one language at a time, the first time it is needed.
+    static CELLS: [OnceLock<Option<Grammar>>; 12] = [const { OnceLock::new() }; 12];
+    let slot = ALL.iter().position(|l| *l == language)?;
+    CELLS[slot].get_or_init(|| load(language)).as_ref()
 }
 
 /// Incremental parse state of one open document.
@@ -252,14 +381,23 @@ impl Syntax {
         scopes
     }
 
-    /// Declarations in the document (C# only), in source order.
+    /// Declarations in the document, in source order.
     pub fn symbols(&self, rope: &Rope) -> Vec<Symbol> {
-        if self.language != Language::CSharp {
+        if self.language.is_data() || self.language == Language::Xml {
             return vec![];
         }
         let Some(tree) = &self.tree else { return vec![] };
         let text = rope.to_string();
-        collect_symbols(tree.root_node(), text.as_bytes())
+        collect_symbols(self.language, tree.root_node(), text.as_bytes())
+    }
+
+    /// Syntax errors found by the parser (for data files, which have no language server):
+    /// 0-based (line, column, end line, end column, message).
+    pub fn syntax_errors(&self, limit: usize) -> Vec<(usize, usize, usize, usize, String)> {
+        let Some(tree) = &self.tree else { return vec![] };
+        let mut errors = Vec::new();
+        collect_errors(tree.root_node(), limit, &mut errors);
+        errors
     }
 }
 
@@ -306,6 +444,10 @@ pub enum SymbolKind {
     Event,
     EnumMember,
     Constructor,
+    Function,
+    Module,
+    Constant,
+    TypeAlias,
 }
 
 impl SymbolKind {
@@ -322,12 +464,16 @@ impl SymbolKind {
             9 => Self::Field,
             10 => Self::Event,
             11 => Self::EnumMember,
+            13 => Self::Function,
+            14 => Self::Module,
+            15 => Self::Constant,
+            16 => Self::TypeAlias,
             _ => Self::Constructor,
         }
     }
 
     pub fn is_type(self) -> bool {
-        (self as u8) <= 6
+        matches!(self, Self::Class | Self::Struct | Self::Interface | Self::Enum | Self::Record | Self::Delegate | Self::TypeAlias)
     }
 
     pub fn label(self) -> &'static str {
@@ -344,6 +490,10 @@ impl SymbolKind {
             Self::Event => "event",
             Self::EnumMember => "enum member",
             Self::Constructor => "constructor",
+            Self::Function => "function",
+            Self::Module => "module",
+            Self::Constant => "constant",
+            Self::TypeAlias => "type",
         }
     }
 }
@@ -378,30 +528,308 @@ fn is_scope(kind: &str) -> bool {
             // Go, JavaScript / TypeScript, C / C++
             | "function_declaration" | "method_definition" | "type_declaration" | "class_body" | "for_in_statement" | "function_definition"
             | "class_specifier" | "struct_specifier" | "namespace_definition" | "enum_specifier" | "case_statement" | "arrow_function"
-            | "function_expression" | "generator_function_declaration"
+            | "function_expression" | "generator_function_declaration" | "internal_module"
+            | "for_range_loop" | "lambda_expression" | "union_specifier" | "linkage_specification" | "macro_definition" | "union_item"
+            | "func_literal" | "expression_switch_statement" | "type_switch_statement" | "select_statement" | "expression_case"
+            | "type_case" | "communication_case" | "default_case" | "for_of_statement" | "switch_case" | "catch_clause_js"
             // Data files: multi-line keys
-            | "pair" | "block_mapping_pair" | "element"
+            | "pair" | "block_mapping_pair" | "element" | "table" | "table_array_element"
     )
 }
 
-/// Parses C# source and lists its declarations (used by the indexer, thread-safe).
-pub fn extract_symbols(source: &str) -> Vec<Symbol> {
-    let Some(grammar) = grammar(Language::CSharp) else { return vec![] };
+/// Parses source code and lists its declarations (used by the indexer, thread-safe).
+pub fn extract_symbols(language: Language, source: &str) -> Vec<Symbol> {
+    if language.is_data() || matches!(language, Language::Xml | Language::Plain) {
+        return vec![];
+    }
+    let Some(grammar) = grammar(language) else { return vec![] };
     let mut parser = Parser::new();
     if parser.set_language(&grammar.language).is_err() {
         return vec![];
     }
     match parser.parse(source, None) {
-        Some(tree) => collect_symbols(tree.root_node(), source.as_bytes()),
+        Some(tree) => collect_symbols(language, tree.root_node(), source.as_bytes()),
         None => vec![],
     }
 }
 
-fn collect_symbols(root: Node, source: &[u8]) -> Vec<Symbol> {
+fn collect_symbols(language: Language, root: Node, source: &[u8]) -> Vec<Symbol> {
     let mut symbols = Vec::new();
     let mut containers: Vec<String> = Vec::new();
-    walk_symbols(root, source, &mut containers, 0, &mut symbols);
+    match language {
+        Language::CSharp => walk_symbols(root, source, &mut containers, 0, &mut symbols),
+        _ => walk_declarations(language, root, source, &mut containers, 0, false, &mut symbols),
+    }
     symbols
+}
+
+fn collect_errors(node: Node, limit: usize, out: &mut Vec<(usize, usize, usize, usize, String)>) {
+    if out.len() >= limit || !node.has_error() {
+        return;
+    }
+    if node.is_error() || node.is_missing() {
+        let (start, end) = (node.start_position(), node.end_position());
+        let message = if node.is_missing() { format!("Missing {}", node.kind()) } else { "Syntax error".to_string() };
+        // An error spanning many lines is reported on its first line only.
+        let (end_row, end_column) = if end.row == start.row { (end.row, end.column.max(start.column + 1)) } else { (start.row, start.column + 1) };
+        out.push((start.row, start.column, end_row, end_column, message));
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_errors(child, limit, out);
+    }
+}
+
+/// What a declaration-walker does with one syntax node.
+enum Visit<'t> {
+    /// A declaration; `body` holds its members (walked with the declaration as container).
+    Symbol { kind: SymbolKind, name: Node<'t>, body: Option<Node<'t>>, members_are_methods: bool },
+    /// A declaration whose name is given as text (Go method receivers, C++ `Type::method`).
+    Named { kind: SymbolKind, name: String, at: tree_sitter::Point, container: Option<String> },
+    /// Several declarations of the same kind in one node (`const a, b = …`).
+    Many { kind: SymbolKind, names: Vec<Node<'t>> },
+    /// A container that is not a declaration itself (Rust `impl Type`).
+    Scope { name: String, body: Node<'t> },
+    /// Walk the children with the current container.
+    Descend,
+    Skip,
+}
+
+fn text_of<'s>(node: Node, source: &'s [u8]) -> &'s str {
+    std::str::from_utf8(&source[node.byte_range()]).unwrap_or("")
+}
+
+fn walk_declarations(language: Language, node: Node, source: &[u8], containers: &mut Vec<String>, depth: usize, in_type: bool, out: &mut Vec<Symbol>) {
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node.named_children(&mut cursor).collect();
+    for child in children {
+        let visit = match language {
+            Language::Rust => visit_rust(child, source, in_type),
+            Language::Go => visit_go(child, source),
+            Language::JavaScript | Language::TypeScript | Language::Tsx => visit_script(child, source, in_type, depth),
+            Language::C | Language::Cpp => visit_c(child, source, in_type),
+            _ => Visit::Skip,
+        };
+        let symbol = |name: &str, at: tree_sitter::Point, kind: SymbolKind, container: &str| Symbol {
+            name: name.to_string(),
+            kind,
+            container: container.to_string(),
+            line: at.row + 1,
+            column: at.column + 1,
+            depth,
+        };
+        match visit {
+            Visit::Symbol { kind, name, body, members_are_methods } => {
+                let text = text_of(name, source).to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                out.push(symbol(&text, name.start_position(), kind, &containers.join(".")));
+                if let Some(body) = body {
+                    containers.push(text);
+                    walk_declarations(language, body, source, containers, depth + 1, members_are_methods, out);
+                    containers.pop();
+                }
+            }
+            Visit::Named { kind, name, at, container } => {
+                let mut path = containers.clone();
+                path.extend(container);
+                out.push(symbol(&name, at, kind, &path.join(".")));
+            }
+            Visit::Many { kind, names } => {
+                for name in names {
+                    out.push(symbol(text_of(name, source), name.start_position(), kind, &containers.join(".")));
+                }
+            }
+            Visit::Scope { name, body } => {
+                containers.push(name);
+                walk_declarations(language, body, source, containers, depth + 1, true, out);
+                containers.pop();
+            }
+            Visit::Descend => walk_declarations(language, child, source, containers, depth, in_type, out),
+            Visit::Skip => {}
+        }
+    }
+}
+
+fn field<'t>(node: Node<'t>, name: &str) -> Option<Node<'t>> {
+    node.child_by_field_name(name)
+}
+
+fn symbol_visit<'t>(node: Node<'t>, kind: SymbolKind, body: Option<Node<'t>>, members_are_methods: bool) -> Visit<'t> {
+    match field(node, "name") {
+        Some(name) => Visit::Symbol { kind, name, body, members_are_methods },
+        None => Visit::Skip,
+    }
+}
+
+fn visit_rust<'t>(node: Node<'t>, source: &[u8], in_type: bool) -> Visit<'t> {
+    match node.kind() {
+        "function_item" => symbol_visit(node, if in_type { SymbolKind::Method } else { SymbolKind::Function }, None, false),
+        "function_signature_item" => symbol_visit(node, SymbolKind::Method, None, false),
+        "struct_item" | "union_item" => symbol_visit(node, SymbolKind::Struct, field(node, "body"), false),
+        "enum_item" => symbol_visit(node, SymbolKind::Enum, field(node, "body"), false),
+        "trait_item" => symbol_visit(node, SymbolKind::Interface, field(node, "body"), true),
+        "mod_item" => symbol_visit(node, SymbolKind::Module, field(node, "body"), false),
+        "const_item" | "static_item" => symbol_visit(node, SymbolKind::Constant, None, false),
+        "type_item" | "associated_type" => symbol_visit(node, SymbolKind::TypeAlias, None, false),
+        "macro_definition" => symbol_visit(node, SymbolKind::Function, None, false),
+        "field_declaration" => symbol_visit(node, SymbolKind::Field, None, false),
+        "enum_variant" => symbol_visit(node, SymbolKind::EnumMember, None, false),
+        "impl_item" => match (field(node, "type"), field(node, "body")) {
+            (Some(target), Some(body)) => {
+                let name = text_of(target, source);
+                let name = name.split('<').next().unwrap_or(name).trim().to_string();
+                Visit::Scope { name, body }
+            }
+            _ => Visit::Skip,
+        },
+        "declaration_list" | "field_declaration_list" | "enum_variant_list" => Visit::Descend,
+        _ => Visit::Skip,
+    }
+}
+
+fn visit_go<'t>(node: Node<'t>, source: &[u8]) -> Visit<'t> {
+    match node.kind() {
+        "function_declaration" => symbol_visit(node, SymbolKind::Function, None, false),
+        "method_declaration" => {
+            let Some(name) = field(node, "name") else { return Visit::Skip };
+            // The receiver `(s *Server)` names the type the method belongs to.
+            let receiver = field(node, "receiver").and_then(|list| {
+                let text = text_of(list, source);
+                text.trim_matches(|c| c == '(' || c == ')')
+                    .split_whitespace()
+                    .last()
+                    .map(|t| t.trim_start_matches('*').split('[').next().unwrap_or("").to_string())
+            });
+            Visit::Named { kind: SymbolKind::Method, name: text_of(name, source).to_string(), at: name.start_position(), container: receiver.filter(|r| !r.is_empty()) }
+        }
+        "type_spec" => {
+            let kind = match field(node, "type").map(|t| t.kind()) {
+                Some("struct_type") => SymbolKind::Struct,
+                Some("interface_type") => SymbolKind::Interface,
+                _ => SymbolKind::TypeAlias,
+            };
+            symbol_visit(node, kind, field(node, "type"), kind == SymbolKind::Interface)
+        }
+        "type_alias" => symbol_visit(node, SymbolKind::TypeAlias, None, false),
+        "const_spec" | "var_spec" | "field_declaration" => {
+            let mut cursor = node.walk();
+            let names: Vec<Node> = node.children_by_field_name("name", &mut cursor).collect();
+            let kind = match node.kind() {
+                "const_spec" => SymbolKind::Constant,
+                _ => SymbolKind::Field,
+            };
+            if names.is_empty() { Visit::Skip } else { Visit::Many { kind, names } }
+        }
+        "method_elem" | "method_spec" => symbol_visit(node, SymbolKind::Method, None, false),
+        "type_declaration" | "const_declaration" | "var_declaration" | "struct_type" | "interface_type" | "field_declaration_list" => Visit::Descend,
+        _ => Visit::Skip,
+    }
+}
+
+fn visit_script<'t>(node: Node<'t>, source: &[u8], in_type: bool, depth: usize) -> Visit<'t> {
+    match node.kind() {
+        "function_declaration" | "generator_function_declaration" => symbol_visit(node, SymbolKind::Function, None, false),
+        "class_declaration" | "abstract_class_declaration" | "class" => symbol_visit(node, SymbolKind::Class, field(node, "body"), true),
+        "method_definition" | "method_signature" | "abstract_method_signature" => match field(node, "name") {
+            Some(name) if text_of(name, source) == "constructor" => Visit::Symbol { kind: SymbolKind::Constructor, name, body: None, members_are_methods: false },
+            Some(name) => Visit::Symbol { kind: SymbolKind::Method, name, body: None, members_are_methods: false },
+            None => Visit::Skip,
+        },
+        "field_definition" => match field(node, "property") {
+            Some(name) => Visit::Symbol { kind: SymbolKind::Field, name, body: None, members_are_methods: false },
+            None => Visit::Skip,
+        },
+        "public_field_definition" => symbol_visit(node, SymbolKind::Field, None, false),
+        "property_signature" => symbol_visit(node, SymbolKind::Property, None, false),
+        "interface_declaration" => symbol_visit(node, SymbolKind::Interface, field(node, "body"), true),
+        "type_alias_declaration" => symbol_visit(node, SymbolKind::TypeAlias, None, false),
+        "enum_declaration" => symbol_visit(node, SymbolKind::Enum, field(node, "body"), false),
+        "internal_module" | "module" => symbol_visit(node, SymbolKind::Module, field(node, "body"), false),
+        "property_identifier" if !in_type && depth > 0 => Visit::Many { kind: SymbolKind::EnumMember, names: vec![node] },
+        "enum_assignment" => symbol_visit(node, SymbolKind::EnumMember, None, false),
+        "variable_declarator" if !in_type => {
+            let Some(name) = field(node, "name").filter(|n| n.kind() == "identifier") else { return Visit::Skip };
+            match field(node, "value").map(|v| v.kind()) {
+                Some("arrow_function" | "function_expression" | "function" | "generator_function") => Visit::Symbol { kind: SymbolKind::Function, name, body: None, members_are_methods: false },
+                Some("class") => Visit::Symbol { kind: SymbolKind::Class, name, body: None, members_are_methods: false },
+                // Top-level SCREAMING_CASE values are constants worth finding.
+                _ if depth == 0 && text_of(name, source).chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') => {
+                    Visit::Symbol { kind: SymbolKind::Constant, name, body: None, members_are_methods: false }
+                }
+                _ => Visit::Skip,
+            }
+        }
+        "export_statement" | "ambient_declaration" | "lexical_declaration" | "variable_declaration" | "class_body" | "interface_body" | "object_type"
+        | "enum_body" | "statement_block" => Visit::Descend,
+        _ => Visit::Skip,
+    }
+}
+
+/// Follows `declarator` fields down to the declared name (through pointers, references,
+/// arrays and function declarators). Also tells whether a function declarator was crossed.
+fn c_declarator_name(node: Node) -> Option<(Node, bool)> {
+    let mut current = node;
+    let mut function = false;
+    for _ in 0..16 {
+        match current.kind() {
+            "identifier" | "field_identifier" | "type_identifier" | "qualified_identifier" | "destructor_name" | "operator_name" => return Some((current, function)),
+            "function_declarator" => function = true,
+            _ => {}
+        }
+        current = field(current, "declarator").or_else(|| current.named_child(0))?;
+    }
+    None
+}
+
+fn visit_c<'t>(node: Node<'t>, source: &[u8], in_type: bool) -> Visit<'t> {
+    match node.kind() {
+        "function_definition" | "declaration" | "field_declaration" => {
+            // `struct Point { … };` and `typedef struct { … } Point;` carry a type with a body.
+            if let Some(specifier) = field(node, "type").filter(|t| field(*t, "body").is_some() && field(*t, "name").is_some()) {
+                if node.kind() != "function_definition" && field(node, "declarator").is_none() {
+                    return visit_c(specifier, source, in_type);
+                }
+            }
+            let Some((name, function)) = field(node, "declarator").and_then(c_declarator_name) else { return Visit::Skip };
+            let is_definition = node.kind() == "function_definition";
+            let kind = match (function, is_definition || in_type) {
+                (true, true) => if in_type { SymbolKind::Method } else { SymbolKind::Function },
+                (true, false) => return Visit::Skip, // a prototype: the definition is the interesting one
+                (false, _) if node.kind() == "field_declaration" => SymbolKind::Field,
+                (false, _) => return Visit::Skip, // local or global variable
+            };
+            let text = text_of(name, source);
+            if name.kind() == "qualified_identifier" {
+                // `Type::method` defined outside its class.
+                let (scope, member) = text.rsplit_once("::").unwrap_or(("", text));
+                let at = tree_sitter::Point { row: name.start_position().row, column: name.start_position().column + text.len() - member.len() };
+                let container = (!scope.is_empty()).then(|| scope.replace("::", "."));
+                return Visit::Named { kind: if container.is_some() { SymbolKind::Method } else { kind }, name: member.to_string(), at, container };
+            }
+            Visit::Named { kind, name: text.to_string(), at: name.start_position(), container: None }
+        }
+        "class_specifier" if field(node, "body").is_some() => symbol_visit(node, SymbolKind::Class, field(node, "body"), true),
+        "struct_specifier" | "union_specifier" if field(node, "body").is_some() => symbol_visit(node, SymbolKind::Struct, field(node, "body"), true),
+        "enum_specifier" if field(node, "body").is_some() => symbol_visit(node, SymbolKind::Enum, field(node, "body"), false),
+        "enumerator" => symbol_visit(node, SymbolKind::EnumMember, None, false),
+        "namespace_definition" => match field(node, "name") {
+            Some(name) => Visit::Symbol { kind: SymbolKind::Module, name, body: field(node, "body"), members_are_methods: false },
+            None => field(node, "body").map(|_| Visit::Descend).unwrap_or(Visit::Skip),
+        },
+        "type_definition" => match field(node, "declarator").and_then(c_declarator_name) {
+            Some((name, _)) => Visit::Symbol { kind: SymbolKind::TypeAlias, name, body: None, members_are_methods: false },
+            None => Visit::Skip,
+        },
+        "alias_declaration" => symbol_visit(node, SymbolKind::TypeAlias, None, false),
+        "preproc_def" => symbol_visit(node, SymbolKind::Constant, None, false),
+        "preproc_function_def" => symbol_visit(node, SymbolKind::Function, None, false),
+        "template_declaration" | "linkage_specification" | "declaration_list" | "field_declaration_list" | "enumerator_list" | "preproc_if"
+        | "preproc_ifdef" | "preproc_else" | "preproc_elif" | "export_declaration" => Visit::Descend,
+        _ => Visit::Skip,
+    }
 }
 
 fn name_of(node: Node, source: &[u8]) -> Option<(String, tree_sitter::Point)> {
@@ -582,7 +1010,7 @@ public interface IService { }
 
     #[test]
     fn symbols_carry_kind_container_and_position() {
-        let symbols = extract_symbols(SOURCE);
+        let symbols = extract_symbols(Language::CSharp, SOURCE);
         let find = |name: &str| symbols.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} missing: {symbols:?}"));
 
         let service = find("UserService");
@@ -637,5 +1065,252 @@ public interface IService { }
         assert_eq!(Language::from_path(Path::new("Program.CS")), Language::CSharp);
         assert_eq!(Language::from_path(Path::new("notes.txt")), Language::Plain);
         assert!(Syntax::new(Language::Plain).is_none());
+    }
+    const RUST: &str = r#"use std::fmt;
+
+/// A point.
+pub struct Point { pub x: i32, y: i32 }
+
+pub enum Shape { Circle(f64), Square }
+
+pub trait Area { fn area(&self) -> f64; }
+
+impl Area for Point {
+    fn area(&self) -> f64 { 0.0 }
+}
+
+mod geometry {
+    pub const ORIGIN: i32 = 0;
+    pub fn distance() -> f64 { 1.0 }
+}
+
+fn main() {
+    let p = Point { x: 1, y: 2 }; // comment
+    println!("{}", "text");
+}
+"#;
+
+    const GO: &str = r#"package main
+
+import "fmt"
+
+const Answer, Other = 42, 43
+
+type Server struct {
+	Name string
+	port int
+}
+
+type Handler interface {
+	Serve(s *Server) error
+}
+
+func (s *Server) Start() error { return nil }
+
+func main() {
+	fmt.Println("hello") // greet
+}
+"#;
+
+    const TYPESCRIPT: &str = r#"import { x } from "./x";
+
+export interface Shape { area(): number; name: string }
+
+export type Id = string;
+
+export enum Color { Red, Green = 2 }
+
+export class Circle implements Shape {
+    radius = 1;
+    constructor(public name: string) {}
+    area(): number { return 3.14; }
+}
+
+export const MAX_SIZE = 10;
+const helper = (a: number) => a * 2;
+function main(): void { console.log("hi"); }
+"#;
+
+    const CPP: &str = r#"#include <vector>
+#define MAX_ITEMS 10
+
+namespace app {
+
+class Widget {
+public:
+    Widget();
+    void draw() const;
+private:
+    int width_;
+};
+
+struct Point { int x; int y; };
+
+enum Mode { Fast, Slow };
+
+void Widget::draw() const {
+    // paint
+}
+
+int helper(int a) { return a * 2; }
+
+}
+"#;
+
+    fn names(symbols: &[Symbol]) -> Vec<(String, SymbolKind, String)> {
+        symbols.iter().map(|s| (s.name.clone(), s.kind, s.container.clone())).collect()
+    }
+
+    fn has(symbols: &[Symbol], name: &str, kind: SymbolKind, container: &str) -> bool {
+        symbols.iter().any(|s| s.name == name && s.kind == kind && s.container == container)
+    }
+
+    fn highlighted(language: Language, source: &str) -> Vec<(Range<usize>, Token)> {
+        let rope = Rope::from_str(source);
+        let mut syntax = Syntax::new(language).unwrap_or_else(|| panic!("no grammar for {language:?}"));
+        syntax.reparse(&rope);
+        syntax.highlights(&rope, 0..rope.len_bytes())
+    }
+
+    #[test]
+    fn rust_symbols_and_highlights() {
+        let symbols = extract_symbols(Language::Rust, RUST);
+        let all = names(&symbols);
+        assert!(has(&symbols, "Point", SymbolKind::Struct, ""), "{all:?}");
+        assert!(has(&symbols, "x", SymbolKind::Field, "Point"), "{all:?}");
+        assert!(has(&symbols, "Shape", SymbolKind::Enum, ""), "{all:?}");
+        assert!(has(&symbols, "Circle", SymbolKind::EnumMember, "Shape"), "{all:?}");
+        assert!(has(&symbols, "Area", SymbolKind::Interface, ""), "{all:?}");
+        assert!(has(&symbols, "area", SymbolKind::Method, "Area"), "{all:?}");
+        assert!(has(&symbols, "area", SymbolKind::Method, "Point"), "{all:?}");
+        assert!(has(&symbols, "geometry", SymbolKind::Module, ""), "{all:?}");
+        assert!(has(&symbols, "ORIGIN", SymbolKind::Constant, "geometry"), "{all:?}");
+        assert!(has(&symbols, "distance", SymbolKind::Function, "geometry"), "{all:?}");
+        assert!(has(&symbols, "main", SymbolKind::Function, ""), "{all:?}");
+
+        let spans = highlighted(Language::Rust, RUST);
+        assert_eq!(token_at(&spans, RUST, "pub struct"), Some(Token::Keyword));
+        assert_eq!(token_at(&spans, RUST, "\"text\""), Some(Token::String));
+        assert_eq!(token_at(&spans, RUST, "// comment"), Some(Token::Comment));
+        assert_eq!(token_at(&spans, RUST, "area(&self) -> f64 {"), Some(Token::Function));
+    }
+
+    #[test]
+    fn go_symbols_and_highlights() {
+        let symbols = extract_symbols(Language::Go, GO);
+        let all = names(&symbols);
+        assert!(has(&symbols, "Answer", SymbolKind::Constant, ""), "{all:?}");
+        assert!(has(&symbols, "Other", SymbolKind::Constant, ""), "{all:?}");
+        assert!(has(&symbols, "Server", SymbolKind::Struct, ""), "{all:?}");
+        assert!(has(&symbols, "Name", SymbolKind::Field, "Server"), "{all:?}");
+        assert!(has(&symbols, "Handler", SymbolKind::Interface, ""), "{all:?}");
+        assert!(has(&symbols, "Serve", SymbolKind::Method, "Handler"), "{all:?}");
+        assert!(has(&symbols, "Start", SymbolKind::Method, "Server"), "{all:?}");
+        assert!(has(&symbols, "main", SymbolKind::Function, ""), "{all:?}");
+
+        let spans = highlighted(Language::Go, GO);
+        assert_eq!(token_at(&spans, GO, "func main"), Some(Token::Keyword));
+        assert_eq!(token_at(&spans, GO, "\"hello\""), Some(Token::String));
+        assert_eq!(token_at(&spans, GO, "// greet"), Some(Token::Comment));
+    }
+
+    #[test]
+    fn typescript_and_javascript_symbols_and_highlights() {
+        let symbols = extract_symbols(Language::TypeScript, TYPESCRIPT);
+        let all = names(&symbols);
+        assert!(has(&symbols, "Shape", SymbolKind::Interface, ""), "{all:?}");
+        assert!(has(&symbols, "area", SymbolKind::Method, "Shape"), "{all:?}");
+        assert!(has(&symbols, "Id", SymbolKind::TypeAlias, ""), "{all:?}");
+        assert!(has(&symbols, "Color", SymbolKind::Enum, ""), "{all:?}");
+        assert!(has(&symbols, "Red", SymbolKind::EnumMember, "Color"), "{all:?}");
+        assert!(has(&symbols, "Green", SymbolKind::EnumMember, "Color"), "{all:?}");
+        assert!(has(&symbols, "Circle", SymbolKind::Class, ""), "{all:?}");
+        assert!(has(&symbols, "radius", SymbolKind::Field, "Circle"), "{all:?}");
+        assert!(has(&symbols, "constructor", SymbolKind::Constructor, "Circle"), "{all:?}");
+        assert!(has(&symbols, "area", SymbolKind::Method, "Circle"), "{all:?}");
+        assert!(has(&symbols, "MAX_SIZE", SymbolKind::Constant, ""), "{all:?}");
+        assert!(has(&symbols, "helper", SymbolKind::Function, ""), "{all:?}");
+        assert!(has(&symbols, "main", SymbolKind::Function, ""), "{all:?}");
+
+        let spans = highlighted(Language::TypeScript, TYPESCRIPT);
+        assert_eq!(token_at(&spans, TYPESCRIPT, "export interface"), Some(Token::Keyword));
+        assert_eq!(token_at(&spans, TYPESCRIPT, "\"hi\""), Some(Token::String));
+
+        let js = "export class A { run() { return `x`; } }\nconst f = () => 1; // note\n";
+        let symbols = extract_symbols(Language::JavaScript, js);
+        assert!(has(&symbols, "A", SymbolKind::Class, "") && has(&symbols, "run", SymbolKind::Method, "A") && has(&symbols, "f", SymbolKind::Function, ""), "{:?}", names(&symbols));
+        let spans = highlighted(Language::JavaScript, js);
+        assert_eq!(token_at(&spans, js, "// note"), Some(Token::Comment));
+        assert!(Syntax::new(Language::Tsx).is_some());
+    }
+
+    #[test]
+    fn cpp_symbols_and_highlights() {
+        let symbols = extract_symbols(Language::Cpp, CPP);
+        let all = names(&symbols);
+        assert!(has(&symbols, "MAX_ITEMS", SymbolKind::Constant, ""), "{all:?}");
+        assert!(has(&symbols, "app", SymbolKind::Module, ""), "{all:?}");
+        assert!(has(&symbols, "Widget", SymbolKind::Class, "app"), "{all:?}");
+        assert!(has(&symbols, "draw", SymbolKind::Method, "app.Widget"), "{all:?}");
+        assert!(has(&symbols, "width_", SymbolKind::Field, "app.Widget"), "{all:?}");
+        assert!(has(&symbols, "Point", SymbolKind::Struct, "app"), "{all:?}");
+        assert!(has(&symbols, "Mode", SymbolKind::Enum, "app"), "{all:?}");
+        assert!(has(&symbols, "Fast", SymbolKind::EnumMember, "app.Mode"), "{all:?}");
+        assert!(has(&symbols, "helper", SymbolKind::Function, "app"), "{all:?}");
+
+        let spans = highlighted(Language::Cpp, CPP);
+        assert_eq!(token_at(&spans, CPP, "class Widget"), Some(Token::Keyword));
+        assert_eq!(token_at(&spans, CPP, "// paint"), Some(Token::Comment));
+        let c = "#include <stdio.h>\nint main(void) { printf(\"hi\"); return 0; }\n";
+        assert!(has(&extract_symbols(Language::C, c), "main", SymbolKind::Function, ""));
+        assert_eq!(token_at(&highlighted(Language::C, c), c, "\"hi\""), Some(Token::String));
+    }
+
+    #[test]
+    fn data_files_are_highlighted_and_report_syntax_errors() {
+        let yaml = "name: build\non:\n  push:\n    branches: [main]\nenabled: true # flag\n";
+        let spans = highlighted(Language::Yaml, yaml);
+        assert_eq!(token_at(&spans, yaml, "name:"), Some(Token::Property));
+        assert_eq!(token_at(&spans, yaml, "# flag"), Some(Token::Comment));
+        let toml = "[package]\nname = \"demo\"\nversion = 1\n";
+        let spans = highlighted(Language::Toml, toml);
+        assert_eq!(token_at(&spans, toml, "\"demo\""), Some(Token::String));
+
+        let broken = "{ \"a\": 1, \"b\": }";
+        let rope = Rope::from_str(broken);
+        let mut syntax = Syntax::new(Language::Json).unwrap();
+        syntax.reparse(&rope);
+        assert!(!syntax.syntax_errors(10).is_empty());
+        let fine = Rope::from_str("{ \"a\": [1, 2] }");
+        let mut syntax = Syntax::new(Language::Json).unwrap();
+        syntax.reparse(&fine);
+        assert!(syntax.syntax_errors(10).is_empty());
+
+        for (file, language) in [
+            ("main.rs", Language::Rust),
+            ("main.go", Language::Go),
+            ("app.jsx", Language::JavaScript),
+            ("index.ts", Language::TypeScript),
+            ("view.tsx", Language::Tsx),
+            ("lib.c", Language::C),
+            ("lib.hpp", Language::Cpp),
+            ("ci.yml", Language::Yaml),
+            ("Cargo.lock", Language::Toml),
+            ("tsconfig.json", Language::Json),
+        ] {
+            assert_eq!(Language::from_path(Path::new(file)), language, "{file}");
+            assert!(Syntax::new(language).is_some(), "{file}");
+        }
+    }
+
+    #[test]
+    fn sticky_scopes_work_in_other_languages() {
+        let rope = Rope::from_str(RUST);
+        let mut syntax = Syntax::new(Language::Rust).unwrap();
+        syntax.reparse(&rope);
+        let line_of = |needle: &str| RUST[..RUST.find(needle).unwrap()].matches('\n').count();
+        let inside = line_of("println!");
+        let headers: Vec<usize> = syntax.scopes_at(&rope, inside).iter().map(|s| s.0).collect();
+        assert_eq!(headers, [line_of("fn main")]);
     }
 }

@@ -91,6 +91,11 @@ impl App {
             self.toast("No runnable project in this solution.", None);
             return;
         };
+        if let Some(toolchain) = project.toolchain() {
+            self.toast(format!("Step-by-step debugging is available for .NET projects. {} is started with Run instead.", toolchain.short()), None);
+            self.run();
+            return;
+        }
         if self.env.active().is_none() {
             self.error(sdk::NO_SDK);
             return;

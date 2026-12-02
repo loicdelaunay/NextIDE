@@ -18,6 +18,7 @@ use crate::core::process::CancelToken;
 use crate::core::project::Solution;
 use crate::core::sdk::{self, Channel, Component, DotnetEnv, InstallProgress, MissingResource, ResourceKind};
 use crate::core::templates::{self, NewProject};
+use crate::core::toolchain::{self, ServerKind, Toolchain};
 use crate::core::update::{self, Release};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -80,6 +81,9 @@ pub enum Msg {
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
     UpdateProgress(InstallProgress),
     UpdateInstalled(Result<(), String>),
+    /// What was found of the C/C++, Rust, Go and Node.js toolchains.
+    Toolchains(Vec<toolchain::Status>),
+    ToolchainInstalled(toolchain::Component, Result<String, String>),
 }
 
 /// Where the self-update stands.
@@ -116,7 +120,7 @@ pub enum LspState {
     Ready,
 }
 
-enum Pending {
+pub(super) enum Pending {
     Completion { path: PathBuf, version: u64 },
     Hover { path: PathBuf, at: usize },
     Signature { path: PathBuf },
@@ -194,8 +198,17 @@ pub struct QuickOpen {
     pub focus: bool,
 }
 
+/// Sub-tab of the SDK settings page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SdkLang {
+    #[default]
+    Dotnet,
+    Toolchain(Toolchain),
+}
+
 #[derive(Default)]
 pub struct SdkPanel {
+    pub lang: SdkLang,
     pub channels: Option<Result<Vec<Channel>, String>>,
     pub loading: bool,
     pub installs: HashMap<String, InstallProgress>,
@@ -299,8 +312,12 @@ pub struct App {
     pub(super) lsp: Option<LspClient>,
     pub(super) lsp_state: LspState,
     pub(super) lsp_status: String,
-    pending: HashMap<i64, Pending>,
+    pub(super) pending: HashMap<(ServerKind, i64), Pending>,
     restoring: bool,
+    /// Language servers of the other languages (clangd, rust-analyzer, gopls, TypeScript).
+    pub(super) servers: HashMap<ServerKind, super::servers::LangServer>,
+    pub(super) toolchains: HashMap<Toolchain, toolchain::Status>,
+    pub(super) toolchains_scanning: bool,
 
     pub(super) search: SearchPanel,
     pub(super) quick: Option<QuickOpen>,
@@ -383,6 +400,9 @@ impl App {
             lsp_status: String::new(),
             pending: HashMap::new(),
             restoring: false,
+            servers: HashMap::new(),
+            toolchains: HashMap::new(),
+            toolchains_scanning: false,
             search: SearchPanel::default(),
             quick: None,
             sdk: SdkPanel::default(),
@@ -608,6 +628,7 @@ impl App {
         self.reindex();
         self.refresh_resources(true);
         self.prepare_language_server();
+        self.ensure_language_servers();
         self.nuget.updates.clear();
         self.check_nuget_updates();
     }
@@ -623,6 +644,7 @@ impl App {
         self.lsp = None;
         self.lsp_state = LspState::Off("No solution is open.".into());
         self.lsp_status.clear();
+        self.servers.clear();
         self.pending.clear();
         self.docs.clear();
         self.active = 0;
@@ -733,6 +755,7 @@ impl App {
                 doc.breakpoints = self.breakpoints.get(path).cloned().unwrap_or_default();
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
+                self.ensure_language_servers();
                 true
             }
             Err(error) => {
@@ -756,8 +779,8 @@ impl App {
             return;
         }
         let doc = self.docs.remove(index);
-        if let Some(lsp) = &self.lsp {
-            lsp.close(&doc.path);
+        for (_, client) in self.all_clients() {
+            client.close(&doc.path);
         }
         if self.active > index || self.active >= self.docs.len() {
             self.active = self.active.saturating_sub(1);
@@ -778,7 +801,8 @@ impl App {
     pub(super) fn save_doc(&mut self, index: usize) {
         let format = self.db.setting_bool(keys::EDITOR_FORMAT_ON_SAVE, false);
         let Some(doc) = self.docs.get(index) else { return };
-        if format && doc.is_csharp() && self.lsp_state == LspState::Ready {
+        let formats = ServerKind::for_language(doc.language).map(|k| self.server_ready(k)).unwrap_or(false) || doc.language == crate::core::syntax::Language::Json;
+        if format && formats {
             self.format_doc(index, true);
             return;
         }
@@ -793,13 +817,17 @@ impl App {
         match doc.save() {
             Ok(()) => {
                 let path = doc.path.clone();
-                if let Some(lsp) = &self.lsp {
-                    if doc.is_csharp() {
-                        lsp.sync(&path, &doc.buffer.text());
+                let kind = ServerKind::for_language(doc.language);
+                // Disjoint fields: the document is borrowed mutably, the clients immutably.
+                let mut clients: Vec<(ServerKind, &LspClient)> = self.lsp.iter().map(|c| (ServerKind::CSharp, c)).collect();
+                clients.extend(self.servers.iter().filter_map(|(k, s)| s.client.as_ref().map(|c| (*k, c))));
+                for (client_kind, client) in clients {
+                    if Some(client_kind) == kind {
+                        client.sync(&path, &doc.buffer.text());
                         doc.synced_version = Some(doc.buffer.version);
-                        lsp.did_save(&path);
+                        client.did_save(&path);
                     } else {
-                        lsp.files_changed(&[path.clone()]);
+                        client.files_changed(&[path.clone()]);
                     }
                 }
                 if let Some(solution) = self.solution.clone() {
@@ -809,7 +837,10 @@ impl App {
                         let _ = index.update_file(&solution.root, &file);
                     });
                     // A project file changed: re-read the model (packages, frameworks).
-                    if crate::core::project::is_project_file(&path) || crate::core::project::is_solution_file(&path) {
+                    if crate::core::project::is_project_file(&path)
+                        || crate::core::project::is_solution_file(&path)
+                        || crate::core::project::manifest_toolchain(&path).is_some()
+                    {
                         self.reload_solution();
                     }
                 }
@@ -829,8 +860,8 @@ impl App {
     /// A file or folder was created, renamed or deleted from the explorer.
     pub(super) fn files_changed(&mut self, paths: &[PathBuf]) {
         self.explorer.refresh();
-        if let Some(lsp) = &self.lsp {
-            lsp.files_changed(paths);
+        for (_, client) in self.all_clients() {
+            client.files_changed(paths);
         }
         if let Some(solution) = self.solution.clone() {
             let index = self.index.clone();
@@ -841,7 +872,7 @@ impl App {
                 }
             });
         }
-        if paths.iter().any(|p| crate::core::project::is_project_file(p)) {
+        if paths.iter().any(|p| crate::core::project::is_project_file(p) || crate::core::project::manifest_toolchain(p).is_some()) {
             self.reload_solution();
         }
     }
@@ -919,8 +950,8 @@ impl App {
             args: &args,
             env: &variables,
             root: &solution.root,
-            solution: is_solution_file.then_some(solution.path.as_path()),
-            projects: &projects,
+            folders: &[],
+            workspace: if is_solution_file { lsp::Workspace::Solution(&solution.path) } else { lsp::Workspace::Projects(&projects) },
         };
         match LspClient::start(launch, move || ctx.request_repaint()) {
             Ok(client) => {
@@ -956,25 +987,48 @@ impl App {
 
     /// Pushes the current text of a document to the server if it changed.
     fn sync_doc(&mut self, index: usize) {
-        let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get_mut(index)) else { return };
-        if !doc.is_csharp() || doc.synced_version == Some(doc.buffer.version) {
+        let Some(kind) = self.server_kind(index) else { return };
+        let client = match kind {
+            ServerKind::CSharp => self.lsp.as_ref(),
+            other => self.servers.get(&other).and_then(|s| s.client.as_ref()),
+        };
+        let (Some(client), Some(doc)) = (client, self.docs.get_mut(index)) else { return };
+        if doc.synced_version == Some(doc.buffer.version) {
             return;
         }
-        lsp.sync(&doc.path, &doc.buffer.text());
+        client.sync(&doc.path, &doc.buffer.text());
         doc.synced_version = Some(doc.buffer.version);
     }
 
-    /// Keeps the server in step with the editors: debounced sync, then diagnostics.
+    /// Keeps the servers in step with the editors: debounced sync, then diagnostics. Data files
+    /// (JSON, YAML, TOML) are checked by the parser instead.
     fn pump_documents(&mut self, now: f64) {
-        if self.lsp.is_none() || self.lsp_state == LspState::Starting {
-            return;
-        }
         for index in 0..self.docs.len() {
             let doc = &self.docs[index];
-            if !doc.is_csharp() || doc.read_only {
+            if doc.read_only {
                 continue;
             }
             let idle = now - doc.last_edit_time;
+            if doc.language.is_data() {
+                if doc.diagnostics_pulled_version != Some(doc.buffer.version) {
+                    if idle > 0.4 {
+                        let doc = &mut self.docs[index];
+                        doc.check_syntax();
+                        doc.diagnostics_pulled_version = Some(doc.buffer.version);
+                    } else {
+                        self.ctx.request_repaint_after_secs(0.15);
+                    }
+                }
+                continue;
+            }
+            let Some(kind) = ServerKind::for_language(doc.language) else { continue };
+            let usable = match kind {
+                ServerKind::CSharp => self.lsp.is_some() && self.lsp_state != LspState::Starting,
+                other => self.servers.get(&other).map(|s| s.client.is_some()).unwrap_or(false),
+            };
+            if !usable {
+                continue;
+            }
             if doc.synced_version != Some(doc.buffer.version) {
                 if doc.synced_version.is_none() || idle > 0.25 {
                     self.sync_doc(index);
@@ -982,12 +1036,13 @@ impl App {
                     self.ctx.request_repaint_after_secs(0.1);
                 }
             }
-            let doc = &mut self.docs[index];
+            let doc = &self.docs[index];
             if doc.synced_version == Some(doc.buffer.version) && doc.diagnostics_pulled_version != Some(doc.buffer.version) {
                 if idle > 0.5 {
-                    if let Some(lsp) = &self.lsp {
-                        lsp.pull_diagnostics(&doc.path);
+                    if let Some(client) = self.client(kind) {
+                        client.pull_diagnostics(&doc.path);
                     }
+                    let doc = &mut self.docs[index];
                     doc.diagnostics_pulled_version = Some(doc.buffer.version);
                 } else {
                     self.ctx.request_repaint_after_secs(0.15);
@@ -1010,45 +1065,55 @@ impl App {
                 EditorAction::Rename { at } => {
                     if let Some(doc) = self.docs.get(index) {
                         let word = doc.buffer.word_range(at);
-                        if !word.is_empty() && self.lsp_state == LspState::Ready && doc.is_csharp() {
+                        let kind = ServerKind::for_language(doc.language);
+                        if !word.is_empty() && kind.map(|k| self.server_ready(k)).unwrap_or(false) {
                             self.dialog = Some(Dialog::rename(doc.path.clone(), word.start, doc.buffer.slice(word)));
-                        } else if doc.is_csharp() {
-                            self.toast("Rename needs the C# language server (still loading or not installed).", None);
+                        } else if let Some(kind) = kind {
+                            self.toast(format!("Rename needs the {} language server (still loading or not installed).", kind.language_label()), None);
                         }
                     }
                 }
                 EditorAction::Complete { .. } if !self.server_completes(index) => self.local_completion(index),
                 other => {
-                    if self.lsp.is_none() || !self.docs.get(index).map(Doc::is_csharp).unwrap_or(false) {
+                    let kind = self.server_kind(index);
+                    let Some(kind) = kind.filter(|k| self.client(*k).is_some()) else {
                         if matches!(other, EditorAction::GotoDefinition { .. } | EditorAction::FindReferences { .. }) {
-                            self.toast("Navigation needs the C# language server.", None);
+                            match kind.and_then(ServerKind::toolchain) {
+                                Some(toolchain) => self.toast(format!("Navigation needs {}: install it from Settings > SDKs > {}.", toolchain.server().label(), toolchain.short()), None),
+                                None => self.toast("Navigation needs a language server for this file type.", None),
+                            }
                         }
                         continue;
-                    }
+                    };
                     self.sync_doc(index);
-                    let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get(index)) else { continue };
+                    // Field by field, so that `self.usages` and `self.pending` stay assignable.
+                    let client = match kind {
+                        ServerKind::CSharp => self.lsp.as_ref(),
+                        other => self.servers.get(&other).and_then(|s| s.client.as_ref()),
+                    };
+                    let (Some(lsp), Some(doc)) = (client, self.docs.get(index)) else { continue };
                     let path = doc.path.clone();
                     match other {
                         EditorAction::Complete { trigger } => {
                             let id = lsp.completion(&path, Self::lsp_position(doc, doc.sel.head), trigger);
-                            self.pending.insert(id, Pending::Completion { path, version: doc.buffer.version });
+                            self.pending.insert((kind, id), Pending::Completion { path, version: doc.buffer.version });
                         }
                         EditorAction::Hover { at } => {
                             let id = lsp.hover(&path, Self::lsp_position(doc, at));
-                            self.pending.insert(id, Pending::Hover { path, at });
+                            self.pending.insert((kind, id), Pending::Hover { path, at });
                         }
                         EditorAction::SignatureHelp => {
                             let id = lsp.signature_help(&path, Self::lsp_position(doc, doc.sel.head));
-                            self.pending.insert(id, Pending::Signature { path });
+                            self.pending.insert((kind, id), Pending::Signature { path });
                         }
                         EditorAction::GotoDefinition { at } => {
                             let id = lsp.definition(&path, Self::lsp_position(doc, at));
-                            self.pending.insert(id, Pending::Definition);
+                            self.pending.insert((kind, id), Pending::Definition);
                         }
                         EditorAction::FindReferences { at } => {
                             self.usages.0 = doc.buffer.slice(doc.buffer.word_range(at));
                             let id = lsp.references(&path, Self::lsp_position(doc, at));
-                            self.pending.insert(id, Pending::References);
+                            self.pending.insert((kind, id), Pending::References);
                         }
                         _ => {}
                     }
@@ -1059,7 +1124,7 @@ impl App {
 
     /// Completion comes from the language server once it has loaded the projects.
     fn server_completes(&self, index: usize) -> bool {
-        self.lsp.is_some() && self.lsp_state == LspState::Ready && self.docs.get(index).map(Doc::is_csharp).unwrap_or(false)
+        self.server_kind(index).map(|k| self.server_ready(k)).unwrap_or(false)
     }
 
     /// Completion without the language server: declarations from the code index (SQLite),
@@ -1111,6 +1176,10 @@ impl App {
                     SymbolKind::Field => 5,
                     SymbolKind::Event => 23,
                     SymbolKind::EnumMember => 20,
+                    SymbolKind::Function => 3,
+                    SymbolKind::Module => 9,
+                    SymbolKind::Constant => 21,
+                    SymbolKind::TypeAlias => 7,
                 };
                 let container = symbol.container.rsplit('.').next().unwrap_or("").to_string();
                 push(symbol.name, kind, container, if symbol.kind.is_type() { 1 } else { 2 });
@@ -1140,28 +1209,34 @@ impl App {
 
     pub(super) fn format_doc(&mut self, index: usize, save: bool) {
         self.sync_doc(index);
-        let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get(index)) else {
+        let kind = self.server_kind(index).filter(|k| self.server_ready(*k));
+        let (Some(kind), Some(doc)) = (kind, self.docs.get(index)) else {
+            // JSON is formatted natively; other files are saved as they are.
+            if self.docs.get(index).map(|d| d.language == crate::core::syntax::Language::Json).unwrap_or(false) {
+                let doc = &mut self.docs[index];
+                if let Err(error) = doc.format_json() {
+                    if !save {
+                        self.toast(error, Some(Severity::Warning));
+                    }
+                }
+            }
             if save {
                 self.write_doc(index);
             }
             return;
         };
-        if !doc.is_csharp() {
-            if save {
-                self.write_doc(index);
-            }
-            return;
-        }
+        let Some(lsp) = self.client(kind) else { return };
         let id = lsp.formatting(&doc.path);
-        self.pending.insert(id, Pending::Format { path: doc.path.clone(), version: doc.buffer.version, save });
+        self.pending.insert((kind, id), Pending::Format { path: doc.path.clone(), version: doc.buffer.version, save });
     }
 
     pub(super) fn rename_symbol(&mut self, path: &Path, at: usize, new_name: &str) {
         let Some(index) = self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path)) else { return };
         self.sync_doc(index);
-        let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get(index)) else { return };
+        let Some(kind) = self.server_kind(index) else { return };
+        let (Some(lsp), Some(doc)) = (self.client(kind), self.docs.get(index)) else { return };
         let id = lsp.rename(path, Self::lsp_position(doc, at), new_name);
-        self.pending.insert(id, Pending::Rename);
+        self.pending.insert((kind, id), Pending::Rename);
     }
 
     fn doc_index(&self, path: &Path) -> Option<usize> {
@@ -1169,11 +1244,16 @@ impl App {
     }
 
     fn handle_lsp_events(&mut self) {
-        let events: Vec<LspEvent> = match &self.lsp {
-            Some(lsp) => lsp.events.try_iter().collect(),
-            None => return,
-        };
-        for event in events {
+        let mut events: Vec<(ServerKind, LspEvent)> = self.lsp.iter().flat_map(|c| c.events.try_iter().map(|e| (ServerKind::CSharp, e)).collect::<Vec<_>>()).collect();
+        for (kind, server) in &self.servers {
+            if let Some(client) = &server.client {
+                events.extend(client.events.try_iter().map(|e| (*kind, e)));
+            }
+        }
+        for (kind, event) in events {
+            if kind != ServerKind::CSharp && self.handle_server_event(kind, &event) {
+                continue;
+            }
             match event {
                 LspEvent::Initialized => {
                     self.lsp_state = LspState::Loading;
@@ -1188,7 +1268,9 @@ impl App {
                 }
                 LspEvent::RefreshDiagnostics => {
                     for doc in &mut self.docs {
-                        doc.diagnostics_pulled_version = None;
+                        if ServerKind::for_language(doc.language) == Some(kind) {
+                            doc.diagnostics_pulled_version = None;
+                        }
                     }
                 }
                 LspEvent::Status(status) => {
@@ -1206,8 +1288,7 @@ impl App {
                 LspEvent::Exited => {
                     self.lsp = None;
                     self.lsp_state = LspState::Off("The C# language server stopped. Restart it from the SDK panel.".into());
-                    self.pending.clear();
-                    return;
+                    self.pending.retain(|(k, _), _| *k != ServerKind::CSharp);
                 }
                 LspEvent::Diagnostics { path, source, items } => {
                     if let Some(index) = self.doc_index(&path) {
@@ -1217,7 +1298,7 @@ impl App {
                     }
                 }
                 LspEvent::Response { id, result } => {
-                    let Some(pending) = self.pending.remove(&id) else { continue };
+                    let Some(pending) = self.pending.remove(&(kind, id)) else { continue };
                     let value = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -1378,7 +1459,13 @@ impl App {
         if self.build_cancel.is_some() {
             return;
         }
-        if self.env.active().is_none() {
+        let dotnet = solution.projects.iter().any(|p| p.is_dotnet());
+        let native: Vec<crate::core::project::Project> = solution.projects.iter().filter(|p| !p.is_dotnet()).cloned().collect();
+        if !dotnet && native.is_empty() {
+            self.toast("Nothing to build: no project was found in this folder.", None);
+            return;
+        }
+        if dotnet && self.env.active().is_none() {
             self.error(sdk::NO_SDK);
             self.open_settings(super::dialogs::SettingsTab::Sdk);
             return;
@@ -1391,15 +1478,43 @@ impl App {
         let cancel = CancelToken::new();
         self.build_cancel = Some(cancel.clone());
         let env = self.env.clone();
+        let paths = self.paths.clone();
         let configuration = self.configuration.clone();
         let target = solution.build_target().to_path_buf();
         self.spawn(move |tx, ctx| {
-            let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
-            let result = build::run_build(&env, action, &target, &configuration, &cancel, move |line, kind| {
-                let _ = line_tx.send(Msg::Output(Log::Build, line, kind));
-                line_ctx.request_repaint();
-            });
-            let _ = tx.send(Msg::BuildFinished(result));
+            let output = {
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                move |line: String, kind: OutputKind| {
+                    let _ = tx.send(Msg::Output(Log::Build, line, kind));
+                    ctx.request_repaint();
+                }
+            };
+            // .NET first (one MSBuild run for the whole solution), then every other project.
+            let mut combined = BuildResult { action, success: true, cancelled: false, seconds: 0.0, diagnostics: vec![] };
+            let merge = |result: Result<BuildResult, String>, combined: &mut BuildResult| match result {
+                Ok(result) => {
+                    combined.success &= result.success;
+                    combined.cancelled |= result.cancelled;
+                    combined.seconds += result.seconds;
+                    combined.diagnostics.extend(result.diagnostics);
+                }
+                Err(error) => {
+                    output(error, OutputKind::Error);
+                    combined.success = false;
+                }
+            };
+            if dotnet {
+                let result = build::run_build(&env, action, &target, &configuration, &cancel, output.clone());
+                merge(result, &mut combined);
+            }
+            for project in &native {
+                if combined.cancelled {
+                    break;
+                }
+                let result = build::run_native_build(&paths, project, action, &configuration, &cancel, output.clone());
+                merge(result, &mut combined);
+            }
+            let _ = tx.send(Msg::BuildFinished(Ok(combined)));
         });
     }
 
@@ -1412,7 +1527,7 @@ impl App {
             self.toast("No runnable project in this solution.", None);
             return;
         };
-        if self.env.active().is_none() {
+        if project.is_dotnet() && self.env.active().is_none() {
             self.error(sdk::NO_SDK);
             return;
         }
@@ -1423,13 +1538,19 @@ impl App {
         let cancel = CancelToken::new();
         self.run_cancel = Some(cancel.clone());
         let env = self.env.clone();
+        let paths = self.paths.clone();
         let configuration = self.configuration.clone();
         self.spawn(move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
-            let result = build::run_project(&env, &project, &configuration, &cancel, move |line, kind| {
+            let output = move |line, kind| {
                 let _ = line_tx.send(Msg::Output(Log::Run, line, kind));
                 line_ctx.request_repaint();
-            });
+            };
+            let result = if project.is_dotnet() {
+                build::run_project(&env, &project, &configuration, &cancel, output)
+            } else {
+                build::run_native_project(&paths, &project, &configuration, &cancel, output)
+            };
             let _ = tx.send(Msg::RunFinished(result));
         });
     }
@@ -1800,6 +1921,8 @@ impl App {
                 Msg::InstallProgress(key, progress) => {
                     self.sdk.installs.insert(key, progress);
                 }
+                Msg::Toolchains(statuses) => self.on_toolchains(statuses),
+                Msg::ToolchainInstalled(component, result) => self.on_component_installed(component, result),
                 Msg::InstallDone(key, result) => {
                     self.sdk.installs.remove(&key);
                     match result {
@@ -1963,6 +2086,7 @@ impl Drop for App {
         self.save_session();
         self.stop();
         self.lsp = None;
+        self.servers.clear();
         self.db.optimize();
     }
 }

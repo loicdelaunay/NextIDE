@@ -104,7 +104,7 @@ fn csharp_language_server_end_to_end() {
     };
     args.extend(["--stdio".to_string(), "--logLevel".into(), "Information".into(), "--extensionLogDirectory".into(), root.join("ide/logs").to_string_lossy().to_string()]);
     let client = LspClient::start(
-        LspLaunch { program: &server, args: &args, env: &variables, root: &root, solution: None, projects: &[app.clone(), lib.clone()] },
+        LspLaunch { program: &server, args: &args, env: &variables, root: &root, folders: &[], workspace: Workspace::Projects(&[app.clone(), lib.clone()]) },
         || {},
     )
     .unwrap();

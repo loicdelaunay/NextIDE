@@ -2,6 +2,7 @@
 //! status bar, welcome screen and the "search everywhere" overlay.
 
 use super::app::{App, Bottom, LspState, Msg, QuickOpen, QuickTab, Side};
+use crate::core::toolchain::{ServerKind, Toolchain};
 use super::dialogs::{Dialog, SettingsTab};
 use super::editor;
 use super::explorer::{file_icon, project_icon};
@@ -45,12 +46,14 @@ enum QuickRow {
 
 fn symbol_icon(kind: SymbolKind) -> &'static str {
     match kind {
-        SymbolKind::Class | SymbolKind::Struct | SymbolKind::Record => icons::DATA_OBJECT,
+        SymbolKind::Class | SymbolKind::Struct | SymbolKind::Record | SymbolKind::TypeAlias => icons::DATA_OBJECT,
         SymbolKind::Interface => icons::HUB,
         SymbolKind::Enum | SymbolKind::EnumMember => icons::LIST,
-        SymbolKind::Method | SymbolKind::Constructor | SymbolKind::Delegate => icons::FUNCTION,
+        SymbolKind::Method | SymbolKind::Constructor | SymbolKind::Delegate | SymbolKind::Function => icons::FUNCTION,
         SymbolKind::Property | SymbolKind::Field => icons::LABEL,
         SymbolKind::Event => icons::BOLT,
+        SymbolKind::Module => icons::CATEGORY,
+        SymbolKind::Constant => icons::TAG,
     }
 }
 
@@ -564,6 +567,10 @@ impl App {
                 Some(format!("Downloading {}…", self.sdk.installs.keys().next().cloned().unwrap_or_default()))
             } else if matches!(self.lsp_state, LspState::Starting | LspState::Loading) {
                 Some(if self.lsp_status.is_empty() { "Loading projects…".to_string() } else { self.lsp_status.clone() })
+            } else if let Some(server) = self.servers.values().find(|s| s.client.is_some() && s.state == LspState::Starting) {
+                Some(server.status.clone())
+            } else if let Some(status) = self.servers.values().map(|s| s.status.clone()).find(|s| !s.is_empty()) {
+                Some(status)
             } else {
                 None
             };
@@ -590,17 +597,38 @@ impl App {
                     }
                     _ => {}
                 }
-                let sdk_text = match self.env.active() {
-                    Some(installation) => installation.sdks().first().map(|s| format!(".NET SDK {}", s.text)).unwrap_or_default(),
-                    None => "No .NET SDK".to_string(),
+                // The toolchain of the active file (or of the solution) and its code intelligence.
+                let kind = self.server_kind(self.active).unwrap_or(ServerKind::CSharp);
+                let toolchain = kind.toolchain().or_else(|| {
+                    let solution = self.solution.as_ref()?;
+                    if solution.projects.iter().any(|p| p.is_dotnet()) { None } else { solution.projects.iter().find_map(|p| p.toolchain()) }
+                });
+                let kind = toolchain.map(Toolchain::server).unwrap_or(kind);
+                let (sdk_text, sdk_ok) = match toolchain {
+                    Some(toolchain) => match self.toolchains.get(&toolchain) {
+                        Some(status) => {
+                            let main = status.tools.iter().find(|t| t.found());
+                            (main.map(|t| format!("{} {}", t.name, t.version.clone().unwrap_or_default())).unwrap_or_else(|| format!("No {} toolchain", toolchain.short())), status.is_ready())
+                        }
+                        None => (toolchain.short().to_string(), true),
+                    },
+                    None => match self.env.active() {
+                        Some(installation) => (installation.sdks().first().map(|s| format!(".NET SDK {}", s.text)).unwrap_or_default(), true),
+                        None => ("No .NET SDK".to_string(), false),
+                    },
                 };
-                let response = widgets::text(ui, sdk_text, widgets::small(), if self.env.active().is_some() { c.on_surface_variant } else { c.error }).interact(Sense::click());
-                if response.on_hover_text("Manage SDKs").clicked() {
+                let response = widgets::text(ui, sdk_text, widgets::small(), if sdk_ok { c.on_surface_variant } else { c.error }).interact(Sense::click());
+                if response.on_hover_text("Manage SDKs and toolchains").clicked() {
+                    if let Some(toolchain) = toolchain {
+                        self.sdk.lang = super::app::SdkLang::Toolchain(toolchain);
+                    }
                     self.open_settings(SettingsTab::Sdk);
                 }
-                let (glyph, color, tip) = match &self.lsp_state {
-                    LspState::Ready => (icons::AUTO_AWESOME, c.primary, "C# code intelligence is ready".to_string()),
-                    LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.on_surface_variant, "C# code intelligence is loading".to_string()),
+                let (state, _) = self.server_state(kind);
+                let language = kind.language_label();
+                let (glyph, color, tip) = match &state {
+                    LspState::Ready => (icons::AUTO_AWESOME, c.primary, format!("{language} code intelligence is ready ({})", kind.label())),
+                    LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.on_surface_variant, format!("{language} code intelligence is loading")),
                     LspState::Off(reason) => (icons::AUTO_AWESOME, c.outline, reason.clone()),
                 };
                 widgets::icon(ui, glyph, 14.0, color).on_hover_text(tip);
@@ -853,7 +881,7 @@ impl App {
             });
         });
 
-        let lsp_ready = self.lsp.is_some() && matches!(self.lsp_state, LspState::Ready | LspState::Loading);
+        let lsp_ready = self.doc_server_usable(active);
         let actions = editor::show(ui, th, &mut self.docs[active], lsp_ready);
         if !actions.is_empty() {
             self.handle_editor_actions(actions);

@@ -427,9 +427,19 @@ pub struct LspLaunch<'a> {
     pub args: &'a [String],
     pub env: &'a HashMap<String, String>,
     pub root: &'a Path,
-    /// A .sln/.slnx file to load, else the individual projects.
-    pub solution: Option<&'a Path>,
-    pub projects: &'a [PathBuf],
+    /// Workspace folders announced to the server (the root when empty).
+    pub folders: &'a [PathBuf],
+    pub workspace: Workspace<'a>,
+}
+
+/// What the server is told to load once initialized.
+pub enum Workspace<'a> {
+    /// Roslyn: a .sln/.slnx file (`solution/open`).
+    Solution(&'a Path),
+    /// Roslyn: individual projects (`project/open`).
+    Projects(&'a [PathBuf]),
+    /// Standard servers discover the projects in the workspace folders themselves.
+    Folders,
 }
 
 impl LspClient {
@@ -456,13 +466,19 @@ impl LspClient {
 
         // Handshake: `initialize` is id 1; everything else waits in the outbox.
         let root_uri = path_to_uri(launch.root);
+        let folder_name = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or("workspace").to_string();
+        let folders: Vec<Value> = if launch.folders.is_empty() {
+            vec![json!({ "uri": root_uri, "name": folder_name(launch.root) })]
+        } else {
+            launch.folders.iter().map(|f| json!({ "uri": path_to_uri(f), "name": folder_name(f) })).collect()
+        };
         shared.write(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {
                 "processId": std::process::id(),
                 "clientInfo": { "name": "NextIDE", "version": env!("CARGO_PKG_VERSION") },
                 "rootUri": root_uri,
-                "workspaceFolders": [{ "uri": root_uri, "name": launch.root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace") }],
+                "workspaceFolders": folders,
                 "capabilities": {
                     "workspace": {
                         "configuration": true,
@@ -495,9 +511,10 @@ impl LspClient {
             },
         }));
 
-        let open_message = match launch.solution {
-            Some(solution) => json!({ "jsonrpc": "2.0", "method": "solution/open", "params": { "solution": path_to_uri(solution) } }),
-            None => json!({ "jsonrpc": "2.0", "method": "project/open", "params": { "projects": launch.projects.iter().map(|p| path_to_uri(p)).collect::<Vec<_>>() } }),
+        let open_message = match launch.workspace {
+            Workspace::Solution(solution) => json!({ "jsonrpc": "2.0", "method": "solution/open", "params": { "solution": path_to_uri(solution) } }),
+            Workspace::Projects(projects) => json!({ "jsonrpc": "2.0", "method": "project/open", "params": { "projects": projects.iter().map(|p| path_to_uri(p)).collect::<Vec<_>>() } }),
+            Workspace::Folders => Value::Null,
         };
 
         // stderr → log
@@ -553,7 +570,7 @@ impl LspClient {
         match versions.get_mut(path) {
             None => {
                 versions.insert(path.to_path_buf(), 1);
-                self.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": "csharp", "version": 1, "text": text } }));
+                self.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": super::toolchain::language_id(path), "version": 1, "text": text } }));
             }
             Some(version) => {
                 *version += 1;
@@ -740,7 +757,9 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                     }
                 }
                 shared.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-                shared.write(open_message);
+                if !open_message.is_null() {
+                    shared.write(open_message);
+                }
                 let queued = shared.outbox.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap_or_default();
                 for message in queued {
                     shared.write(&message);

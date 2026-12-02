@@ -2,6 +2,7 @@
 //! solution explorer appears instantly; precise semantics come from the language server.
 
 use super::paths::is_ignored_dir;
+use super::toolchain::Toolchain;
 use super::{Res, err};
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,8 @@ pub enum ProjectKind {
     Test,
     Desktop,
     Other,
+    /// A Cargo crate, Go module, npm package or CMake project.
+    Native(Toolchain),
 }
 
 impl ProjectKind {
@@ -34,6 +37,10 @@ impl ProjectKind {
             Self::Test => "Tests",
             Self::Desktop => "Desktop",
             Self::Other => "Project",
+            Self::Native(Toolchain::Rust) => "Cargo crate",
+            Self::Native(Toolchain::Go) => "Go module",
+            Self::Native(Toolchain::Node) => "npm package",
+            Self::Native(Toolchain::Cpp) => "CMake project",
         }
     }
 }
@@ -67,15 +74,33 @@ impl Project {
 
     pub fn is_runnable(&self) -> bool {
         use ProjectKind::*;
-        matches!(self.kind, Console | AspNetCore | Blazor | BlazorWebAssembly | Worker | Desktop | Maui | MauiBlazor)
+        match self.kind {
+            Native(_) => self.output_type == "Exe",
+            kind => matches!(kind, Console | AspNetCore | Blazor | BlazorWebAssembly | Worker | Desktop | Maui | MauiBlazor),
+        }
+    }
+
+    /// The toolchain of a non-.NET project.
+    pub fn toolchain(&self) -> Option<Toolchain> {
+        match self.kind {
+            ProjectKind::Native(toolchain) => Some(toolchain),
+            _ => None,
+        }
+    }
+
+    pub fn is_dotnet(&self) -> bool {
+        self.toolchain().is_none()
     }
 
     pub fn is_web(&self) -> bool {
         matches!(self.kind, ProjectKind::AspNetCore | ProjectKind::Blazor | ProjectKind::BlazorWebAssembly)
     }
 
-    /// ".NET 8", ".NET 10 · Android, iOS"… for display.
+    /// ".NET 8", ".NET 10 · Android, iOS", "Rust 2021", "React"… for display.
     pub fn framework_display(&self) -> String {
+        if !self.is_dotnet() {
+            return self.sdk.clone();
+        }
         let parsed: Vec<_> = self.target_frameworks.iter().map(|f| TargetFramework::parse(f)).collect();
         let mut versions: Vec<String> = Vec::new();
         let mut platforms: Vec<&str> = Vec::new();
@@ -182,6 +207,130 @@ pub fn is_project_file(path: &Path) -> bool {
 
 pub fn is_solution_file(path: &Path) -> bool {
     matches!(extension(path).as_str(), "sln" | "slnx")
+}
+
+/// The project file of another ecosystem: Cargo.toml, go.mod, package.json, CMakeLists.txt.
+pub fn manifest_toolchain(path: &Path) -> Option<Toolchain> {
+    match path.file_name()?.to_str()? {
+        "Cargo.toml" => Some(Toolchain::Rust),
+        "go.mod" => Some(Toolchain::Go),
+        "package.json" => Some(Toolchain::Node),
+        "CMakeLists.txt" => Some(Toolchain::Cpp),
+        _ => None,
+    }
+}
+
+/// Reads a Cargo.toml, go.mod, package.json or CMakeLists.txt.
+pub fn read_manifest(path: &Path, solution_folder: &str) -> Project {
+    let toolchain = manifest_toolchain(path).unwrap_or(Toolchain::Cpp);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let folder_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("project").to_string();
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut project = Project {
+        name: folder_name.clone(),
+        path: path.to_path_buf(),
+        sdk: toolchain.short().to_string(),
+        target_frameworks: vec![],
+        output_type: "Library".into(),
+        kind: ProjectKind::Native(toolchain),
+        packages: vec![],
+        project_refs: vec![],
+        solution_folder: solution_folder.to_string(),
+        load_error: None,
+    };
+    let exe = |runnable: bool| if runnable { "Exe".to_string() } else { "Library".to_string() };
+    match toolchain {
+        Toolchain::Rust => {
+            let mut section = String::new();
+            let mut has_package = false;
+            let mut edition = None;
+            let mut bins = false;
+            for line in text.lines().map(str::trim) {
+                if line.starts_with('[') {
+                    section = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+                    has_package |= section == "package";
+                    bins |= section == "bin";
+                    continue;
+                }
+                let Some((key, value)) = line.split_once('=') else { continue };
+                let value = value.trim().trim_matches('"').to_string();
+                if section == "package" {
+                    match key.trim() {
+                        "name" => project.name = value,
+                        "edition" => edition = Some(value),
+                        _ => {}
+                    }
+                }
+            }
+            if !has_package && text.contains("[workspace]") {
+                project.sdk = "Cargo workspace".into();
+            } else {
+                project.sdk = edition.map(|e| format!("Rust {e}")).unwrap_or_else(|| "Rust".into());
+                project.output_type = exe(bins || dir.join("src").join("main.rs").is_file() || dir.join("src").join("bin").is_dir());
+            }
+        }
+        Toolchain::Go => {
+            for line in text.lines().map(str::trim) {
+                if let Some(module) = line.strip_prefix("module ") {
+                    project.name = module.trim().trim_matches('"').rsplit('/').next().unwrap_or(&folder_name).to_string();
+                } else if let Some(version) = line.strip_prefix("go ") {
+                    project.sdk = format!("Go {}", version.trim());
+                }
+            }
+            let has_main = std::fs::read_dir(dir)
+                .map(|entries| {
+                    entries.flatten().take(200).any(|e| {
+                        let path = e.path();
+                        path.extension().map(|x| x == "go").unwrap_or(false)
+                            && std::fs::read_to_string(&path).map(|t| t.lines().any(|l| l.trim() == "package main")).unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            project.output_type = exe(has_main);
+        }
+        Toolchain::Node => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(json) => {
+                if let Some(name) = json.get("name").and_then(|n| n.as_str()).filter(|n| !n.is_empty()) {
+                    project.name = name.to_string();
+                }
+                let has_dependency = |name: &str| ["dependencies", "devDependencies"].iter().any(|key| json.get(key).and_then(|d| d.get(name)).is_some());
+                project.sdk = [
+                    ("next", "Next.js"),
+                    ("nuxt", "Nuxt"),
+                    ("@angular/core", "Angular"),
+                    ("svelte", "Svelte"),
+                    ("vue", "Vue"),
+                    ("react", "React"),
+                    ("electron", "Electron"),
+                    ("express", "Express"),
+                    ("vite", "Vite"),
+                    ("typescript", "TypeScript"),
+                ]
+                .iter()
+                .find(|(package, _)| has_dependency(package))
+                .map(|(_, label)| label.to_string())
+                .unwrap_or_else(|| "Node.js".into());
+                let script = |name: &str| json.get("scripts").and_then(|s| s.get(name)).is_some();
+                project.output_type = exe(script("start") || script("dev") || script("serve") || json.get("main").is_some());
+                for key in ["dependencies", "devDependencies"] {
+                    if let Some(map) = json.get(key).and_then(|d| d.as_object()) {
+                        project.packages.extend(map.iter().map(|(id, v)| PackageRef { id: id.clone(), version: v.as_str().map(str::to_string) }));
+                    }
+                }
+            }
+            Err(e) => project.load_error = Some(format!("package.json: {e}")),
+        },
+        Toolchain::Cpp => {
+            let lower = text.to_ascii_lowercase();
+            let name = regex::Regex::new(r"(?i)\bproject\s*\(\s*([A-Za-z0-9_.+-]+)").ok().and_then(|r| r.captures(&text).map(|c| c[1].to_string()));
+            if let Some(name) = name {
+                project.name = name;
+            }
+            project.sdk = "CMake".into();
+            project.output_type = exe(lower.contains("add_executable"));
+        }
+    }
+    project
 }
 
 fn extension(path: &Path) -> String {
@@ -358,6 +507,7 @@ impl Solution {
         match extension(&path).as_str() {
             "sln" => Self::load_sln(&path),
             "slnx" => Self::load_slnx(&path),
+            _ if manifest_toolchain(&path).is_some() => Self::load_folder(path.parent().unwrap_or(Path::new("."))),
             _ if is_project_file(&path) => {
                 let project = read_project(&path, "");
                 Ok(Self {
@@ -394,6 +544,7 @@ impl Solution {
         }
 
         let mut files = Vec::new();
+        let mut manifests: Vec<PathBuf> = Vec::new();
         let mut pending = vec![(dir.to_path_buf(), 0)];
         while let Some((current, depth)) = pending.pop() {
             let Ok(entries) = std::fs::read_dir(&current) else { continue };
@@ -401,15 +552,27 @@ impl Solution {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
                 if path.is_dir() {
-                    if depth < 6 && !is_ignored_dir(&name) && !name.starts_with('.') {
+                    if depth < 6 && !is_ignored_dir(&name) && !name.starts_with('.') && !name.starts_with("cmake-build-") {
                         pending.push((path, depth + 1));
                     }
                 } else if is_project_file(&path) {
                     files.push(path);
+                } else if manifest_toolchain(&path).is_some() {
+                    manifests.push(path);
                 }
             }
         }
-        let mut projects: Vec<Project> = files.iter().map(|f| read_project(f, "")).collect();
+        // CMake projects are trees of CMakeLists.txt: only the top-most one is a project.
+        manifests.sort_by_key(|p| p.components().count());
+        let mut kept: Vec<PathBuf> = Vec::new();
+        for manifest in manifests {
+            let nested_cmake = manifest_toolchain(&manifest) == Some(Toolchain::Cpp)
+                && kept.iter().any(|k| manifest_toolchain(k) == Some(Toolchain::Cpp) && manifest.starts_with(k.parent().unwrap_or(Path::new("/"))));
+            if !nested_cmake {
+                kept.push(manifest);
+            }
+        }
+        let mut projects: Vec<Project> = files.iter().map(|f| read_project(f, "")).chain(kept.iter().map(|m| read_manifest(m, ""))).collect();
         projects.sort_by_key(|p| p.name.to_ascii_lowercase());
         Ok(Self {
             name: dir.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string(),

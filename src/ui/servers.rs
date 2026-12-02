@@ -1,0 +1,313 @@
+//! Language servers and toolchains of the other languages: clangd (C/C++), rust-analyzer,
+//! gopls and the TypeScript language server, started on demand when a file of their language
+//! is opened or the solution contains one of their projects.
+
+use super::app::{App, Bottom, Log, LspState, Msg};
+use crate::core::build::{OutputKind, Severity};
+use crate::core::lsp::{self, LspClient, LspEvent, LspLaunch};
+use crate::core::process::CancelToken;
+use crate::core::toolchain::{self, Component, ServerKind, Toolchain};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+/// One running (or stopped) language server.
+pub struct LangServer {
+    pub client: Option<LspClient>,
+    pub state: LspState,
+    pub status: String,
+    /// It crashed: not restarted automatically (the user restarts it from the settings).
+    pub failed: bool,
+    /// The last lines it logged, shown when it stops unexpectedly.
+    recent: VecDeque<String>,
+}
+
+impl LangServer {
+    fn off(reason: String) -> Self {
+        Self { client: None, state: LspState::Off(reason), status: String::new(), failed: false, recent: VecDeque::new() }
+    }
+}
+
+impl App {
+    /// The server for a document's language, if any.
+    pub(super) fn server_kind(&self, index: usize) -> Option<ServerKind> {
+        self.docs.get(index).and_then(|d| ServerKind::for_language(d.language))
+    }
+
+    pub(super) fn client(&self, kind: ServerKind) -> Option<&LspClient> {
+        match kind {
+            ServerKind::CSharp => self.lsp.as_ref(),
+            other => self.servers.get(&other).and_then(|s| s.client.as_ref()),
+        }
+    }
+
+    pub(super) fn all_clients(&self) -> Vec<(ServerKind, &LspClient)> {
+        let mut clients: Vec<(ServerKind, &LspClient)> = self.lsp.iter().map(|c| (ServerKind::CSharp, c)).collect();
+        clients.extend(self.servers.iter().filter_map(|(k, s)| s.client.as_ref().map(|c| (*k, c))));
+        clients
+    }
+
+    /// The server answers every request (C#: projects are loaded).
+    pub(super) fn server_ready(&self, kind: ServerKind) -> bool {
+        match kind {
+            ServerKind::CSharp => self.lsp.is_some() && self.lsp_state == LspState::Ready,
+            other => self.servers.get(&other).map(|s| s.client.is_some() && s.state == LspState::Ready).unwrap_or(false),
+        }
+    }
+
+    /// Whether the editor may ask the server of this document for hovers and completions.
+    pub(super) fn doc_server_usable(&self, index: usize) -> bool {
+        match self.server_kind(index) {
+            Some(ServerKind::CSharp) => self.lsp.is_some() && matches!(self.lsp_state, LspState::Ready | LspState::Loading),
+            Some(other) => self.server_ready(other),
+            None => false,
+        }
+    }
+
+    /// State and status line of the server of a document (for the status bar).
+    pub(super) fn server_state(&self, kind: ServerKind) -> (LspState, String) {
+        match kind {
+            ServerKind::CSharp => (self.lsp_state.clone(), self.lsp_status.clone()),
+            other => match self.servers.get(&other) {
+                Some(server) => (server.state.clone(), server.status.clone()),
+                None => {
+                    let toolchain = other.toolchain().map(|t| t.short()).unwrap_or("");
+                    let installed = other.toolchain().and_then(|t| self.toolchains.get(&t)).map(|s| s.server.found()).unwrap_or(false);
+                    let reason = if installed { format!("{} starts when a file of its language is open.", other.label()) } else { format!("{} is not installed (Settings > SDKs > {toolchain}).", other.label()) };
+                    (LspState::Off(reason), String::new())
+                }
+            },
+        }
+    }
+
+    // ------------------------------------------------------------------ toolchains
+
+    /// Looks for compilers and language servers in the background.
+    pub(super) fn scan_toolchains(&mut self) {
+        if self.toolchains_scanning {
+            return;
+        }
+        self.toolchains_scanning = true;
+        let paths = self.paths.clone();
+        self.spawn(move |tx, _| {
+            let statuses = std::thread::scope(|scope| {
+                let handles: Vec<_> = Toolchain::ALL.iter().map(|t| scope.spawn(|| toolchain::detect(&paths, *t))).collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<_>>()
+            });
+            let _ = tx.send(Msg::Toolchains(statuses));
+        });
+    }
+
+    pub(super) fn on_toolchains(&mut self, statuses: Vec<toolchain::Status>) {
+        self.toolchains_scanning = false;
+        for status in statuses {
+            self.toolchains.insert(status.toolchain, status);
+        }
+        // Servers that were missing may have been installed meanwhile.
+        self.servers.retain(|_, s| s.client.is_some() || s.failed);
+        self.ensure_language_servers();
+    }
+
+    /// Starts the servers of the languages in use: open documents and projects of the solution.
+    pub(super) fn ensure_language_servers(&mut self) {
+        let mut wanted: Vec<ServerKind> = self.docs.iter().filter_map(|d| ServerKind::for_language(d.language)).filter(|k| *k != ServerKind::CSharp).collect();
+        if let Some(solution) = &self.solution {
+            wanted.extend(solution.projects.iter().filter_map(|p| p.toolchain()).map(Toolchain::server));
+        }
+        wanted.sort_by_key(|k| *k as u8);
+        wanted.dedup();
+        if wanted.is_empty() {
+            return;
+        }
+        if self.toolchains.is_empty() {
+            self.scan_toolchains(); // starts them once the scan is done
+            return;
+        }
+        for kind in wanted {
+            if !self.servers.contains_key(&kind) {
+                self.start_server(kind);
+            }
+        }
+    }
+
+    fn start_server(&mut self, kind: ServerKind) {
+        let Some(toolchain) = kind.toolchain() else { return };
+        let Some(executable) = self.toolchains.get(&toolchain).and_then(|s| s.server.path.clone()) else {
+            let reason = format!("{} is not installed. Install it from Settings > SDKs > {}.", kind.label(), toolchain.short());
+            self.servers.insert(kind, LangServer::off(reason));
+            return;
+        };
+        let Some(command) = toolchain::server_command(&self.paths, kind, &executable) else {
+            self.servers.insert(kind, LangServer::off(format!("{} needs Node.js. Install it from Settings > SDKs > Node.js.", kind.label())));
+            return;
+        };
+
+        // Workspace folders: the project folders of this toolchain (outermost only).
+        let mut folders: Vec<PathBuf> = self.solution.iter().flat_map(|s| s.projects.iter()).filter(|p| p.toolchain() == Some(toolchain)).map(|p| p.dir().to_path_buf()).collect();
+        folders.sort_by_key(|f| f.components().count());
+        let mut outermost: Vec<PathBuf> = Vec::new();
+        for folder in folders {
+            if !outermost.iter().any(|o| folder.starts_with(o)) {
+                outermost.push(folder);
+            }
+        }
+        let root = self
+            .solution
+            .as_ref()
+            .map(|s| s.root.clone())
+            .or_else(|| self.docs.iter().find(|d| ServerKind::for_language(d.language) == Some(kind)).and_then(|d| d.path.parent().map(|p| p.to_path_buf())))
+            .unwrap_or_else(|| self.paths.projects.clone());
+        let root = if outermost.len() == 1 { outermost[0].clone() } else { root };
+
+        let env = toolchain::environment(&self.paths);
+        let ctx = self.ctx.clone();
+        let launch = LspLaunch { program: &command.program, args: &command.args, env: &env, root: &root, folders: &outermost, workspace: lsp::Workspace::Folders };
+        match LspClient::start(launch, move || ctx.request_repaint()) {
+            Ok(client) => {
+                let mut server = LangServer::off(String::new());
+                server.client = Some(client);
+                server.state = LspState::Starting;
+                server.status = format!("Starting {}…", kind.label());
+                self.servers.insert(kind, server);
+                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+                    doc.synced_version = None;
+                    doc.diagnostics_pulled_version = None;
+                }
+            }
+            Err(error) => {
+                let mut server = LangServer::off(error);
+                server.failed = true;
+                self.servers.insert(kind, server);
+            }
+        }
+    }
+
+    pub(super) fn restart_server(&mut self, kind: ServerKind) {
+        if kind == ServerKind::CSharp {
+            self.restart_language_server();
+            return;
+        }
+        self.servers.remove(&kind);
+        self.pending.retain(|(k, _), _| *k != kind);
+        for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+            doc.diagnostic_sources.clear();
+            doc.diagnostics.clear();
+        }
+        self.start_server(kind);
+    }
+
+    /// Handles the lifecycle events of a non-C# server. Returns false for the events shared
+    /// with the C# server (diagnostics, responses), handled by the caller.
+    pub(super) fn handle_server_event(&mut self, kind: ServerKind, event: &LspEvent) -> bool {
+        let Some(server) = self.servers.get_mut(&kind) else { return true };
+        match event {
+            LspEvent::Initialized => {
+                server.state = LspState::Ready;
+                server.status.clear();
+                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+                    doc.diagnostics_pulled_version = None;
+                }
+                true
+            }
+            LspEvent::ProjectsLoaded => true,
+            LspEvent::Status(status) => {
+                server.status = status.clone();
+                true
+            }
+            LspEvent::Log(line) => {
+                server.recent.push_back(line.clone());
+                if server.recent.len() > 8 {
+                    server.recent.pop_front();
+                }
+                true
+            }
+            LspEvent::Exited => {
+                server.client = None;
+                server.failed = true;
+                server.state = LspState::Off(format!("{} stopped. Restart it from Settings > SDKs.", kind.label()));
+                let recent: Vec<String> = server.recent.drain(..).collect();
+                self.tools_log.push((format!("{} stopped.", kind.label()), OutputKind::Error));
+                self.tools_log.extend(recent.into_iter().map(|line| (line, OutputKind::Standard)));
+                self.pending.retain(|(k, _), _| *k != kind);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // ------------------------------------------------------------------- installing
+
+    pub(super) fn install_tool(&mut self, component: Component) {
+        let key = component.title();
+        if self.sdk.installs.contains_key(&key) {
+            return;
+        }
+        // A running server keeps its files open (and locked on Windows).
+        match component {
+            Component::Server(kind) => {
+                self.servers.remove(&kind);
+            }
+            Component::Rust => {
+                self.servers.remove(&ServerKind::RustAnalyzer);
+            }
+            Component::Node => {
+                self.servers.remove(&ServerKind::TypeScript);
+            }
+            _ => {}
+        }
+        self.sdk.installs.insert(key.clone(), crate::core::sdk::InstallProgress::Downloading { done: 0, total: 0 });
+        self.tools_log.push((format!("Installing {key}…"), OutputKind::Command));
+        let paths = self.paths.clone();
+        self.spawn(move |tx, ctx| {
+            let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
+            let progress = move |progress| {
+                let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
+                progress_ctx.request_repaint();
+            };
+            let (log_tx, log_ctx) = (tx.clone(), ctx.clone());
+            let log = move |line: String| {
+                let _ = log_tx.send(Msg::Output(Log::Tools, line, OutputKind::Standard));
+                log_ctx.request_repaint();
+            };
+            let result = toolchain::install(&paths, component, &CancelToken::new(), &progress, &log);
+            let _ = tx.send(Msg::ToolchainInstalled(component, result));
+        });
+    }
+
+    pub(super) fn on_component_installed(&mut self, component: Component, result: Result<String, String>) {
+        let title = component.title();
+        self.sdk.installs.remove(&title);
+        match result {
+            Ok(version) => {
+                self.tools_log.push((format!("{title} {version} installed."), OutputKind::Success));
+                self.toast(format!("{title} {version} installed in the workspace folder."), Some(Severity::Info));
+                if let Component::Server(kind) = component {
+                    self.servers.remove(&kind);
+                }
+            }
+            Err(error) => {
+                self.tools_log.push((format!("{title}: {error}"), OutputKind::Error));
+                self.error(format!("{title}: {error}"));
+                self.bottom = Bottom::Tools;
+                self.bottom_open = true;
+            }
+        }
+        self.toolchains.clear();
+        self.scan_toolchains();
+        self.refresh_storage();
+    }
+
+    pub(super) fn remove_tool(&mut self, component: Component) {
+        if let Component::Server(kind) = component {
+            self.servers.remove(&kind);
+        }
+        if component == Component::Rust {
+            self.servers.remove(&ServerKind::RustAnalyzer);
+        }
+        match toolchain::uninstall(&self.paths, component) {
+            Ok(()) => self.toast(format!("{} removed.", component.title()), None),
+            Err(error) => self.error(error),
+        }
+        self.scan_toolchains();
+        self.refresh_storage();
+    }
+}

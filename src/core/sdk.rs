@@ -297,9 +297,13 @@ fn http_agent() -> ureq::Agent {
 }
 
 pub fn http_get_json(url: &str) -> Res<serde_json::Value> {
-    let mut response = http_agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    let text = response.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(err)?;
+    let text = http_get_text(url)?;
     serde_json::from_str(&text).map_err(|e| format!("{url}: {e}"))
+}
+
+pub fn http_get_text(url: &str) -> Res<String> {
+    let mut response = http_agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    response.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(err)
 }
 
 fn text(value: &serde_json::Value, key: &str) -> String {
@@ -580,7 +584,7 @@ pub fn analyze(solution: &Solution, installation: Option<&Installation>, workloa
     let highest = frameworks.iter().map(|(_, f)| f.major).max().unwrap_or(0);
     let highest_sdk = sdks.iter().map(|s| s.major).max().unwrap_or(0);
     let mut sdk_missing = false;
-    if !solution.projects.is_empty() && (sdks.is_empty() || highest_sdk < highest) {
+    if solution.projects.iter().any(|p| p.is_dotnet()) && (sdks.is_empty() || highest_sdk < highest) {
         sdk_missing = true;
         let major = highest.max(MIN_MAJOR);
         let users = names(frameworks.iter().filter(|(_, f)| f.major == highest).map(|(p, _)| p.name.as_str()).collect());

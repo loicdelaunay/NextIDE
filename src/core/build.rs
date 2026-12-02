@@ -1,9 +1,11 @@
-//! Builds, tests and runs through the dotnet CLI, with MSBuild output turned into
-//! structured diagnostics.
+//! Builds, tests and runs: .NET through the dotnet CLI, other projects through cargo, go,
+//! npm and CMake. Compiler output is turned into structured diagnostics.
 
-use super::process::{self, CancelToken};
+use super::paths::WorkspacePaths;
+use super::process::{self, CancelToken, ProcessSpec};
 use super::project::Project;
 use super::sdk::DotnetEnv;
+use super::toolchain::{self, Toolchain};
 use super::Res;
 use regex::Regex;
 use std::path::{Path, PathBuf};
@@ -229,6 +231,310 @@ pub fn resolve_target_path(env: &DotnetEnv, project: &Project, configuration: &s
     Ok(PathBuf::from(target))
 }
 
+// ------------------------------------------------------------- other toolchains
+
+/// Parses a compiler line in the `file:line:col: severity: message` family: rustc
+/// (`--message-format=short`), gcc, clang, Go (no severity: always an error) and tsc's
+/// `file:line:col - error TS1234: message`. MSBuild-style lines (MSVC, classic tsc) are
+/// handled by `parse_msbuild_line`.
+pub fn parse_compiler_line(line: &str, toolchain: Toolchain) -> Option<Diagnostic> {
+    if let Some(diagnostic) = parse_msbuild_line(line) {
+        return Some(diagnostic);
+    }
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    let regex = LINE.get_or_init(|| {
+        Regex::new(r"^\s*(?P<file>(?:[A-Za-z]:)?[^:\s<>][^:<>]*?):(?P<line>\d+):(?:(?P<col>\d+):?)?\s*(?:-\s*)?(?:(?P<sev>fatal error|error|warning|note|help)(?:\[(?P<code>[^\]]+)\])?(?:\s+(?P<ts>TS\d+))?\s*:\s*)?(?P<msg>.*?)\s*$").unwrap()
+    });
+    let c = regex.captures(line)?;
+    let file = c["file"].trim();
+    let message = c["msg"].trim();
+    let severity = match c.name("sev").map(|m| m.as_str()) {
+        Some("error") | Some("fatal error") => Severity::Error,
+        Some("warning") => Severity::Warning,
+        Some(_) => return None,
+        // Go reports `file.go:3:5: undefined: x` without a severity.
+        None if toolchain == Toolchain::Go && file.ends_with(".go") && !message.is_empty() => Severity::Error,
+        None => return None,
+    };
+    let code = c.name("code").or(c.name("ts")).map(|m| m.as_str().to_string()).unwrap_or_default();
+    Some(Diagnostic {
+        severity,
+        code,
+        message: message.to_string(),
+        file: Some(PathBuf::from(file)),
+        line: c["line"].parse().unwrap_or(0),
+        column: c.name("col").and_then(|m| m.as_str().parse().ok()).unwrap_or(1),
+        project: None,
+    })
+}
+
+/// Compilers print paths relative to where they ran (cargo: the workspace root). Finds the
+/// file by trying the project folder and its parents.
+fn resolve_reported_path(file: &Path, project_dir: &Path) -> PathBuf {
+    if file.is_absolute() {
+        return file.to_path_buf();
+    }
+    let mut dir = Some(project_dir);
+    while let Some(current) = dir {
+        let candidate = super::project::normalize(&current.join(file));
+        if candidate.is_file() {
+            return candidate;
+        }
+        dir = current.parent();
+    }
+    super::project::normalize(&project_dir.join(file))
+}
+
+/// One step of a native build: program name (looked up on the toolchain PATH) and arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+fn step(program: &str, args: &[&str]) -> Step {
+    Step { program: program.to_string(), args: args.iter().map(|a| a.to_string()).collect() }
+}
+
+fn package_scripts(project: &Project) -> Vec<String> {
+    std::fs::read_to_string(&project.path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| json.get("scripts").and_then(|s| s.as_object()).map(|m| m.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+/// The commands a build action runs for a non-.NET project, in order.
+pub fn native_steps(project: &Project, action: BuildAction, configuration: &str) -> Vec<Step> {
+    let release = configuration.eq_ignore_ascii_case("Release");
+    let Some(toolchain) = project.toolchain() else { return vec![] };
+    match toolchain {
+        Toolchain::Rust => {
+            let mut build = step("cargo", &["build", "--message-format=short"]);
+            if release || action == BuildAction::Publish {
+                build.args.push("--release".into());
+            }
+            match action {
+                BuildAction::Build | BuildAction::Publish => vec![build],
+                BuildAction::Rebuild => vec![step("cargo", &["clean"]), build],
+                BuildAction::Clean => vec![step("cargo", &["clean"])],
+                BuildAction::Restore => vec![step("cargo", &["fetch"])],
+                BuildAction::Test => {
+                    let mut test = step("cargo", &["test", "--message-format=short"]);
+                    if release {
+                        test.args.push("--release".into());
+                    }
+                    vec![test]
+                }
+            }
+        }
+        Toolchain::Go => match action {
+            BuildAction::Build => vec![step("go", &["build", "./..."])],
+            BuildAction::Rebuild => vec![step("go", &["build", "-a", "./..."])],
+            BuildAction::Clean => vec![step("go", &["clean", "-cache"])],
+            BuildAction::Restore => vec![step("go", &["mod", "download"])],
+            BuildAction::Test => vec![step("go", &["test", "./..."])],
+            BuildAction::Publish => vec![step("go", &["build", "-trimpath", "-ldflags=-s -w", "-o", "bin/", "./..."])],
+        },
+        Toolchain::Node => {
+            let scripts = package_scripts(project);
+            let has = |name: &str| scripts.iter().any(|s| s == name);
+            let install = step("npm", &["install", "--no-audit", "--no-fund"]);
+            let needs_install = !project.dir().join("node_modules").is_dir();
+            let mut steps: Vec<Step> = Vec::new();
+            match action {
+                BuildAction::Restore => steps.push(install),
+                BuildAction::Build | BuildAction::Rebuild | BuildAction::Publish => {
+                    if needs_install || action == BuildAction::Rebuild {
+                        steps.push(install);
+                    }
+                    if has("build") {
+                        steps.push(step("npm", &["run", "build"]));
+                    } else if project.dir().join("tsconfig.json").is_file() {
+                        steps.push(step("npm", &["exec", "--", "tsc", "--pretty", "false"]));
+                    }
+                }
+                BuildAction::Clean => {
+                    if has("clean") {
+                        steps.push(step("npm", &["run", "clean"]));
+                    }
+                }
+                BuildAction::Test => {
+                    if needs_install {
+                        steps.push(install);
+                    }
+                    steps.push(step("npm", &["test"]));
+                }
+            }
+            steps
+        }
+        Toolchain::Cpp => {
+            let config = if release || action == BuildAction::Publish { "Release" } else { "Debug" };
+            let configure_type = format!("-DCMAKE_BUILD_TYPE={config}");
+            let configure = step("cmake", &["-S", ".", "-B", "build", &configure_type, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
+            let configured = project.dir().join("build").join("CMakeCache.txt").is_file();
+            let build = step("cmake", &["--build", "build", "--config", config]);
+            let mut steps = Vec::new();
+            if !configured || action == BuildAction::Restore {
+                steps.push(configure);
+            }
+            match action {
+                BuildAction::Build | BuildAction::Publish => steps.push(build),
+                BuildAction::Rebuild => steps.push(step("cmake", &["--build", "build", "--config", config, "--clean-first"])),
+                BuildAction::Clean => {
+                    if configured {
+                        steps = vec![step("cmake", &["--build", "build", "--target", "clean"])];
+                    }
+                }
+                BuildAction::Restore => {}
+                BuildAction::Test => {
+                    steps.push(build);
+                    steps.push(step("ctest", &["--test-dir", "build", "-C", config, "--output-on-failure"]));
+                }
+            }
+            steps
+        }
+    }
+}
+
+/// Resolves a step to a process: npm goes through node, everything else is looked up on
+/// the toolchain PATH (managed installations first).
+fn step_process(paths: &WorkspacePaths, step: &Step, cwd: &Path) -> Res<ProcessSpec> {
+    let env = toolchain::environment(paths);
+    let mut spec = if step.program == "npm" {
+        toolchain::npm_command(&env).ok_or("npm was not found. Install Node.js from Settings > SDKs > JavaScript.")?
+    } else {
+        let program = toolchain::which(&step.program, env.get("PATH").map(String::as_str))
+            .ok_or_else(|| format!("'{}' was not found. Install it from Settings > SDKs.", step.program))?;
+        ProcessSpec { program, args: vec![], cwd: None, env: env.clone() }
+    };
+    spec.args.extend(step.args.iter().cloned());
+    spec.cwd = Some(cwd.to_path_buf());
+    spec.env.insert("CARGO_TERM_COLOR".into(), "never".into());
+    spec.env.insert("NO_COLOR".into(), "1".into());
+    spec.env.insert("FORCE_COLOR".into(), "0".into());
+    Ok(spec)
+}
+
+/// Builds a non-.NET project (blocking: call from a worker thread).
+pub fn run_native_build(
+    paths: &WorkspacePaths,
+    project: &Project,
+    action: BuildAction,
+    configuration: &str,
+    cancel: &CancelToken,
+    output: impl Fn(String, OutputKind) + Send + Sync + 'static,
+) -> Res<BuildResult> {
+    let started = std::time::Instant::now();
+    let toolchain = project.toolchain().ok_or("Not a native project.")?;
+    let output = Arc::new(output);
+    let diagnostics: Arc<Mutex<Vec<Diagnostic>>> = Default::default();
+    let dir = project.dir().to_path_buf();
+    let mut code = Some(0);
+    for step in native_steps(project, action, configuration) {
+        let spec = step_process(paths, &step, &dir)?;
+        output(spec.display(), OutputKind::Command);
+        let sink = diagnostics.clone();
+        let line_output = output.clone();
+        let (project_dir, project_name) = (dir.clone(), project.name.clone());
+        code = process::run(&spec, cancel, move |line, _| match parse_compiler_line(line, toolchain) {
+            Some(mut diagnostic) => {
+                diagnostic.file = diagnostic.file.map(|f| resolve_reported_path(&f, &project_dir));
+                diagnostic.project = Some(project_name.clone());
+                let kind = if diagnostic.severity == Severity::Error { OutputKind::Error } else { OutputKind::Warning };
+                let mut list = sink.lock().unwrap_or_else(|p| p.into_inner());
+                if !list.contains(&diagnostic) {
+                    list.push(diagnostic);
+                }
+                line_output(line.to_string(), kind);
+            }
+            None => line_output(line.to_string(), OutputKind::Standard),
+        })?;
+        if code != Some(0) {
+            break;
+        }
+    }
+    let diagnostics = std::mem::take(&mut *diagnostics.lock().unwrap_or_else(|p| p.into_inner()));
+    let result = BuildResult { action, success: code == Some(0), cancelled: code.is_none(), seconds: started.elapsed().as_secs_f32(), diagnostics };
+    let label = format!("{} {}", action.label(), project.name);
+    match code {
+        None => output(format!("{label} cancelled."), OutputKind::Info),
+        Some(0) => output(format!("{label} succeeded in {:.1}s — {} warning(s)", result.seconds, result.warnings()), OutputKind::Success),
+        Some(_) => output(format!("{label} failed in {:.1}s — {} error(s), {} warning(s)", result.seconds, result.errors(), result.warnings()), OutputKind::Error),
+    }
+    Ok(result)
+}
+
+/// The command that starts a non-.NET project.
+pub fn native_run_step(project: &Project, configuration: &str) -> Res<Step> {
+    let release = configuration.eq_ignore_ascii_case("Release");
+    match project.toolchain().ok_or("Not a native project.")? {
+        Toolchain::Rust => {
+            let mut run = step("cargo", &["run"]);
+            if release {
+                run.args.push("--release".into());
+            }
+            Ok(run)
+        }
+        Toolchain::Go => Ok(step("go", &["run", "."])),
+        Toolchain::Node => {
+            let scripts = package_scripts(project);
+            if let Some(script) = ["start", "dev", "serve"].iter().find(|s| scripts.iter().any(|x| x == *s)) {
+                return Ok(if *script == "start" { step("npm", &["start"]) } else { step("npm", &["run", script]) });
+            }
+            let main = std::fs::read_to_string(&project.path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|j| j.get("main").and_then(|m| m.as_str()).map(str::to_string))
+                .unwrap_or_else(|| "index.js".into());
+            Ok(step("node", &[&main]))
+        }
+        Toolchain::Cpp => {
+            let config = if release { "Release" } else { "Debug" };
+            let build = project.dir().join("build");
+            let name = if cfg!(windows) { format!("{}.exe", project.name) } else { project.name.clone() };
+            [build.join(&name), build.join(config).join(&name), build.join("bin").join(&name), build.join("bin").join(config).join(&name)]
+                .into_iter()
+                .find(|p| p.is_file())
+                .map(|p| Step { program: p.to_string_lossy().to_string(), args: vec![] })
+                .ok_or_else(|| format!("No executable named {name} was found in the build folder. Build the project first."))
+        }
+    }
+}
+
+/// Runs a non-.NET project (building it first for CMake) and streams its console.
+pub fn run_native_project(
+    paths: &WorkspacePaths,
+    project: &Project,
+    configuration: &str,
+    cancel: &CancelToken,
+    output: impl Fn(String, OutputKind) + Send + Sync + 'static,
+) -> Res<Option<i32>> {
+    let output = Arc::new(output);
+    if project.toolchain() == Some(Toolchain::Cpp) {
+        let build_output = output.clone();
+        let result = run_native_build(paths, project, BuildAction::Build, configuration, cancel, move |line, kind| build_output(line, kind))?;
+        if !result.success {
+            return Ok(if result.cancelled { None } else { Some(1) });
+        }
+    }
+    let step = native_run_step(project, configuration)?;
+    let spec = if Path::new(&step.program).is_absolute() {
+        ProcessSpec { program: PathBuf::from(&step.program), args: step.args.clone(), cwd: Some(project.dir().to_path_buf()), env: toolchain::environment(paths) }
+    } else {
+        step_process(paths, &step, project.dir())?
+    };
+    output(spec.display(), OutputKind::Command);
+    let line_output = output.clone();
+    let code = process::run(&spec, cancel, move |line, is_error| line_output(line.to_string(), if is_error { OutputKind::Error } else { OutputKind::Standard }))?;
+    match code {
+        None => output("Process stopped.".into(), OutputKind::Info),
+        Some(0) => output("Process finished with exit code 0.".into(), OutputKind::Success),
+        Some(code) => output(format!("Process finished with exit code {code}."), OutputKind::Error),
+    }
+    Ok(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +570,71 @@ mod tests {
         let args = build_arguments(BuildAction::Rebuild, Path::new("/s/Demo.sln"), "Release");
         assert_eq!(args, ["build", "--no-incremental", "/s/Demo.sln", "-c", "Release", "-nologo", "-tl:off", "-clp:NoSummary", "-p:GenerateFullPaths=true"]);
         assert!(!build_arguments(BuildAction::Restore, Path::new("/s"), "Debug").contains(&"-c".to_string()));
+    }
+    #[test]
+    fn compiler_diagnostics_are_parsed() {
+        let rust = parse_compiler_line("src/main.rs:3:5: error[E0425]: cannot find value `x` in this scope", Toolchain::Rust).unwrap();
+        assert_eq!((rust.severity, rust.code.as_str(), rust.line, rust.column, rust.file.as_deref()), (Severity::Error, "E0425", 3, 5, Some(Path::new("src/main.rs"))));
+        let warning = parse_compiler_line("src/lib.rs:2:9: warning: unused variable: `y`", Toolchain::Rust).unwrap();
+        assert_eq!((warning.severity, warning.message.as_str()), (Severity::Warning, "unused variable: `y`"));
+        let gcc = parse_compiler_line("/src/app/main.cpp:10:5: error: 'x' was not declared in this scope", Toolchain::Cpp).unwrap();
+        assert_eq!((gcc.severity, gcc.line, gcc.file.as_deref()), (Severity::Error, 10, Some(Path::new("/src/app/main.cpp"))));
+        let fatal = parse_compiler_line("main.c:1:10: fatal error: missing.h: No such file or directory", Toolchain::Cpp).unwrap();
+        assert_eq!(fatal.severity, Severity::Error);
+        let msvc = parse_compiler_line(r"C:\src\main.cpp(10,5): error C2065: 'x': undeclared identifier [C:\src\build\app.vcxproj]", Toolchain::Cpp).unwrap();
+        assert_eq!((msvc.code.as_str(), msvc.line), ("C2065", 10));
+        let go = parse_compiler_line("./main.go:7:2: undefined: fmt.Printn", Toolchain::Go).unwrap();
+        assert_eq!((go.severity, go.line, go.column, go.message.as_str()), (Severity::Error, 7, 2, "undefined: fmt.Printn"));
+        let tsc = parse_compiler_line("src/index.ts:4:7 - error TS2322: Type 'string' is not assignable to type 'number'.", Toolchain::Node).unwrap();
+        assert_eq!((tsc.code.as_str(), tsc.line, tsc.column), ("TS2322", 4, 7));
+        let classic = parse_compiler_line("src/index.ts(4,7): error TS2322: Type 'string' is not assignable.", Toolchain::Node).unwrap();
+        assert_eq!(classic.code, "TS2322");
+
+        for line in [
+            "   Compiling demo v0.1.0 (/src/demo)",
+            "src/main.rs:3:5: note: required by a bound",
+            "# example.com/app",
+            "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s",
+            "http://localhost:3000",
+            "at Object.<anonymous> (/src/index.js:3:9)",
+        ] {
+            assert!(parse_compiler_line(line, Toolchain::Rust).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn native_build_steps_follow_the_toolchain() {
+        use crate::core::db::tests::TempDir;
+        let dir = TempDir::new();
+        let manifest = |name: &str, text: &str| {
+            let path = dir.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            crate::core::project::read_manifest(&path, "")
+        };
+        let crate_project = manifest("app/Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n");
+        assert_eq!(native_steps(&crate_project, BuildAction::Build, "Release"), [step("cargo", &["build", "--message-format=short", "--release"])]);
+        assert_eq!(native_run_step(&crate_project, "Debug").unwrap(), step("cargo", &["run"]));
+        let go = manifest("svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+        assert_eq!(native_steps(&go, BuildAction::Test, "Debug"), [step("go", &["test", "./..."])]);
+        let node = manifest("web/package.json", r#"{ "name": "web", "scripts": { "build": "vite build", "dev": "vite" } }"#);
+        assert_eq!(native_steps(&node, BuildAction::Build, "Debug"), [step("npm", &["install", "--no-audit", "--no-fund"]), step("npm", &["run", "build"])]);
+        assert_eq!(native_run_step(&node, "Debug").unwrap(), step("npm", &["run", "dev"]));
+        let cmake = manifest("native/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(engine CXX)\nadd_executable(engine main.cpp)\n");
+        let steps = native_steps(&cmake, BuildAction::Build, "Debug");
+        assert_eq!(steps.len(), 2, "configure, then build");
+        assert_eq!(steps[1], step("cmake", &["--build", "build", "--config", "Debug"]));
+        assert!(native_run_step(&cmake, "Debug").is_err(), "nothing built yet");
+    }
+
+    #[test]
+    fn reported_paths_are_resolved_from_the_project_or_its_parents() {
+        use crate::core::db::tests::TempDir;
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.0.join("crates/core/src")).unwrap();
+        std::fs::write(dir.0.join("crates/core/src/lib.rs"), "").unwrap();
+        // cargo reports paths relative to the workspace root, the member runs in its own folder.
+        let resolved = resolve_reported_path(Path::new("crates/core/src/lib.rs"), &dir.0.join("crates/core"));
+        assert_eq!(resolved, dir.0.join("crates/core/src/lib.rs"));
     }
 }

@@ -1,7 +1,7 @@
 //! Tool windows: the side panels (search, NuGet, SDK manager) and the bottom panels
 //! (problems, build / run / tools output, usages).
 
-use super::app::{App, Bottom, Log, LspState, NuGetView, Usage};
+use super::app::{App, Bottom, Log, LspState, NuGetView, SdkLang, Usage};
 use super::explorer::file_icon;
 use super::icons;
 use super::theme::Theme;
@@ -9,6 +9,7 @@ use super::widgets::{self, Btn};
 use crate::core::build::{OutputKind, Severity};
 use crate::core::paths::format_size;
 use crate::core::sdk::{self, Component, InstallProgress, KNOWN_WORKLOADS};
+use crate::core::toolchain::{self, Component as ToolComponent, Toolchain};
 use egui::{Align, Align2, Layout, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -477,7 +478,225 @@ impl App {
     }
 
     /// The "SDKs & tools" page of the settings.
+    /// The SDK page: one tab per language family.
     pub(super) fn sdk_settings(&mut self, ui: &mut Ui) {
+        let th = self.th.clone();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space(8.0);
+            let tabs: [(SdkLang, &str, &str); 5] = [
+                (SdkLang::Dotnet, icons::DEPLOYED_CODE, ".NET"),
+                (SdkLang::Toolchain(Toolchain::Cpp), icons::MEMORY, "C / C++"),
+                (SdkLang::Toolchain(Toolchain::Rust), icons::SETTINGS_SUGGEST, "Rust"),
+                (SdkLang::Toolchain(Toolchain::Go), icons::ROCKET_LAUNCH, "Go"),
+                (SdkLang::Toolchain(Toolchain::Node), icons::JAVASCRIPT, "JavaScript"),
+            ];
+            for (lang, glyph, label) in tabs {
+                let ready = match lang {
+                    SdkLang::Dotnet => self.env.active().is_some(),
+                    SdkLang::Toolchain(t) => self.toolchains.get(&t).map(|s| s.is_ready()).unwrap_or(false),
+                };
+                let badge = ready.then_some((0usize, th.c.success));
+                if widgets::tab(ui, &th, Some(glyph), label, badge, self.sdk.lang == lang).clicked() {
+                    self.sdk.lang = lang;
+                }
+            }
+        });
+        let separator = ui.available_rect_before_wrap();
+        ui.painter().hline(separator.x_range(), separator.top(), egui::Stroke::new(1.0, th.c.outline_variant));
+        ui.add_space(10.0);
+        if self.toolchains.is_empty() && !self.toolchains_scanning {
+            self.scan_toolchains();
+        }
+        match self.sdk.lang {
+            SdkLang::Dotnet => self.dotnet_settings(ui),
+            SdkLang::Toolchain(toolchain) => self.toolchain_settings(ui, toolchain),
+        }
+    }
+
+    fn install_progress_rows(&self, ui: &mut Ui) {
+        let th = self.th.clone();
+        let c = th.c;
+        for (title, progress) in &self.sdk.installs {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    let (text, fraction) = match progress {
+                        InstallProgress::Downloading { done, total } if *total > 0 => (format!("Downloading {title} — {} / {}", format_size(*done), format_size(*total)), Some(*done as f32 / *total as f32)),
+                        InstallProgress::Downloading { done, .. } if *done > 0 => (format!("Downloading {title} — {}", format_size(*done)), None),
+                        InstallProgress::Downloading { .. } => (format!("Installing {title}…"), None),
+                        InstallProgress::Verifying => (format!("Verifying {title}…"), None),
+                        InstallProgress::Extracting => (format!("Installing {title}…"), None),
+                    };
+                    widgets::text(ui, text, widgets::small(), c.on_surface);
+                    widgets::progress(ui, &th, fraction, ui.available_width() - 14.0);
+                });
+            });
+        }
+    }
+
+    /// C/C++, Rust, Go or JavaScript: what was found, what can be downloaded, the language server.
+    fn toolchain_settings(&mut self, ui: &mut Ui, toolchain: Toolchain) {
+        let th = self.th.clone();
+        let c = th.c;
+        let status = self.toolchains.get(&toolchain).cloned();
+        let mut install: Option<ToolComponent> = None;
+        let mut remove: Option<ToolComponent> = None;
+        let mut restart = false;
+        let mut rescan = false;
+        let kind = toolchain.server();
+
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let intro = format!("{} toolchains found on this machine are used as they are. Missing ones can be downloaded into the workspace folder next to NextIDE: nothing is installed system-wide.", toolchain.label());
+            ui.add(egui::Label::new(egui::RichText::new(intro).font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                rescan = widgets::icon_button(ui, &th, icons::REFRESH, "Look for the tools again").clicked();
+            });
+        });
+        ui.spacing_mut().item_spacing.y = 4.0;
+        self.install_progress_rows(ui);
+
+        // What is installed.
+        ui.add_space(6.0);
+        widgets::section(ui, &th, "Toolchain");
+        let Some(status) = status else {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                widgets::progress(ui, &th, None, 120.0);
+                widgets::text(ui, "Looking for the tools…", widgets::small(), c.on_surface_variant);
+            });
+            if rescan {
+                self.scan_toolchains();
+            }
+            return;
+        };
+        let tool_row = |ui: &mut Ui, tool: &toolchain::Tool, id: &str| {
+            let (rect, _) = widgets::row(ui, &th, ("tool", id, &tool.name), 46.0, false);
+            let (glyph, color) = if tool.found() { (icons::CHECK_CIRCLE, c.success) } else if tool.problem.is_some() { (icons::WARNING, c.warning) } else { (icons::RADIO_BUTTON_UNCHECKED, c.outline) };
+            widgets::paint_icon(ui, egui::Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), egui::Vec2::splat(20.0)), glyph, 18.0, color);
+            let title = match &tool.version {
+                Some(version) => format!("{} {version}", tool.name),
+                None => tool.name.clone(),
+            };
+            ui.painter().text(pos2(rect.left() + 42.0, rect.top() + 15.0), Align2::LEFT_CENTER, title, widgets::label(), c.on_surface);
+            let detail = match (&tool.path, &tool.problem) {
+                (Some(path), _) => path.display().to_string(),
+                (None, Some(problem)) => problem.clone(),
+                (None, None) => "Not found".to_string(),
+            };
+            widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.top() + 33.0), rect.width() - 140.0, &detail, widgets::mono(10.5), c.on_surface_variant);
+            if tool.managed {
+                widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), "workspace", c.secondary_container, c.on_secondary_container);
+            }
+        };
+        for tool in &status.tools {
+            tool_row(ui, tool, "t");
+        }
+        if !status.is_ready() {
+            let hint = match toolchain {
+                Toolchain::Cpp if cfg!(windows) => "No C/C++ compiler was found. Download LLVM-MinGW below (self-contained clang), or install the Visual Studio Build Tools.",
+                Toolchain::Cpp => "No C/C++ compiler was found. Install gcc or clang with the package manager (for example: sudo apt install build-essential cmake).",
+                Toolchain::Rust => "Rust is not installed. Download it below: rustup installs the stable toolchain into the workspace folder.",
+                Toolchain::Go => "Go is not installed. Download it below.",
+                Toolchain::Node => "Node.js is not installed. Download the LTS release below.",
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                widgets::card(ui, c.surface_container_highest, |ui| {
+                    ui.set_width(ui.available_width() - 12.0);
+                    ui.horizontal(|ui| {
+                        widgets::icon(ui, icons::INFO, 17.0, c.primary);
+                        ui.add(egui::Label::new(egui::RichText::new(hint).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    });
+                });
+            });
+        }
+
+        // Downloads.
+        ui.add_space(6.0);
+        widgets::section(ui, &th, "Download into the workspace");
+        for component in toolchain.components() {
+            let installed = component.is_installed(&self.paths);
+            let busy = self.sdk.installs.contains_key(&component.title());
+            let (rect, _) = widgets::row(ui, &th, ("component", component.title()), 50.0, false);
+            ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 16.0), Align2::LEFT_CENTER, component.title(), widgets::label(), c.on_surface);
+            widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 35.0), rect.width() - 130.0, component.description(), widgets::small(), c.on_surface_variant);
+            let mut right = rect.right() - 26.0;
+            for (glyph, tip, action) in [(icons::DOWNLOAD, if installed { "Update" } else { "Download and install" }, 0), (icons::DELETE, "Remove from the workspace", 1)] {
+                if action == 1 && !installed {
+                    continue;
+                }
+                let button = egui::Rect::from_center_size(pos2(right, rect.center().y), egui::Vec2::splat(30.0));
+                let response = ui.interact(button, ui.scope_id().with(("component-action", component.title(), action)), Sense::click());
+                if response.hovered() && !busy {
+                    ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(if action == 1 { c.error } else { c.primary }, 0.12));
+                }
+                let color = if busy { c.outline } else if action == 1 { c.on_surface_variant } else { c.primary };
+                widgets::paint_icon(ui, button, if action == 0 && installed { icons::UPDATE } else { glyph }, 19.0, color);
+                if response.on_hover_text(tip).clicked() && !busy {
+                    if action == 0 { install = Some(*component) } else { remove = Some(*component) }
+                }
+                right -= 34.0;
+            }
+            if installed {
+                widgets::paint_badge(ui, pos2(right + 8.0, rect.center().y), "installed", c.secondary_container, c.on_secondary_container);
+            }
+        }
+
+        // Language server.
+        ui.add_space(6.0);
+        widgets::section(ui, &th, &format!("Language server — {}", kind.label()));
+        tool_row(ui, &status.server, "server");
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.vertical(|ui| {
+                let (state, line) = self.server_state(kind);
+                let (glyph, color, text) = match &state {
+                    LspState::Ready => (icons::AUTO_AWESOME, c.success, "Running — completion, diagnostics, navigation, rename and formatting are available".to_string()),
+                    LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.primary, if line.is_empty() { "Starting…".to_string() } else { line.clone() }),
+                    LspState::Off(reason) => (icons::INFO, c.outline, reason.clone()),
+                };
+                ui.horizontal(|ui| {
+                    widgets::icon(ui, glyph, 17.0, color);
+                    ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                });
+                ui.add(egui::Label::new(egui::RichText::new(ToolComponent::Server(kind).description()).font(widgets::small()).color(c.outline)).wrap());
+                ui.horizontal(|ui| {
+                    let component = ToolComponent::Server(kind);
+                    let busy = self.sdk.installs.contains_key(&component.title());
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if widgets::button(ui, &th, Btn::Tonal, Some(icons::DOWNLOAD), if status.server.found() { "Update" } else { "Install" }).clicked() {
+                            install = Some(component);
+                        }
+                    });
+                    if status.server.found() && widgets::button(ui, &th, Btn::Text, Some(icons::RESTART_ALT), "Restart").clicked() {
+                        restart = true;
+                    }
+                    if component.is_installed(&self.paths) && widgets::button(ui, &th, Btn::Danger, Some(icons::DELETE), "Remove").clicked() {
+                        remove = Some(component);
+                    }
+                });
+            });
+        });
+        ui.add_space(16.0);
+
+        if rescan {
+            self.toolchains.clear();
+            self.scan_toolchains();
+        }
+        if let Some(component) = install {
+            self.install_tool(component);
+        }
+        if let Some(component) = remove {
+            self.remove_tool(component);
+        }
+        if restart {
+            self.restart_server(kind);
+        }
+    }
+
+    fn dotnet_settings(&mut self, ui: &mut Ui) {
         let th = self.th.clone();
         let c = th.c;
         let mut reload = false;
@@ -535,21 +754,7 @@ impl App {
             });
 
             // Downloads in progress.
-            for (title, progress) in &self.sdk.installs {
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        let (text, fraction) = match progress {
-                            InstallProgress::Downloading { done, total } if *total > 0 => (format!("Downloading {title} — {} / {}", format_size(*done), format_size(*total)), Some(*done as f32 / *total as f32)),
-                            InstallProgress::Downloading { done, .. } => (format!("Downloading {title} — {}", format_size(*done)), None),
-                            InstallProgress::Verifying => (format!("Verifying {title}…"), None),
-                            InstallProgress::Extracting => (format!("Extracting {title}…"), None),
-                        };
-                        widgets::text(ui, text, widgets::small(), c.on_surface);
-                        widgets::progress(ui, &th, fraction, ui.available_width() - 14.0);
-                    });
-                });
-            }
+            self.install_progress_rows(ui);
             if let Some(tool) = &self.sdk.busy_tool {
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);

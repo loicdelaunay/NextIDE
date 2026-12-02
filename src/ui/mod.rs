@@ -9,6 +9,7 @@ pub mod explorer;
 pub mod icons;
 pub mod keymap;
 pub mod panels;
+pub mod servers;
 pub mod shell;
 pub mod theme;
 pub mod widgets;

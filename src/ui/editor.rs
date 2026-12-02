@@ -9,7 +9,7 @@ use super::widgets::{self, RADIUS_S};
 use super::icons;
 use crate::core::buffer::{Buffer, Selection};
 use crate::core::build::Severity;
-use crate::core::lsp::{CompletionItem, LspDiagnostic, SignatureHelp, completion_kind_label};
+use crate::core::lsp::{CompletionItem, LspDiagnostic, LspPosition, LspRange, SignatureHelp, completion_kind_label};
 use crate::core::syntax::{Language, Symbol, Syntax, Token};
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Align2, Color32, CornerRadius, Event, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
@@ -190,6 +190,19 @@ impl Doc {
         self.language == Language::CSharp
     }
 
+    /// Whether `typed` (just inserted before the caret) opens a member list: `.` in code,
+    /// `::` in Rust and C++, `->` in C and C++.
+    pub fn member_trigger(&self, typed: char) -> Option<char> {
+        let before = |offset: usize| self.sel.head.checked_sub(offset).and_then(|at| self.buffer.char(at));
+        let code = !matches!(self.language, Language::Plain | Language::Xml) && !self.language.is_data();
+        match typed {
+            '.' if code => Some('.'),
+            ':' if matches!(self.language, Language::Rust | Language::Cpp) && before(2) == Some(':') => Some(':'),
+            '>' if matches!(self.language, Language::C | Language::Cpp) && before(2) == Some('-') => Some('>'),
+            _ => None,
+        }
+    }
+
     /// Whether completion pops up while typing in this document.
     pub fn completes_while_typing(&self) -> bool {
         self.language != Language::Plain
@@ -245,6 +258,55 @@ impl Doc {
             syntax.reparse(&self.buffer.rope);
         }
         self.syntax_version = self.buffer.version;
+    }
+
+    /// Re-indents a JSON document (two spaces, keys in their original order).
+    pub fn format_json(&mut self) -> Result<(), String> {
+        let text = self.buffer.text();
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("The JSON could not be formatted: {e}"))?;
+        let mut formatted = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+        if text.ends_with('\n') {
+            formatted.push('\n');
+        }
+        if formatted != text {
+            let (line, column) = self.buffer.line_col(self.sel.head);
+            self.buffer.set_text(&formatted, self.sel);
+            let caret = self.buffer.char_at(line, column);
+            self.sel = Selection::caret(caret);
+            self.reveal = true;
+        }
+        Ok(())
+    }
+
+    /// Reports the parser's syntax errors for data files (JSON, YAML, TOML), which have no
+    /// language server: they show up as diagnostics like any other.
+    pub fn check_syntax(&mut self) {
+        if !self.language.is_data() {
+            return;
+        }
+        self.ensure_syntax();
+        let Some(syntax) = &self.syntax else { return };
+        let rope = &self.buffer.rope;
+        let to_char = |row: usize, column: usize| {
+            let row = row.min(rope.len_lines().saturating_sub(1));
+            rope.byte_to_char((rope.line_to_byte(row) + column).min(rope.len_bytes()))
+        };
+        let position = |row: usize, column: usize| {
+            let (line, character) = self.buffer.to_lsp(to_char(row, column));
+            LspPosition { line, character }
+        };
+        let items: Vec<LspDiagnostic> = syntax
+            .syntax_errors(50)
+            .into_iter()
+            .map(|(row, column, end_row, end_column, message)| LspDiagnostic {
+                range: LspRange { start: position(row, column), end: position(end_row, end_column) },
+                severity: Severity::Error,
+                code: self.language.label().to_string(),
+                message,
+            })
+            .collect();
+        self.diagnostic_sources.insert("syntax".into(), items);
+        self.resolve_diagnostics();
     }
 
     /// Declarations of the document, for the structure view and breadcrumbs.
@@ -938,7 +1000,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         response.context_menu(|ui| {
             ui.set_min_width(250.0);
             let has_selection = !doc.sel.is_empty();
-            let csharp = doc.is_csharp();
+            // Navigation needs a language server (C#, C/C++, Rust, Go, JavaScript/TypeScript).
+            let csharp = lsp_ready || doc.is_csharp();
             if widgets::menu_item(ui, th, icons::OPEN_IN_NEW, "Go to definition", "", csharp) {
                 actions.push(EditorAction::GotoDefinition { at: doc.sel.head });
             }
@@ -997,7 +1060,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                             if !diagnostic.is_empty() {
                                 doc.hover = Some(Hover { word: word.clone(), text: diagnostic.join("\n") });
                             }
-                            if lsp_ready && doc.is_csharp() {
+                            if lsp_ready {
                                 actions.push(EditorAction::Hover { at: word.start });
                             }
                         } else if !requested {
@@ -1288,7 +1351,7 @@ fn squiggle(painter: &egui::Painter, left: f32, right: f32, y: f32, color: Color
 
 fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_ready: bool, page: isize) {
     let events = ui.input(|i| i.events.clone());
-    let intelligent = lsp_ready && doc.is_csharp();
+    let intelligent = lsp_ready;
     for event in events {
         match event {
             Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
@@ -1322,8 +1385,8 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                 // Completion pops up while typing: after a `.`, and once per identifier as soon
                 // as its first letter is typed (again later in the word if nothing was offered).
                 if doc.completes_while_typing() {
-                    if typed == '.' && doc.is_csharp() {
-                        actions.push(EditorAction::Complete { trigger: Some('.') });
+                    if let Some(trigger) = doc.member_trigger(typed) {
+                        actions.push(EditorAction::Complete { trigger: Some(trigger) });
                     } else if Buffer::is_word_char(typed) && doc.completion.is_none() {
                         let word = doc.buffer.word_range(doc.sel.head);
                         let first = doc.buffer.char(word.start).unwrap_or('0');

@@ -16,6 +16,7 @@ pub mod project;
 pub mod sdk;
 pub mod syntax;
 pub mod templates;
+pub mod toolchain;
 pub mod update;
 
 /// Errors are reported to the user as text; a plain string keeps every layer simple.
