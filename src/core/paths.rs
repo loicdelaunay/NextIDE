@@ -137,6 +137,19 @@ pub fn format_size(bytes: u64) -> String {
     if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
 }
 
+/// Whether two paths name the same file. Windows paths are compared without regard to case
+/// or slash direction: tools report `c:/Users/…` for what the IDE opened as `C:\Users\…`.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if cfg!(windows) {
+        let normalize = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+        return normalize(a) == normalize(b);
+    }
+    false
+}
+
 /// Folders that are never shown, indexed or searched.
 pub fn is_ignored_dir(name: &str) -> bool {
     matches!(

@@ -53,6 +53,9 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let drive = text.as_bytes();
     if drive.len() >= 3 && drive[0] == b'/' && drive[1].is_ascii_alphabetic() && drive[2] == b':' {
         text.remove(0);
+        // Servers often send a lower-case drive letter; Windows itself reports it upper-case.
+        let letter = text[..1].to_ascii_uppercase();
+        text.replace_range(..1, &letter);
     }
     if cfg!(windows) {
         text = text.replace('/', "\\");
@@ -814,7 +817,7 @@ mod tests {
         assert_eq!(uri, "file:///home/dev/My%20Project/%C3%9Cn%C3%AFcode%231/Program.cs");
         assert_eq!(uri_to_path(&uri).unwrap(), path);
         let windows = uri_to_path("file:///c%3A/Users/dev/App/Program.cs").unwrap();
-        assert!(windows.to_string_lossy().replace('\\', "/").ends_with("c:/Users/dev/App/Program.cs"));
+        assert!(windows.to_string_lossy().replace('\\', "/").ends_with("C:/Users/dev/App/Program.cs"));
         assert_eq!(path_to_uri(Path::new("C:\\src\\App.cs")), "file:///C:/src/App.cs");
         assert!(uri_to_path("untitled:Untitled-1").is_none());
     }

@@ -579,7 +579,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                widgets::text(ui, format!("Total {} · {}", format_size(total), self.paths.root.display()), widgets::small(), c.outline);
+                ui.add(egui::Label::new(egui::RichText::new(format!("Total {} · {}", format_size(total), self.paths.root.display())).font(widgets::small()).color(c.outline)).wrap());
             });
             ui.add_space(16.0);
         });

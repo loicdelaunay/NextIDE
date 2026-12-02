@@ -471,7 +471,7 @@ impl App {
             }
         }
         if let Some(path) = active_path {
-            self.active = self.docs.iter().position(|d| d.path == path).unwrap_or(0);
+            self.active = self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, &path)).unwrap_or(0);
         }
 
         self.reindex();
@@ -590,7 +590,7 @@ impl App {
 
     /// Opens (or focuses) a file. Returns false when it could not be opened.
     pub fn open_file(&mut self, path: &Path) -> bool {
-        if let Some(index) = self.docs.iter().position(|d| d.path == path) {
+        if let Some(index) = self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path)) {
             self.active = index;
             self.docs[index].request_focus = true;
             return true;
@@ -934,7 +934,7 @@ impl App {
     }
 
     pub(super) fn rename_symbol(&mut self, path: &Path, at: usize, new_name: &str) {
-        let Some(index) = self.docs.iter().position(|d| d.path == path) else { return };
+        let Some(index) = self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path)) else { return };
         self.sync_doc(index);
         let (Some(lsp), Some(doc)) = (&self.lsp, self.docs.get(index)) else { return };
         let id = lsp.rename(path, Self::lsp_position(doc, at), new_name);
@@ -942,7 +942,7 @@ impl App {
     }
 
     fn doc_index(&self, path: &Path) -> Option<usize> {
-        self.docs.iter().position(|d| d.path == path)
+        self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path))
     }
 
     fn handle_lsp_events(&mut self) {
@@ -1126,7 +1126,7 @@ impl App {
         let mut usages: Vec<Usage> = locations
             .iter()
             .map(|location| {
-                let lines = cache.entry(location.path.clone()).or_insert_with(|| match self.docs.iter().find(|d| d.path == location.path) {
+                let lines = cache.entry(location.path.clone()).or_insert_with(|| match self.docs.iter().find(|d| crate::core::paths::same_path(&d.path, &location.path)) {
                     Some(doc) => doc.buffer.text().lines().map(str::to_string).collect(),
                     None => std::fs::read_to_string(&location.path).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default(),
                 });
@@ -1254,11 +1254,16 @@ impl App {
         let known = self.sdk.channels.as_ref().and_then(|c| c.as_ref().ok()).and_then(|list| list.iter().find(|c| c.version == channel).cloned());
         self.spawn(move |tx, ctx| {
             let result = (|| {
-                let channel = match known {
-                    Some(channel) => channel,
-                    None => sdk::fetch_channels()?.into_iter().find(|c| c.version == channel).ok_or_else(|| format!(".NET {channel} is not published in the release feed."))?,
+                // Prefer the release metadata (exact version and checksum); if it cannot be
+                // reached, fall back to Microsoft's permanent "latest of the channel" link.
+                let resolved = match known {
+                    Some(known) => sdk::resolve_download(&known, component),
+                    None => sdk::fetch_channels().and_then(|list| {
+                        let found = list.into_iter().find(|c| c.version == channel).ok_or_else(|| format!(".NET {channel} is not published in the release feed."))?;
+                        sdk::resolve_download(&found, component)
+                    }),
                 };
-                let download = sdk::resolve_download(&channel, component)?;
+                let download = resolved.unwrap_or_else(|_| sdk::fallback_download(&channel, component));
                 let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
                 sdk::install(&paths, &download, &CancelToken::new(), &move |progress| {
                     let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));

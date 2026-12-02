@@ -344,6 +344,18 @@ pub fn resolve_download(channel: &Channel, component: Component) -> Res<Download
         .ok_or_else(|| format!("No {} archive for {} was published in channel {}.", component.title(), current_rid(), channel.version))
 }
 
+/// Microsoft's permanent "latest of a channel" links. Used when the release metadata cannot
+/// be reached; these carry no checksum, so the metadata route is preferred.
+pub fn fallback_download(channel: &str, component: Component) -> Download {
+    let product = match component {
+        Component::Sdk => "dotnet-sdk",
+        Component::Runtime => "dotnet-runtime",
+        Component::AspNetCoreRuntime => "aspnetcore-runtime",
+    };
+    let file_name = format!("{product}-{}{}", current_rid(), archive_extension());
+    Download { component, version: channel.to_string(), url: format!("https://aka.ms/dotnet/{channel}/{file_name}"), file_name, sha512: None }
+}
+
 pub fn parse_download(root: &serde_json::Value, component: Component, rid: &str, extension: &str) -> Option<Download> {
     // Releases are listed newest first; take the first one that ships the component for this RID.
     for release in root.get("releases")?.as_array()? {
@@ -772,6 +784,10 @@ mod tests {
         assert_eq!(parse_download(&releases, Component::Sdk, "linux-x64", ".tar.gz").unwrap().file_name, "dotnet-sdk-linux-x64.tar.gz");
         assert_eq!(parse_download(&releases, Component::AspNetCoreRuntime, "win-x64", ".zip").unwrap().sha512, None);
         assert!(parse_download(&releases, Component::Runtime, "win-x64", ".zip").is_none());
+
+        let fallback = fallback_download("9.0", Component::AspNetCoreRuntime);
+        assert!(fallback.url.starts_with("https://aka.ms/dotnet/9.0/aspnetcore-runtime-"));
+        assert!(fallback.url.ends_with(archive_extension()) && fallback.sha512.is_none());
     }
 
     #[test]

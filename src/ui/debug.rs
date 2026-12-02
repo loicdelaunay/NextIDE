@@ -58,7 +58,7 @@ impl App {
             lines.insert(line);
         }
         let lines = lines.clone();
-        if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
+        if let Some(doc) = self.docs.iter_mut().find(|d| crate::core::paths::same_path(&d.path, &path)) {
             doc.breakpoints = lines.clone();
         }
         if let Some(session) = &self.debug {
@@ -204,7 +204,7 @@ impl App {
         self.clear_execution_marker();
         let Some(path) = frame.path.clone().filter(|p| p.is_file()) else { return };
         self.open_at(&path, frame.line.max(1), 0, 0);
-        if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
+        if let Some(doc) = self.docs.iter_mut().find(|d| crate::core::paths::same_path(&d.path, &path)) {
             doc.execution_line = Some(frame.line);
         }
     }
