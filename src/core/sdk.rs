@@ -375,6 +375,45 @@ pub enum InstallProgress {
     Extracting,
 }
 
+/// Downloads `url` to `target`, hashing while streaming. Returns the lowercase hex SHA-512
+/// and SHA-256 of what was written.
+pub fn download_file(url: &str, target: &Path, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<(String, String)> {
+    let mut sha512 = sha2::Sha512::new();
+    let mut sha256 = sha2::Sha256::new();
+    let mut response = http_agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let mut reader = response.body_mut().with_config().limit(4 * 1024 * 1024 * 1024).reader();
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(err)?;
+    }
+    let mut file = std::fs::File::create(target).map_err(err)?;
+    let mut buffer = vec![0u8; 1 << 17];
+    let mut done = 0u64;
+    let mut last = std::time::Instant::now();
+    progress(InstallProgress::Downloading { done, total });
+    loop {
+        if cancel.is_cancelled() {
+            return Err("Cancelled.".to_string());
+        }
+        let read = reader.read(&mut buffer).map_err(err)?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read]).map_err(err)?;
+        sha512.update(&buffer[..read]);
+        sha256.update(&buffer[..read]);
+        done += read as u64;
+        if last.elapsed().as_millis() >= 100 {
+            last = std::time::Instant::now();
+            progress(InstallProgress::Downloading { done, total });
+        }
+    }
+    file.flush().map_err(err)?;
+    progress(InstallProgress::Downloading { done, total: total.max(done) });
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    Ok((hex(&sha512.finalize()), hex(&sha256.finalize())))
+}
+
 /// Downloads an archive and unpacks it into `workspace/sdks/dotnet`. SDKs of different
 /// versions live side by side in that single dotnet root, exactly like a regular
 /// installation, so `global.json` and roll-forward keep working.
@@ -382,43 +421,13 @@ pub fn install(paths: &WorkspacePaths, download: &Download, cancel: &CancelToken
     paths.ensure_created().map_err(err)?;
     let partial = paths.downloads.join(format!("{}.partial", download.file_name));
     let result = (|| {
-        let mut hasher = sha2::Sha512::new();
-        {
-            let mut response = http_agent().get(&download.url).call().map_err(|e| format!("{}: {e}", download.url))?;
-            let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let mut reader = response.body_mut().as_reader();
-            let mut file = std::fs::File::create(&partial).map_err(err)?;
-            let mut buffer = vec![0u8; 1 << 17];
-            let mut done = 0u64;
-            let mut last = std::time::Instant::now();
-            progress(InstallProgress::Downloading { done, total });
-            loop {
-                if cancel.is_cancelled() {
-                    return Err("Cancelled.".to_string());
-                }
-                let read = reader.read(&mut buffer).map_err(err)?;
-                if read == 0 {
-                    break;
-                }
-                file.write_all(&buffer[..read]).map_err(err)?;
-                hasher.update(&buffer[..read]);
-                done += read as u64;
-                if last.elapsed().as_millis() >= 100 {
-                    last = std::time::Instant::now();
-                    progress(InstallProgress::Downloading { done, total });
-                }
-            }
-            progress(InstallProgress::Downloading { done, total: total.max(done) });
-        }
-
+        let (sha512, _) = download_file(&download.url, &partial, cancel, progress)?;
         if let Some(expected) = &download.sha512 {
             progress(InstallProgress::Verifying);
-            let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            if !actual.eq_ignore_ascii_case(expected) {
+            if !sha512.eq_ignore_ascii_case(expected) {
                 return Err(format!("Checksum mismatch for {}. The download was discarded.", download.file_name));
             }
         }
-
         progress(InstallProgress::Extracting);
         extract(&partial, &paths.dotnet_root, download.file_name.ends_with(".zip"), cancel)
     })();
@@ -510,6 +519,7 @@ pub enum ResourceKind {
     AspNetCoreRuntime,
     Workload,
     LanguageServer,
+    Debugger,
 }
 
 /// Something a solution needs that is not on this machine yet.
@@ -647,6 +657,41 @@ pub fn install_language_server(env: &DotnetEnv, cancel: &CancelToken, on_line: i
         Some(code) => Err(format!("dotnet tool {verb} exited with code {code}.")),
         None => Err("Cancelled.".into()),
     }
+}
+
+// ------------------------------------------------------------------- debugger
+
+/// The debugger is netcoredbg (MIT, by Samsung), installed on demand into
+/// `workspace/tools/netcoredbg` from its GitHub releases.
+pub fn debugger_executable(paths: &WorkspacePaths) -> Option<PathBuf> {
+    let path = paths.tools.join("netcoredbg").join(if cfg!(windows) { "netcoredbg.exe" } else { "netcoredbg" });
+    path.is_file().then_some(path)
+}
+
+pub fn debugger_archive_name() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("netcoredbg-win64.zip"),
+        ("linux", "x86_64") => Some("netcoredbg-linux-amd64.tar.gz"),
+        ("linux", "aarch64") => Some("netcoredbg-linux-arm64.tar.gz"),
+        ("macos", _) => Some("netcoredbg-osx-amd64.tar.gz"),
+        _ => None,
+    }
+}
+
+/// Downloads and unpacks the debugger (the archive contains a top-level `netcoredbg` folder).
+pub fn install_debugger(paths: &WorkspacePaths, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<()> {
+    let name = debugger_archive_name().ok_or("No debugger build is published for this platform.")?;
+    let url = std::env::var("NEXTIDE_DEBUGGER_URL").unwrap_or_else(|_| format!("https://github.com/Samsung/netcoredbg/releases/latest/download/{name}"));
+    paths.ensure_created().map_err(err)?;
+    let partial = paths.downloads.join(format!("{name}.partial"));
+    let result = (|| {
+        download_file(&url, &partial, cancel, progress)?;
+        progress(InstallProgress::Extracting);
+        extract(&partial, &paths.tools, name.ends_with(".zip"), cancel)?;
+        debugger_executable(paths).map(|_| ()).ok_or_else(|| "The debugger archive did not contain netcoredbg.".to_string())
+    })();
+    let _ = std::fs::remove_file(&partial);
+    result
 }
 
 #[cfg(test)]

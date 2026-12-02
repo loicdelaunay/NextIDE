@@ -1,10 +1,12 @@
 //! Application state and behaviour: solutions, documents, background jobs, the language
 //! server session. Painting lives in `shell`, `explorer`, `panels` and `dialogs`.
 
+use super::debug::{DebugSession, Step};
 use super::dialogs::Dialog;
+use super::keymap::{Command, Keymap, Preset};
 use super::editor::{Doc, EditorAction, Hover};
 use super::explorer::Explorer;
-use super::theme::{self, Theme};
+use super::theme::{self, Theme, ThemePreset};
 use crate::core::build::{self, BuildAction, BuildResult, Diagnostic, OutputKind, Severity};
 use crate::core::db::{Database, SavedTab, keys};
 use crate::core::index::{CodeIndex, FileHit, IndexStats, SymbolHit, TextHit, TextSearchOptions};
@@ -15,8 +17,9 @@ use crate::core::process::CancelToken;
 use crate::core::project::Solution;
 use crate::core::sdk::{self, Channel, Component, DotnetEnv, InstallProgress, MissingResource, ResourceKind};
 use crate::core::templates::{self, NewProject};
+use crate::core::update::{self, Release};
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -35,6 +38,7 @@ pub enum Bottom {
     Build,
     Run,
     Usages,
+    Debug,
     Tools,
 }
 
@@ -62,6 +66,23 @@ pub enum Msg {
     ProjectCreated(Result<PathBuf, String>),
     Restored(Result<(), String>),
     StorageSizes(Vec<(String, String, u64)>),
+    /// The project was built for debugging: (program, working directory).
+    DebugReady(Result<(PathBuf, PathBuf), String>),
+    UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
+    UpdateProgress(InstallProgress),
+    UpdateInstalled(Result<(), String>),
+}
+
+/// Where the self-update stands.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum UpdateState {
+    #[default]
+    Idle,
+    Checking,
+    Available(Release),
+    Downloading(Release, f32),
+    /// Installed: takes effect at the next start.
+    Ready(Release),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,8 +175,12 @@ pub struct Startup {
     pub search: Option<String>,
     pub type_text: Option<String>,
     pub build: bool,
+    pub debug: bool,
+    pub breakpoints: Vec<usize>,
     pub light: bool,
     pub seed: Option<String>,
+    pub theme: Option<String>,
+    pub keymap: Option<String>,
     pub screenshot: Option<PathBuf>,
     pub wait: f64,
 }
@@ -207,6 +232,11 @@ pub struct App {
     pub(super) index_stats: Option<IndexStats>,
     index_cancel: Arc<AtomicBool>,
 
+    pub(super) keymap: Keymap,
+    pub(super) breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
+    pub(super) debug: Option<DebugSession>,
+    pub(super) update: UpdateState,
+
     pub(super) startup: Startup,
     pub(super) started_at: Option<f64>,
     pub(super) screenshot_requested: bool,
@@ -222,7 +252,8 @@ impl App {
 
         let seed = startup.seed.clone().unwrap_or_else(|| db.setting_or(keys::THEME_SEED, theme::DEFAULT_SEED));
         let dark = if startup.light { false } else { db.setting_bool(keys::THEME_DARK, true) };
-        let mut th = Theme::new(theme::parse_hex(&seed).unwrap_or(egui::Color32::from_rgb(0x67, 0x50, 0xA4)), dark);
+        let preset = ThemePreset::from_id(&startup.theme.clone().unwrap_or_else(|| db.setting_or(keys::THEME_PRESET, "material")));
+        let mut th = Theme::with_preset(preset, theme::parse_hex(&seed).unwrap_or(egui::Color32::from_rgb(0x67, 0x50, 0xA4)), dark);
         th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(9.0, 28.0);
         theme::install_fonts(ctx);
         th.apply(ctx);
@@ -268,6 +299,10 @@ impl App {
             index_progress: None,
             index_stats: None,
             index_cancel: Arc::new(AtomicBool::new(false)),
+            keymap: Keymap::new(Preset::from_id(&startup.keymap.clone().unwrap_or_else(|| db.setting_or(keys::KEYMAP, "vscode")))),
+            breakpoints: BTreeMap::new(),
+            debug: None,
+            update: UpdateState::Idle,
             started_at: None,
             screenshot_requested: false,
             screenshot_done: Arc::new(AtomicBool::new(false)),
@@ -275,6 +310,11 @@ impl App {
             paths,
             db,
         };
+
+        if let Ok(executable) = std::env::current_exe() {
+            update::cleanup(&executable);
+        }
+        app.check_for_updates(false);
 
         let to_open = startup.open.clone().or_else(|| {
             app.db.setting_bool(keys::REOPEN_LAST, true).then(|| app.db.setting(keys::LAST_SOLUTION)).flatten().map(PathBuf::from).filter(|p| p.exists())
@@ -315,9 +355,73 @@ impl App {
         self.docs.get_mut(self.active)
     }
 
-    pub(super) fn set_theme(&mut self, seed: egui::Color32, dark: bool) {
+    pub(super) fn set_keymap(&mut self, preset: Preset) {
+        self.keymap = Keymap::new(preset);
+        self.db.set_setting(keys::KEYMAP, preset.id());
+    }
+
+    /// Runs a command coming from the keymap or a menu.
+    pub(super) fn run_command(&mut self, command: Command) {
+        match command {
+            Command::Save => self.save_doc(self.active),
+            Command::SaveAll => self.save_all(),
+            Command::SearchEverywhere => self.quick = Some(QuickOpen { focus: true, ..Default::default() }),
+            Command::FindInFiles => {
+                self.side = Side::Search;
+                self.side_open = true;
+                self.search.focus = true;
+                if let Some(doc) = self.docs.get(self.active).filter(|d| !d.sel.is_empty()) {
+                    let selected = doc.buffer.slice(doc.sel.range());
+                    if !selected.contains('\n') {
+                        self.search.query = selected;
+                    }
+                }
+            }
+            Command::GoToLine => {
+                if !self.docs.is_empty() {
+                    self.dialog = Some(Dialog::input(super::dialogs::InputKind::GoToLine));
+                }
+            }
+            Command::Build => self.build(BuildAction::Build),
+            Command::Run => self.run(),
+            Command::Debug => self.debug_or_continue(),
+            Command::StepOver => self.debug_step(Step::Over),
+            Command::StepInto => self.debug_step(Step::Into),
+            Command::StepOut => self.debug_step(Step::Out),
+            Command::Stop => self.stop(),
+            Command::CloseTab => {
+                if !self.docs.is_empty() {
+                    self.request_close_doc(self.active);
+                }
+            }
+            Command::NextTab | Command::PreviousTab => {
+                if self.docs.len() > 1 {
+                    let count = self.docs.len();
+                    self.active = if command == Command::NextTab { (self.active + 1) % count } else { (self.active + count - 1) % count };
+                    self.docs[self.active].request_focus = true;
+                }
+            }
+            Command::NewProject => self.dialog = Some(Dialog::new_project(self)),
+            Command::OpenFolder => self.pick_folder(),
+            Command::Settings => self.dialog = Some(Dialog::Settings),
+            Command::ToggleExplorer => {
+                self.side_open = !(self.side_open && self.side == Side::Explorer);
+                self.side = Side::Explorer;
+            }
+            Command::ToggleToolWindows => self.bottom_open = !self.bottom_open,
+            editor_command => {
+                let action = self.docs.get_mut(self.active).and_then(|doc| doc.command(editor_command));
+                if let Some(action) = action {
+                    self.handle_editor_actions(vec![action]);
+                }
+            }
+        }
+    }
+
+    pub(super) fn set_theme(&mut self, preset: ThemePreset, seed: egui::Color32, dark: bool) {
         let size = self.th.editor_font_size;
-        self.th = Theme::new(seed, dark);
+        self.th = Theme::with_preset(preset, seed, dark);
+        self.db.set_setting(keys::THEME_PRESET, preset.id());
         self.th.editor_font_size = size;
         self.th.apply(&self.ctx);
         self.db.set_setting(keys::THEME_SEED, &theme::to_hex(seed));
@@ -394,6 +498,7 @@ impl App {
         self.build_diagnostics.clear();
         self.build_log.clear();
         self.run_log.clear();
+        self.debug = None;
         self.usages = (String::new(), vec![]);
         self.search.results.clear();
         self.missing.clear();
@@ -491,7 +596,8 @@ impl App {
             return true;
         }
         match Doc::open(path) {
-            Ok(doc) => {
+            Ok(mut doc) => {
+                doc.breakpoints = self.breakpoints.get(path).cloned().unwrap_or_default();
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
                 true
@@ -755,6 +861,11 @@ impl App {
             match action {
                 EditorAction::Save => self.save_doc(index),
                 EditorAction::Format => self.format_doc(index, false),
+                EditorAction::ToggleBreakpoint { line } => {
+                    if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
+                        self.toggle_breakpoint(&path, line);
+                    }
+                }
                 EditorAction::Rename { at } => {
                     if let Some(doc) = self.docs.get(index) {
                         let word = doc.buffer.word_range(at);
@@ -1095,6 +1206,7 @@ impl App {
     }
 
     pub(super) fn stop(&mut self) {
+        self.stop_debugging();
         if let Some(cancel) = &self.run_cancel {
             cancel.cancel();
         }
@@ -1207,10 +1319,77 @@ impl App {
                         self.install_language_server();
                     }
                 }
+                ResourceKind::Debugger => self.install_debugger(),
             }
         }
         self.side = Side::Sdk;
         self.side_open = true;
+    }
+
+    pub(super) fn install_debugger(&mut self) {
+        let key = ".NET debugger".to_string();
+        if self.sdk.installs.contains_key(&key) {
+            return;
+        }
+        self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
+        let paths = self.paths.clone();
+        self.spawn(move |tx, ctx| {
+            let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
+            let result = sdk::install_debugger(&paths, &CancelToken::new(), &move |progress| {
+                let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::InstallDone(key, result));
+        });
+    }
+
+    // ------------------------------------------------------------------ updates
+
+    /// Looks for a newer release on GitHub. Automatic checks run at most every six hours.
+    pub(super) fn check_for_updates(&mut self, manual: bool) {
+        if matches!(self.update, UpdateState::Checking | UpdateState::Downloading(..) | UpdateState::Ready(_)) {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if !manual {
+            let enabled = self.db.setting_bool(keys::UPDATE_AUTO_CHECK, true) && self.startup.screenshot.is_none();
+            let last: u64 = self.db.setting(keys::UPDATE_LAST_CHECK).and_then(|v| v.parse().ok()).unwrap_or(0);
+            if !enabled || now.saturating_sub(last) < 6 * 3600 {
+                return;
+            }
+        }
+        self.db.set_setting(keys::UPDATE_LAST_CHECK, &now.to_string());
+        self.update = UpdateState::Checking;
+        self.spawn(move |tx, _| {
+            let _ = tx.send(Msg::UpdateChecked { result: update::check(), manual });
+        });
+    }
+
+    pub(super) fn install_update(&mut self, release: Release) {
+        let Ok(executable) = std::env::current_exe() else {
+            self.error("Cannot locate the running executable.");
+            return;
+        };
+        self.update = UpdateState::Downloading(release.clone(), 0.0);
+        self.spawn(move |tx, ctx| {
+            let (progress_tx, progress_ctx) = (tx.clone(), ctx.clone());
+            let result = update::install(&release, &executable, &CancelToken::new(), &move |progress| {
+                let _ = progress_tx.send(Msg::UpdateProgress(progress));
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::UpdateInstalled(result));
+        });
+    }
+
+    /// Starts the freshly installed version and closes this one.
+    pub(super) fn restart_into_update(&mut self) {
+        self.save_all();
+        self.save_session();
+        let Ok(executable) = std::env::current_exe() else { return };
+        match update::restart(&executable, &[]) {
+            Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(error) => self.error(error),
+        }
     }
 
     pub(super) fn add_package(&mut self, project: PathBuf, id: String, version: Option<String>) {
@@ -1337,6 +1516,10 @@ impl App {
                 Msg::InstallDone(key, result) => {
                     self.sdk.installs.remove(&key);
                     match result {
+                        Ok(()) if key == ".NET debugger" => {
+                            self.toast("Debugger installed. Press the debug button to start.", Some(Severity::Info));
+                            self.refresh_storage();
+                        }
                         Ok(()) => {
                             self.toast(format!("{key} installed in the workspace."), Some(Severity::Info));
                             self.refresh_resources(false);
@@ -1410,6 +1593,47 @@ impl App {
                     self.start_language_server();
                 }
                 Msg::StorageSizes(sizes) => self.sdk.sizes = sizes,
+                Msg::DebugReady(result) => match result {
+                    Ok((program, cwd)) => self.launch_debugger(program, cwd),
+                    Err(error) => self.error(error),
+                },
+                Msg::UpdateChecked { result, manual } => {
+                    self.update = UpdateState::Idle;
+                    match result {
+                        Ok(Some(release)) => {
+                            let skipped = self.db.setting(keys::UPDATE_SKIPPED).as_deref() == Some(release.version.as_str());
+                            self.update = UpdateState::Available(release.clone());
+                            if (manual || !skipped) && self.dialog.is_none() {
+                                self.dialog = Some(Dialog::Update);
+                            }
+                        }
+                        Ok(None) if manual => self.toast(format!("NextIDE {} is up to date.", update::CURRENT_VERSION), Some(Severity::Info)),
+                        Err(error) if manual => self.error(format!("Could not check for updates: {error}")),
+                        _ => {}
+                    }
+                }
+                Msg::UpdateProgress(progress) => {
+                    if let (UpdateState::Downloading(_, fraction), InstallProgress::Downloading { done, total }) = (&mut self.update, &progress) {
+                        *fraction = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                    }
+                }
+                Msg::UpdateInstalled(result) => {
+                    let release = match std::mem::take(&mut self.update) {
+                        UpdateState::Downloading(release, _) => Some(release),
+                        _ => None,
+                    };
+                    match (result, release) {
+                        (Ok(()), Some(release)) => {
+                            self.update = UpdateState::Ready(release);
+                            self.dialog = Some(Dialog::Update);
+                        }
+                        (Err(error), release) => {
+                            self.update = release.map(UpdateState::Available).unwrap_or_default();
+                            self.error(format!("Update failed: {error}"));
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -1419,6 +1643,7 @@ impl App {
         let now = self.ctx.input(|i| i.time);
         self.handle_messages();
         self.handle_lsp_events();
+        self.handle_debug_events();
         self.pump_documents(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;

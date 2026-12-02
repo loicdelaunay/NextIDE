@@ -26,8 +26,12 @@ fn parse_arguments() -> Startup {
             "--search" => startup.search = Some(value()),
             "--type" => startup.type_text = Some(value()),
             "--build" => startup.build = true,
+            "--debug" => startup.debug = true,
+            "--breakpoint" => startup.breakpoints.push(value().parse().unwrap_or(1)),
             "--light" => startup.light = true,
             "--seed" => startup.seed = Some(value()),
+            "--theme" => startup.theme = Some(value()),
+            "--keymap" => startup.keymap = Some(value()),
             "--screenshot" => startup.screenshot = Some(PathBuf::from(value())),
             "--wait" => startup.wait = value().parse().unwrap_or(1.0),
             "--version" => {

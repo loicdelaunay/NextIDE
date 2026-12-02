@@ -25,6 +25,134 @@ pub const SEED_PRESETS: [(&str, &str); 8] = [
     ("Rose", "#984061"),
 ];
 
+/// Colour themes. `Material` derives everything from a seed colour; the others reproduce
+/// the palettes of well-known editors on top of the same Material components.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePreset {
+    Material,
+    VsCode,
+    VisualStudio,
+    Rider,
+}
+
+impl ThemePreset {
+    pub const ALL: [ThemePreset; 4] = [ThemePreset::Material, ThemePreset::VsCode, ThemePreset::VisualStudio, ThemePreset::Rider];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Material => "material",
+            Self::VsCode => "vscode",
+            Self::VisualStudio => "visualstudio",
+            Self::Rider => "rider",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|p| p.id() == id).unwrap_or(Self::Material)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Material => "Material You",
+            Self::VsCode => "VS Code",
+            Self::VisualStudio => "Visual Studio",
+            Self::Rider => "Rider",
+        }
+    }
+}
+
+/// A fixed palette (0xRRGGBB values) for the editor-inspired themes.
+struct Palette {
+    background: u32,
+    side: u32,
+    bars: u32,
+    raised: u32,
+    raised_high: u32,
+    lowest: u32,
+    text: u32,
+    muted: u32,
+    outline: u32,
+    outline_variant: u32,
+    accent: u32,
+    on_accent: u32,
+    accent_container: u32,
+    on_accent_container: u32,
+    selected: u32,
+    on_selected: u32,
+    tertiary: u32,
+    error: u32,
+    warning: u32,
+    success: u32,
+    info: u32,
+    /// In `Token` order: keyword, type, function, string, number, comment, constant,
+    /// property, parameter, variable, operator, punctuation, attribute, tag, namespace.
+    syntax: [u32; 15],
+}
+
+fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
+    Some(match (preset, dark) {
+        (ThemePreset::Material, _) => return None,
+        (ThemePreset::VsCode, true) => Palette {
+            background: 0x1E1E1E, side: 0x252526, bars: 0x2C2C2C, raised: 0x37373D, raised_high: 0x45454B, lowest: 0x181818,
+            text: 0xD4D4D4, muted: 0xA6A6A6, outline: 0x858585, outline_variant: 0x454545,
+            accent: 0x3794FF, on_accent: 0x001D36, accent_container: 0x094771, on_accent_container: 0xFFFFFF,
+            selected: 0x04395E, on_selected: 0xFFFFFF,
+            tertiary: 0xC586C0, error: 0xF14C4C, warning: 0xCCA700, success: 0x89D185, info: 0x3794FF,
+            syntax: [0x569CD6, 0x4EC9B0, 0xDCDCAA, 0xCE9178, 0xB5CEA8, 0x6A9955, 0x4FC1FF, 0x9CDCFE, 0x9CDCFE, 0x9CDCFE, 0xD4D4D4, 0xD4D4D4, 0x4EC9B0, 0x569CD6, 0x4EC9B0],
+        },
+        (ThemePreset::VsCode, false) => Palette {
+            background: 0xFFFFFF, side: 0xF3F3F3, bars: 0xE8E8E8, raised: 0xE5E5E5, raised_high: 0xD6D6D6, lowest: 0xFFFFFF,
+            text: 0x1F1F1F, muted: 0x4D4D4D, outline: 0x767676, outline_variant: 0xCECECE,
+            accent: 0x005FB8, on_accent: 0xFFFFFF, accent_container: 0xCCE4F7, on_accent_container: 0x00315C,
+            selected: 0xCCE2F8, on_selected: 0x0B2A45,
+            tertiary: 0xAF00DB, error: 0xC72E2E, warning: 0x8A6100, success: 0x2E7D32, info: 0x005FB8,
+            syntax: [0x0000FF, 0x267F99, 0x795E26, 0xA31515, 0x098658, 0x008000, 0x0070C1, 0x001080, 0x001080, 0x001080, 0x000000, 0x000000, 0x267F99, 0x800000, 0x267F99],
+        },
+        (ThemePreset::VisualStudio, true) => Palette {
+            background: 0x1E1E1E, side: 0x252526, bars: 0x2D2D30, raised: 0x333337, raised_high: 0x3F3F46, lowest: 0x1B1B1C,
+            text: 0xDCDCDC, muted: 0xB4B4B4, outline: 0x8A8A8A, outline_variant: 0x3F3F46,
+            accent: 0x9A8CF8, on_accent: 0x1B1340, accent_container: 0x3D3477, on_accent_container: 0xE6E1FF,
+            selected: 0x403C66, on_selected: 0xFFFFFF,
+            tertiary: 0xD8A0DF, error: 0xF14C4C, warning: 0xDDB100, success: 0x89D185, info: 0x75BEFF,
+            syntax: [0x569CD6, 0x4EC9B0, 0xDCDCAA, 0xD69D85, 0xB5CEA8, 0x57A64A, 0xB8D7A3, 0xDCDCDC, 0x9CDCFE, 0xDCDCDC, 0xB4B4B4, 0xDCDCDC, 0x4EC9B0, 0x569CD6, 0xDCDCDC],
+        },
+        (ThemePreset::VisualStudio, false) => Palette {
+            background: 0xFFFFFF, side: 0xF5F5F5, bars: 0xEEEEF2, raised: 0xE6E7ED, raised_high: 0xD8D9E0, lowest: 0xFFFFFF,
+            text: 0x1E1E1E, muted: 0x4B4B50, outline: 0x717171, outline_variant: 0xCCCEDB,
+            accent: 0x5649B0, on_accent: 0xFFFFFF, accent_container: 0xE0DCFA, on_accent_container: 0x1F1654,
+            selected: 0xDDDAF7, on_selected: 0x1E1E1E,
+            tertiary: 0x8F08C4, error: 0xC42B1C, warning: 0x8A6100, success: 0x107C10, info: 0x005FB8,
+            syntax: [0x0000FF, 0x2B91AF, 0x74531F, 0xA31515, 0x000000, 0x008000, 0x2F4F4F, 0x000000, 0x1F377F, 0x000000, 0x000000, 0x000000, 0x2B91AF, 0x800000, 0x000000],
+        },
+        (ThemePreset::Rider, true) => Palette {
+            background: 0x1E1F22, side: 0x26282C, bars: 0x2B2D30, raised: 0x393B40, raised_high: 0x43454A, lowest: 0x191A1C,
+            text: 0xDFE1E5, muted: 0x9DA0A8, outline: 0x7A7E85, outline_variant: 0x43454A,
+            accent: 0x548AF7, on_accent: 0x06163A, accent_container: 0x2E436E, on_accent_container: 0xDCE6FF,
+            selected: 0x2E436E, on_selected: 0xDFE1E5,
+            tertiary: 0xC77DBB, error: 0xF75464, warning: 0xF2C55C, success: 0x6AAB73, info: 0x548AF7,
+            syntax: [0x6C95EB, 0xC191FF, 0x39CC8F, 0xC9A26D, 0xED94C0, 0x85C46C, 0x66C3CC, 0x66C3CC, 0xBDBDBD, 0xBDBDBD, 0xBDBDBD, 0xBDBDBD, 0xC191FF, 0x6C95EB, 0xC191FF],
+        },
+        (ThemePreset::Rider, false) => Palette {
+            background: 0xFFFFFF, side: 0xF7F8FA, bars: 0xEBECF0, raised: 0xE3E5EA, raised_high: 0xD3D5DB, lowest: 0xFFFFFF,
+            text: 0x1E1F22, muted: 0x4C4F56, outline: 0x6E7179, outline_variant: 0xC9CCD6,
+            accent: 0x3574F0, on_accent: 0xFFFFFF, accent_container: 0xD4E2FF, on_accent_container: 0x0A2A6B,
+            selected: 0xD4E2FF, on_selected: 0x1E1F22,
+            tertiary: 0x871094, error: 0xCC2D3D, warning: 0x8A5A00, success: 0x1F7536, info: 0x3574F0,
+            syntax: [0x0F54D6, 0x6B2FBA, 0x00855F, 0x8C6C41, 0xAB2F6B, 0x248700, 0x0093A1, 0x0093A1, 0x383838, 0x383838, 0x383838, 0x383838, 0x6B2FBA, 0x0F54D6, 0x6B2FBA],
+        },
+    })
+}
+
+fn hex(value: u32) -> Color32 {
+    Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+/// Linear blend of two colours (`t` = share of `b`).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let channel = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(channel(a.r(), b.r()), channel(a.g(), b.g()), channel(a.b(), b.b()))
+}
+
 /// The M3 colour roles.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Roles {
@@ -65,6 +193,7 @@ pub struct Roles {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
+    pub preset: ThemePreset,
     pub dark: bool,
     pub seed: Color32,
     pub c: Roles,
@@ -99,6 +228,48 @@ fn palette(source: Color32, chroma: Option<f64>) -> TonalPalette {
 }
 
 impl Theme {
+    /// Builds a theme: dynamic Material colours, or one of the editor-inspired palettes.
+    pub fn with_preset(preset: ThemePreset, seed: Color32, dark: bool) -> Self {
+        let Some(p) = palette_for(preset, dark) else { return Self::new(seed, dark) };
+        let (background, text, error, tertiary) = (hex(p.background), hex(p.text), hex(p.error), hex(p.tertiary));
+        let contrast_ink = if dark { hex(p.lowest) } else { Color32::WHITE };
+        let c = Roles {
+            primary: hex(p.accent),
+            on_primary: hex(p.on_accent),
+            primary_container: hex(p.accent_container),
+            on_primary_container: hex(p.on_accent_container),
+            secondary: hex(p.accent),
+            on_secondary: hex(p.on_accent),
+            secondary_container: hex(p.selected),
+            on_secondary_container: hex(p.on_selected),
+            tertiary,
+            on_tertiary: contrast_ink,
+            tertiary_container: mix(tertiary, background, 0.74),
+            on_tertiary_container: text,
+            error,
+            on_error: contrast_ink,
+            error_container: mix(error, background, 0.74),
+            on_error_container: text,
+            surface: background,
+            on_surface: text,
+            on_surface_variant: hex(p.muted),
+            outline: hex(p.outline),
+            outline_variant: hex(p.outline_variant),
+            inverse_surface: text,
+            inverse_on_surface: background,
+            inverse_primary: if dark { mix(hex(p.accent), Color32::BLACK, 0.5) } else { mix(hex(p.accent), Color32::WHITE, 0.55) },
+            surface_container_lowest: hex(p.lowest),
+            surface_container_low: hex(p.side),
+            surface_container: hex(p.bars),
+            surface_container_high: hex(p.raised),
+            surface_container_highest: hex(p.raised_high),
+            success: hex(p.success),
+            warning: hex(p.warning),
+            info: hex(p.info),
+        };
+        Self { preset, dark, seed, c, syntax: p.syntax.map(hex), editor_font_size: 13.5 }
+    }
+
     pub fn new(seed: Color32, dark: bool) -> Self {
         // TonalSpot scheme: the reference M3 mapping from one source colour to the palettes.
         let hue = Hct::new(rgb(seed)).get_hue();
@@ -206,7 +377,7 @@ impl Theme {
         set(Token::Tag, custom(0xFF7C4DFF, bright, deep));
         set(Token::Namespace, c.on_surface_variant);
 
-        Self { dark, seed, c, syntax, editor_font_size: 13.5 }
+        Self { preset: ThemePreset::Material, dark, seed, c, syntax, editor_font_size: 13.5 }
     }
 
     pub fn syntax(&self, token: Token) -> Color32 {
@@ -379,6 +550,48 @@ mod tests {
                 assert!(contrast(theme.syntax(Token::Comment), c.surface) >= 3.0);
             }
         }
+    }
+
+    #[test]
+    fn editor_inspired_presets_are_readable_and_distinct() {
+        let seed = parse_hex(DEFAULT_SEED).unwrap();
+        let mut backgrounds = Vec::new();
+        for preset in ThemePreset::ALL {
+            for dark in [true, false] {
+                let theme = Theme::with_preset(preset, seed, dark);
+                assert_eq!((theme.preset, theme.dark), (preset, dark));
+                let c = &theme.c;
+                let pairs = [
+                    ("on_surface/surface", c.on_surface, c.surface),
+                    ("on_surface/surface_container_low", c.on_surface, c.surface_container_low),
+                    ("on_surface_variant/surface_container", c.on_surface_variant, c.surface_container),
+                    ("primary/surface", c.primary, c.surface),
+                    ("on_primary/primary", c.on_primary, c.primary),
+                    ("on_primary_container/primary_container", c.on_primary_container, c.primary_container),
+                    ("on_secondary_container/secondary_container", c.on_secondary_container, c.secondary_container),
+                    ("on_error/error", c.on_error, c.error),
+                    ("on_error_container/error_container", c.on_error_container, c.error_container),
+                    ("inverse_primary/inverse_surface", c.inverse_primary, c.inverse_surface),
+                    ("error/surface", c.error, c.surface),
+                    ("warning/surface", c.warning, c.surface),
+                ];
+                for (pair, fg, bg) in pairs {
+                    assert!(contrast(fg, bg) >= 4.2, "{preset:?} dark={dark} {pair}: {:.2}", contrast(fg, bg));
+                }
+                assert!(contrast(c.outline, c.surface) >= 3.0, "{preset:?} dark={dark} outline");
+                for token in [Token::Keyword, Token::Type, Token::Function, Token::String, Token::Number, Token::Comment, Token::Property, Token::Variable] {
+                    assert!(contrast(theme.syntax(token), c.surface) >= 3.4, "{preset:?} dark={dark} {token:?}: {:.2}", contrast(theme.syntax(token), c.surface));
+                }
+                backgrounds.push((preset, dark, theme.syntax(Token::Keyword), theme.syntax(Token::String)));
+            }
+        }
+        // The signature colours of each editor are really there.
+        let keyword = |preset, dark| backgrounds.iter().find(|b| b.0 == preset && b.1 == dark).unwrap().2;
+        assert_eq!(to_hex(keyword(ThemePreset::VsCode, true)), "#569CD6");
+        assert_eq!(to_hex(keyword(ThemePreset::Rider, true)), "#6C95EB");
+        assert_eq!(to_hex(keyword(ThemePreset::VisualStudio, false)), "#0000FF");
+        assert_eq!(ThemePreset::from_id("rider"), ThemePreset::Rider);
+        assert_eq!(ThemePreset::from_id("?"), ThemePreset::Material);
     }
 
     #[test]

@@ -13,7 +13,8 @@ use crate::core::lsp::{CompletionItem, LspDiagnostic, SignatureHelp, completion_
 use crate::core::syntax::{Language, Symbol, Syntax, Token};
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Align2, Color32, CornerRadius, Event, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use std::collections::HashMap;
+use super::keymap::Command;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,6 +65,13 @@ pub enum EditorAction {
     FindReferences { at: usize },
     Rename { at: usize },
     Format,
+    /// 1-based line whose breakpoint is toggled.
+    ToggleBreakpoint { line: usize },
+}
+
+/// Keyboard-focus id of the editor that shows `path`.
+pub fn editor_id(path: &Path) -> Id {
+    Id::unique(("nextide-editor", path))
 }
 
 /// An open document and its editor state.
@@ -96,6 +104,9 @@ pub struct Doc {
     pub hover: Option<Hover>,
     pub signature: Option<SignatureHelp>,
     pub find: Option<Find>,
+    /// 1-based lines with a breakpoint, and the line the debugger is stopped on.
+    pub breakpoints: BTreeSet<usize>,
+    pub execution_line: Option<usize>,
     hover_probe: Option<(usize, f64, bool)>,
     caret_moved_at: f64,
     caret_screen: Option<Rect>,
@@ -140,6 +151,8 @@ impl Doc {
             hover: None,
             signature: None,
             find: None,
+            breakpoints: BTreeSet::new(),
+            execution_line: None,
             hover_probe: None,
             caret_moved_at: 0.0,
             caret_screen: None,
@@ -501,6 +514,37 @@ impl Doc {
         }
     }
 
+    /// Runs an editor command coming from the keymap or a menu. Commands that need the
+    /// language server or the debugger are returned as actions for the application.
+    pub fn command(&mut self, command: Command) -> Option<EditorAction> {
+        let head = self.sel.head;
+        match command {
+            Command::Undo => self.undo(),
+            Command::Redo => self.redo(),
+            Command::SelectAll => self.sel = Selection { anchor: 0, head: self.buffer.len_chars() },
+            Command::DuplicateLine => self.duplicate_line(),
+            Command::DeleteLine => self.delete_line(),
+            Command::ToggleComment => self.toggle_comment(),
+            Command::MoveLineUp => self.move_lines(false),
+            Command::MoveLineDown => self.move_lines(true),
+            Command::Find => {
+                let query = if self.sel.is_empty() || self.selected_text().contains('\n') { self.find.take().map(|f| f.query).unwrap_or_default() } else { self.selected_text() };
+                self.find = Some(Find { query, focus: true, ..Default::default() });
+            }
+            Command::FindNext => find_step(self, true),
+            Command::FindPrevious => find_step(self, false),
+            Command::Complete => return Some(EditorAction::Complete { trigger: None }),
+            Command::ParameterInfo => return Some(EditorAction::SignatureHelp),
+            Command::Format => return Some(EditorAction::Format),
+            Command::GoToDefinition => return Some(EditorAction::GotoDefinition { at: head }),
+            Command::FindUsages => return Some(EditorAction::FindReferences { at: head }),
+            Command::Rename => return Some(EditorAction::Rename { at: head }),
+            Command::ToggleBreakpoint => return Some(EditorAction::ToggleBreakpoint { line: self.buffer.line_col(head).0 + 1 }),
+            _ => {}
+        }
+        None
+    }
+
     fn move_to(&mut self, at: usize, select: bool, keep_column: bool) {
         let at = at.min(self.buffer.len_chars());
         let column = self.desired_column;
@@ -654,7 +698,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let line_count = doc.buffer.line_count();
     let digits = line_count.max(1).ilog10() as usize + 1;
     let gutter = (digits.max(3) as f32) * char_width + 36.0;
-    let editor_id = Id::unique(("nextide-editor", &doc.path));
+    let editor_id = editor_id(&doc.path);
     let widest = doc.widest_line();
 
     let available = ui.available_rect_before_wrap();
@@ -701,7 +745,11 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 ui.memory_mut(|mem| mem.request_focus(editor_id));
             }
             let at = hit(doc, pos);
-            if response.triple_clicked() {
+            if pos.x < m.text_left() - 8.0 {
+                if response.clicked() {
+                    actions.push(EditorAction::ToggleBreakpoint { line: doc.buffer.line_col(at).0 + 1 });
+                }
+            } else if response.triple_clicked() {
                 let (line, _) = doc.buffer.line_col(at);
                 let start = doc.buffer.line_start(line);
                 doc.sel = Selection { anchor: start, head: start + doc.buffer.line_len(line) };
@@ -795,7 +843,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let line_start_byte = rope.line_to_byte(line);
             let line_end_byte = line_start_byte + text.len();
 
-            if line == caret_line && selection.is_empty() {
+            if doc.execution_line == Some(line + 1) {
+                painter.rect_filled(Rect::from_min_size(pos2(clip.left(), top), vec2(clip.width(), row_height)), 0.0, Theme::alpha(c.warning, 0.22));
+            } else if line == caret_line && selection.is_empty() {
                 painter.rect_filled(Rect::from_min_size(pos2(clip.left(), top), vec2(clip.width(), row_height)), 0.0, Theme::alpha(c.on_surface, 0.045));
             }
 
@@ -894,8 +944,15 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             painter.text(pos2(gutter_rect.right() - 10.0, top + row_height / 2.0), Align2::RIGHT_CENTER, (line + 1).to_string(), font.clone(), color);
             let line_start = rope.line_to_char(line);
             let line_end = line_start + doc.buffer.line_len(line);
-            if let Some(worst) = doc.diagnostics.iter().filter(|d| d.range.start <= line_end && d.range.end >= line_start).map(|d| d.severity).min() {
-                painter.circle_filled(pos2(gutter_rect.left() + 9.0, top + row_height / 2.0), 3.5, th.severity(worst));
+            let marker = pos2(gutter_rect.left() + 10.0, top + row_height / 2.0);
+            if doc.breakpoints.contains(&(line + 1)) {
+                painter.circle_filled(marker, 5.5, c.error);
+            } else if let Some(worst) = doc.diagnostics.iter().filter(|d| d.range.start <= line_end && d.range.end >= line_start).map(|d| d.severity).min() {
+                // A thin bar, so problems are not mistaken for breakpoints.
+                painter.rect_filled(Rect::from_min_size(pos2(gutter_rect.left() + 1.0, top + 2.0), vec2(3.0, row_height - 4.0)), 1.5, th.severity(worst));
+            }
+            if doc.execution_line == Some(line + 1) {
+                painter.text(marker, Align2::CENTER_CENTER, icons::ARROW_RIGHT, widgets::icon_font(20.0), c.warning);
             }
         }
 
@@ -1054,8 +1111,7 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         };
                         doc.move_to(target, shift, false);
                     }
-                    Key::ArrowUp if alt => doc.move_lines(false),
-                    Key::ArrowDown if alt => doc.move_lines(true),
+                    Key::ArrowUp | Key::ArrowDown if alt => {}
                     Key::ArrowUp => doc.move_vertical(-1, shift),
                     Key::ArrowDown => doc.move_vertical(1, shift),
                     Key::PageUp => doc.move_vertical(-page.max(1), shift),
@@ -1098,29 +1154,6 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                             doc.sel = Selection::caret(head);
                         }
                     }
-                    Key::A if ctrl => {
-                        doc.sel = Selection { anchor: 0, head: doc.buffer.len_chars() };
-                    }
-                    Key::Z if ctrl && shift => doc.redo(),
-                    Key::Z if ctrl => doc.undo(),
-                    Key::Y if ctrl => doc.redo(),
-                    Key::D if ctrl => doc.duplicate_line(),
-                    Key::K if ctrl && shift => doc.delete_line(),
-                    Key::Slash if ctrl => doc.toggle_comment(),
-                    Key::Space if ctrl && shift => actions.push(EditorAction::SignatureHelp),
-                    Key::Space if ctrl => actions.push(EditorAction::Complete { trigger: None }),
-                    Key::F if ctrl && !shift => {
-                        let query = if doc.sel.is_empty() || doc.selected_text().contains('\n') { doc.find.take().map(|f| f.query).unwrap_or_default() } else { doc.selected_text() };
-                        doc.find = Some(Find { query, focus: true, ..Default::default() });
-                    }
-                    Key::S if ctrl && !shift => actions.push(EditorAction::Save),
-                    Key::L if ctrl && alt => actions.push(EditorAction::Format),
-                    Key::F if shift && alt => actions.push(EditorAction::Format),
-                    Key::F12 if shift => actions.push(EditorAction::FindReferences { at: head }),
-                    Key::F12 => actions.push(EditorAction::GotoDefinition { at: head }),
-                    Key::B if ctrl && !shift => actions.push(EditorAction::GotoDefinition { at: head }),
-                    Key::F2 => actions.push(EditorAction::Rename { at: head }),
-                    Key::F3 => find_step(doc, !shift),
                     _ => {}
                 }
             }

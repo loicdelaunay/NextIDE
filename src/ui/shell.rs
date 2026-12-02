@@ -2,10 +2,11 @@
 //! status bar, welcome screen and the "search everywhere" overlay.
 
 use super::app::{App, Bottom, LspState, QuickOpen, Side};
-use super::dialogs::{Dialog, InputKind};
+use super::dialogs::Dialog;
 use super::editor;
 use super::explorer::{file_icon, project_icon};
 use super::icons;
+use super::keymap::Command;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::build::{BuildAction, Severity};
@@ -73,69 +74,24 @@ impl eframe::App for App {
 
 impl App {
     fn shortcuts(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let started = *self.started_at.get_or_insert(now);
+
+        // Scripted typing (smoke tests): injected before the widgets read this frame's events,
+        // so it goes through the real editing path (auto-pairs, completion triggers).
+        if now - started > self.startup.wait * 0.6 {
+            if let Some(text) = self.startup.type_text.take() {
+                ctx.input_mut(|i| i.events.extend(text.chars().map(|c| egui::Event::Text(c.to_string()))));
+            }
+        }
+
         if self.dialog.is_some() {
             return;
         }
-        let ctx = ui.ctx().clone();
-        let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        let ctrl = Modifiers::COMMAND;
-        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-
-        if pressed(ctrl_shift, Key::S) {
-            self.save_all();
-        }
-        if pressed(ctrl, Key::T) || pressed(ctrl, Key::P) {
-            self.quick = Some(QuickOpen { focus: true, ..Default::default() });
-        }
-        if pressed(ctrl_shift, Key::F) {
-            self.side = Side::Search;
-            self.side_open = true;
-            self.search.focus = true;
-            if let Some(doc) = self.docs.get(self.active).filter(|d| !d.sel.is_empty()) {
-                let selected = doc.buffer.slice(doc.sel.range());
-                if !selected.contains('\n') {
-                    self.search.query = selected;
-                }
-            }
-        }
-        if pressed(ctrl_shift, Key::B) || pressed(Modifiers::NONE, Key::F6) {
-            self.build(BuildAction::Build);
-        }
-        if pressed(Modifiers::SHIFT, Key::F5) {
-            self.stop();
-        }
-        if pressed(Modifiers::NONE, Key::F5) {
-            self.run();
-        }
-        if pressed(ctrl, Key::W) && !self.docs.is_empty() {
-            self.request_close_doc(self.active);
-        }
-        if pressed(ctrl, Key::G) && !self.docs.is_empty() {
-            self.dialog = Some(Dialog::input(InputKind::GoToLine));
-        }
-        if pressed(ctrl, Key::N) {
-            self.dialog = Some(Dialog::new_project(self));
-        }
-        if pressed(ctrl, Key::O) {
-            self.pick_folder();
-        }
-        if pressed(ctrl, Key::Comma) {
-            self.dialog = Some(Dialog::Settings);
-        }
-        if pressed(ctrl, Key::Tab) && self.docs.len() > 1 {
-            self.active = (self.active + 1) % self.docs.len();
-            self.docs[self.active].request_focus = true;
-        }
-        if pressed(ctrl_shift, Key::Tab) && self.docs.len() > 1 {
-            self.active = (self.active + self.docs.len() - 1) % self.docs.len();
-            self.docs[self.active].request_focus = true;
-        }
-        if pressed(ctrl, Key::B) && self.docs.is_empty() {
-            self.side_open = !self.side_open;
-        }
-        if pressed(Modifiers::ALT, Key::Num1) {
-            self.side_open = !(self.side_open && self.side == Side::Explorer);
-            self.side = Side::Explorer;
+        let editor_focused = self.quick.is_none() && self.docs.get(self.active).map(|d| ctx.memory(|m| m.has_focus(editor::editor_id(&d.path)))).unwrap_or(false);
+        for command in self.keymap.process(&ctx, editor_focused) {
+            self.run_command(command);
         }
     }
 
@@ -172,11 +128,12 @@ impl App {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if widgets::icon_button(ui, th, icons::SETTINGS, "Settings (Ctrl+,)").clicked() {
+                let tip = |title: &str, shortcut: String| if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") };
+                if widgets::icon_button(ui, th, icons::SETTINGS, &tip("Settings", self.keymap.label(Command::Settings))).clicked() {
                     self.dialog = Some(Dialog::Settings);
                 }
                 if widgets::icon_button(ui, th, if th.dark { icons::LIGHT_MODE } else { icons::DARK_MODE }, "Switch between light and dark").clicked() {
-                    self.set_theme(th.seed, !th.dark);
+                    self.set_theme(th.preset, th.seed, !th.dark);
                 }
                 ui.add_space(6.0);
 
@@ -184,21 +141,29 @@ impl App {
                 let building = self.build_cancel.is_some();
                 let running = self.run_cancel.is_some();
                 let has_solution = self.solution.is_some();
-                ui.add_enabled_ui(running || building, |ui| {
-                    if widgets::icon_button_colored(ui, th, icons::STOP, "Stop (Shift+F5)", c.error, 32.0).clicked() {
-                        self.stop();
-                    }
-                });
-                ui.add_enabled_ui(has_solution && !running && self.startup_project.is_some(), |ui| {
-                    if widgets::icon_button_tonal(ui, th, icons::PLAY_ARROW, "Run the startup project (F5)", c.primary, c.on_primary).clicked() {
-                        self.run();
-                    }
-                });
-                ui.add_enabled_ui(has_solution && !building, |ui| {
-                    if widgets::icon_button_tonal(ui, th, icons::CONSTRUCTION, "Build solution (Ctrl+Shift+B)", c.secondary_container, c.on_secondary_container).clicked() {
-                        self.build(BuildAction::Build);
-                    }
-                });
+                if self.debug.is_some() {
+                    self.debug_controls(ui, th);
+                } else {
+                    ui.add_enabled_ui(running || building, |ui| {
+                        if widgets::icon_button_colored(ui, th, icons::STOP, &tip("Stop", self.keymap.label(Command::Stop)), c.error, 32.0).clicked() {
+                            self.stop();
+                        }
+                    });
+                    let can_start = has_solution && !running && !building && self.startup_project.is_some();
+                    ui.add_enabled_ui(can_start, |ui| {
+                        if widgets::icon_button_tonal(ui, th, icons::BUG_REPORT, &tip("Debug the startup project", self.keymap.label(Command::Debug)), c.tertiary_container, c.on_tertiary_container).clicked() {
+                            self.debug_or_continue();
+                        }
+                        if widgets::icon_button_tonal(ui, th, icons::PLAY_ARROW, &tip("Run without debugging", self.keymap.label(Command::Run)), c.primary, c.on_primary).clicked() {
+                            self.run();
+                        }
+                    });
+                    ui.add_enabled_ui(has_solution && !building, |ui| {
+                        if widgets::icon_button_tonal(ui, th, icons::CONSTRUCTION, &tip("Build solution", self.keymap.label(Command::Build)), c.secondary_container, c.on_secondary_container).clicked() {
+                            self.build(BuildAction::Build);
+                        }
+                    });
+                }
                 ui.add_space(4.0);
 
                 if let Some(solution) = self.solution.clone() {
@@ -237,7 +202,7 @@ impl App {
                 ui.painter().text(pos2(pill.left() + 22.0, pill.center().y), Align2::CENTER_CENTER, icons::SEARCH, widgets::icon_font(18.0), c.on_surface_variant);
                 ui.painter().text(pos2(pill.left() + 40.0, pill.center().y), Align2::LEFT_CENTER, "Search files and symbols", widgets::body(), c.on_surface_variant);
                 if pill.width() > 300.0 {
-                    widgets::paint_badge(ui, pos2(pill.right() - 12.0, pill.center().y), "Ctrl+T", c.surface_container, c.on_surface_variant);
+                    widgets::paint_badge(ui, pos2(pill.right() - 12.0, pill.center().y), &self.keymap.label(Command::SearchEverywhere), c.surface_container, c.on_surface_variant);
                 }
                 if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.quick = Some(QuickOpen { focus: true, ..Default::default() });
@@ -251,147 +216,135 @@ impl App {
         let title = |text: &str| egui::RichText::new(text).font(widgets::body()).color(c.on_surface);
         let has_solution = self.solution.is_some();
         let has_doc = !self.docs.is_empty();
-        let item = |ui: &mut Ui, enabled: bool, text: &str, shortcut: &str| -> bool {
-            let clicked = ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(shortcut)).clicked();
+        let debugging = self.debug.is_some();
+        // Every entry is a keymap command, so the shortcut shown always matches the preset.
+        let labels: std::collections::HashMap<Command, String> = Command::ALL.iter().map(|command| (*command, self.keymap.label(*command))).collect();
+        let mut run: Option<Command> = None;
+        let mut entry = |ui: &mut Ui, enabled: bool, text: &str, command: Command| {
+            if ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(labels[&command].as_str())).clicked() {
+                ui.close();
+                run = Some(command);
+            }
+        };
+        let plain = |ui: &mut Ui, enabled: bool, text: &str| -> bool {
+            let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
             if clicked {
                 ui.close();
             }
             clicked
         };
+        let mut build: Option<BuildAction> = None;
+        let mut other: Option<&'static str> = None;
 
         ui.menu_button(title("File"), |ui| {
-            ui.set_min_width(250.0);
-            if item(ui, true, "New project…", "Ctrl+N") {
-                self.dialog = Some(Dialog::new_project(self));
-            }
-            if item(ui, true, "Open folder…", "Ctrl+O") {
-                self.pick_folder();
-            }
-            if item(ui, true, "Open solution or project…", "") {
-                self.pick_solution();
+            ui.set_min_width(270.0);
+            entry(ui, true, "New project…", Command::NewProject);
+            entry(ui, true, "Open folder…", Command::OpenFolder);
+            if plain(ui, true, "Open solution or project…") {
+                other = Some("open-solution");
             }
             ui.separator();
-            if item(ui, has_doc, "Save", "Ctrl+S") {
-                self.save_doc(self.active);
-            }
-            if item(ui, has_doc, "Save all", "Ctrl+Shift+S") {
-                self.save_all();
-            }
-            if item(ui, has_doc, "Close tab", "Ctrl+W") {
-                self.request_close_doc(self.active);
-            }
+            entry(ui, has_doc, "Save", Command::Save);
+            entry(ui, has_doc, "Save all", Command::SaveAll);
+            entry(ui, has_doc, "Close tab", Command::CloseTab);
             ui.separator();
-            if item(ui, has_solution, "Close solution", "") {
-                self.close_solution();
-                self.db.set_setting(keys::LAST_SOLUTION, "");
+            if plain(ui, has_solution, "Close solution") {
+                other = Some("close-solution");
             }
-            if item(ui, true, "Settings…", "Ctrl+,") {
-                self.dialog = Some(Dialog::Settings);
-            }
-            if item(ui, true, "Exit", "") {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            entry(ui, true, "Settings…", Command::Settings);
+            if plain(ui, true, "Exit") {
+                other = Some("exit");
             }
         });
         ui.menu_button(title("Edit"), |ui| {
-            ui.set_min_width(250.0);
-            if item(ui, has_doc, "Undo", "Ctrl+Z") {
-                if let Some(doc) = self.active_doc() {
-                    doc.undo();
-                }
-            }
-            if item(ui, has_doc, "Redo", "Ctrl+Y") {
-                if let Some(doc) = self.active_doc() {
-                    doc.redo();
-                }
-            }
+            ui.set_min_width(270.0);
+            entry(ui, has_doc, "Undo", Command::Undo);
+            entry(ui, has_doc, "Redo", Command::Redo);
             ui.separator();
-            if item(ui, has_doc, "Find in file", "Ctrl+F") {
-                if let Some(doc) = self.active_doc() {
-                    doc.find = Some(editor::Find { focus: true, ..Default::default() });
-                }
-            }
-            if item(ui, has_solution, "Find in files", "Ctrl+Shift+F") {
-                self.side = Side::Search;
-                self.side_open = true;
-                self.search.focus = true;
-            }
-            if item(ui, has_doc, "Go to line…", "Ctrl+G") {
-                self.dialog = Some(Dialog::input(InputKind::GoToLine));
-            }
+            entry(ui, has_doc, "Find in file", Command::Find);
+            entry(ui, has_solution, "Find in files", Command::FindInFiles);
+            entry(ui, has_doc, "Go to line…", Command::GoToLine);
             ui.separator();
-            if item(ui, has_doc, "Format document", "Ctrl+Alt+L") {
-                self.format_doc(self.active, false);
-            }
-            let _ = item(ui, false, "Toggle line comment", "Ctrl+/");
-            let _ = item(ui, false, "Duplicate line", "Ctrl+D");
-            let _ = item(ui, false, "Move line up / down", "Alt+↑ / Alt+↓");
+            entry(ui, has_doc, "Format document", Command::Format);
+            entry(ui, has_doc, "Toggle line comment", Command::ToggleComment);
+            entry(ui, has_doc, "Duplicate line", Command::DuplicateLine);
+            entry(ui, has_doc, "Delete line", Command::DeleteLine);
+            entry(ui, has_doc, "Move line up", Command::MoveLineUp);
+            entry(ui, has_doc, "Move line down", Command::MoveLineDown);
         });
         ui.menu_button(title("Navigate"), |ui| {
-            ui.set_min_width(250.0);
-            if item(ui, has_solution, "Search everywhere", "Ctrl+T") {
-                self.quick = Some(QuickOpen { focus: true, ..Default::default() });
-            }
-            let at = self.docs.get(self.active).map(|d| d.sel.head);
-            if item(ui, has_doc, "Go to definition", "F12") {
-                if let Some(at) = at {
-                    self.handle_editor_actions(vec![editor::EditorAction::GotoDefinition { at }]);
-                }
-            }
-            if item(ui, has_doc, "Find usages", "Shift+F12") {
-                if let Some(at) = at {
-                    self.handle_editor_actions(vec![editor::EditorAction::FindReferences { at }]);
-                }
-            }
-            if item(ui, has_doc, "Rename symbol…", "F2") {
-                if let Some(at) = at {
-                    self.handle_editor_actions(vec![editor::EditorAction::Rename { at }]);
-                }
-            }
+            ui.set_min_width(270.0);
+            entry(ui, has_solution, "Search everywhere", Command::SearchEverywhere);
+            entry(ui, has_doc, "Go to definition", Command::GoToDefinition);
+            entry(ui, has_doc, "Find usages", Command::FindUsages);
+            entry(ui, has_doc, "Rename symbol…", Command::Rename);
+            ui.separator();
+            entry(ui, true, "Next tab", Command::NextTab);
+            entry(ui, true, "Previous tab", Command::PreviousTab);
         });
         ui.menu_button(title("Build"), |ui| {
-            ui.set_min_width(250.0);
+            ui.set_min_width(270.0);
             let idle = has_solution && self.build_cancel.is_none();
-            for (action, text, shortcut) in [
-                (BuildAction::Build, "Build solution", "Ctrl+Shift+B"),
-                (BuildAction::Rebuild, "Rebuild solution", ""),
-                (BuildAction::Clean, "Clean solution", ""),
-                (BuildAction::Restore, "Restore NuGet packages", ""),
-                (BuildAction::Test, "Run tests", ""),
-            ] {
-                if item(ui, idle, text, shortcut) {
-                    self.build(action);
+            entry(ui, idle, "Build solution", Command::Build);
+            for (action, text) in [(BuildAction::Rebuild, "Rebuild solution"), (BuildAction::Clean, "Clean solution"), (BuildAction::Restore, "Restore NuGet packages"), (BuildAction::Test, "Run tests")] {
+                if plain(ui, idle, text) {
+                    build = Some(action);
                 }
             }
         });
         ui.menu_button(title("Run"), |ui| {
-            ui.set_min_width(250.0);
-            if item(ui, has_solution && self.run_cancel.is_none(), "Run", "F5") {
-                self.run();
-            }
-            if item(ui, self.run_cancel.is_some() || self.build_cancel.is_some(), "Stop", "Shift+F5") {
-                self.stop();
-            }
+            ui.set_min_width(270.0);
+            let idle = has_solution && self.run_cancel.is_none() && self.build_cancel.is_none();
+            entry(ui, idle || debugging, if debugging { "Continue" } else { "Debug" }, Command::Debug);
+            entry(ui, idle && !debugging, "Run without debugging", Command::Run);
+            entry(ui, self.run_cancel.is_some() || self.build_cancel.is_some() || debugging, "Stop", Command::Stop);
+            ui.separator();
+            entry(ui, debugging, "Step over", Command::StepOver);
+            entry(ui, debugging, "Step into", Command::StepInto);
+            entry(ui, debugging, "Step out", Command::StepOut);
+            entry(ui, has_doc, "Toggle breakpoint", Command::ToggleBreakpoint);
         });
         ui.menu_button(title("Tools"), |ui| {
-            ui.set_min_width(250.0);
-            if item(ui, true, ".NET SDKs & tools", "") {
+            ui.set_min_width(270.0);
+            for (id, text, enabled) in [
+                ("sdk", ".NET SDKs & tools", true),
+                ("nuget", "NuGet packages", has_solution),
+                ("reindex", "Rebuild the code index", has_solution),
+                ("restart-lsp", "Restart the language server", has_solution),
+                ("update", "Check for updates…", true),
+            ] {
+                if plain(ui, enabled, text) {
+                    other = Some(id);
+                }
+            }
+        });
+
+        if let Some(command) = run {
+            self.run_command(command);
+        }
+        if let Some(action) = build {
+            self.build(action);
+        }
+        match other {
+            Some("open-solution") => self.pick_solution(),
+            Some("close-solution") => {
+                self.close_solution();
+                self.db.set_setting(keys::LAST_SOLUTION, "");
+            }
+            Some("exit") => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            Some("sdk") => {
                 self.side = Side::Sdk;
                 self.side_open = true;
             }
-            if item(ui, has_solution, "NuGet packages", "") {
+            Some("nuget") => {
                 self.side = Side::NuGet;
                 self.side_open = true;
             }
-            if item(ui, has_solution, "Rebuild the code index", "") {
-                if let Some(solution) = &self.solution {
-                    let _ = self.index.update_file(&solution.root, &solution.root);
-                }
-                self.reindex();
-            }
-            if item(ui, has_solution, "Restart the language server", "") {
-                self.restart_language_server();
-            }
-        });
+            Some("reindex") => self.reindex(),
+            Some("restart-lsp") => self.restart_language_server(),
+            Some("update") => self.check_for_updates(true),
+            _ => {}
+        }
     }
 
     // --------------------------------------------------------------------- rail
@@ -467,6 +420,10 @@ impl App {
             } else {
                 None
             };
+            if let Some(chord) = self.keymap.pending_label() {
+                widgets::badge(ui, &chord, c.tertiary_container, c.on_tertiary_container);
+                ui.ctx().request_repaint_after_secs(0.5);
+            }
             if let Some(activity) = activity {
                 let (bar, _) = ui.allocate_exact_size(vec2(60.0, 4.0), Sense::hover());
                 widgets::paint_progress(ui, th, bar, None);
@@ -475,6 +432,17 @@ impl App {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
+                match &self.update {
+                    super::app::UpdateState::Available(release) | super::app::UpdateState::Ready(release) => {
+                        if widgets::chip(ui, th, Some(icons::SYSTEM_UPDATE_ALT), &format!("Update {}", release.version), true).clicked() {
+                            self.dialog = Some(Dialog::Update);
+                        }
+                    }
+                    super::app::UpdateState::Downloading(_, fraction) => {
+                        widgets::text(ui, format!("Updating… {:.0}%", fraction * 100.0), widgets::small(), c.primary);
+                    }
+                    _ => {}
+                }
                 let sdk_text = match self.env.active() {
                     Some(installation) => installation.sdks().first().map(|s| format!(".NET SDK {}", s.text)).unwrap_or_default(),
                     None => "No .NET SDK".to_string(),
@@ -518,6 +486,7 @@ impl App {
                 (Bottom::Problems, icons::ERROR, "Problems", badge),
                 (Bottom::Build, icons::CONSTRUCTION, "Build", None),
                 (Bottom::Run, icons::PLAY_ARROW, "Run", None),
+                (Bottom::Debug, icons::BUG_REPORT, "Debug", None),
                 (Bottom::Usages, icons::MANAGE_SEARCH, "Usages", (!self.usages.1.is_empty()).then_some((self.usages.1.len(), th.c.primary))),
                 (Bottom::Tools, icons::TERMINAL, "Tools", None),
             ] {
@@ -694,7 +663,14 @@ impl App {
                 ui.add_space(8.0);
                 widgets::text(ui, "Open a file from the explorer", widgets::title_large(), c.on_surface_variant);
                 ui.add_space(12.0);
-                for (keys_text, action) in [("Ctrl+T", "Search files and symbols"), ("Ctrl+Shift+F", "Find in files"), ("Ctrl+Shift+B", "Build the solution"), ("F5", "Run the startup project")] {
+                let hints = [
+                    (self.keymap.label(Command::SearchEverywhere), "Search files and symbols"),
+                    (self.keymap.label(Command::FindInFiles), "Find in files"),
+                    (self.keymap.label(Command::Build), "Build the solution"),
+                    (self.keymap.label(Command::Debug), "Debug the startup project"),
+                    (self.keymap.label(Command::Run), "Run without debugging"),
+                ];
+                for (keys_text, action) in hints.iter().map(|(k, a)| (k.as_str(), *a)) {
                     ui.horizontal(|ui| {
                         ui.add_space((ui.available_width() - 300.0).max(0.0) / 2.0);
                         let (rect, _) = ui.allocate_exact_size(vec2(300.0, 26.0), Sense::hover());
@@ -993,22 +969,21 @@ impl App {
             self.search.query = query;
             self.search_in_files();
         }
+        if !self.startup.breakpoints.is_empty() {
+            if let Some(path) = self.docs.get(self.active).map(|d| d.path.clone()) {
+                for line in std::mem::take(&mut self.startup.breakpoints) {
+                    self.toggle_breakpoint(&path, line);
+                }
+            }
+        }
+        if self.startup.debug && now - started > 0.3 {
+            self.startup.debug = false;
+            self.debug_or_continue();
+        }
         if self.startup.build && now - started > 0.3 {
             self.startup.build = false;
             self.build(BuildAction::Build);
         }
-        // Typed text goes through the real editing path (auto-pairs, completion triggers).
-        if now - started > self.startup.wait * 0.6 {
-            if let Some(text) = self.startup.type_text.take() {
-                ui.ctx().input_mut(|i| {
-                    for c in text.chars() {
-                        i.events.push(egui::Event::Text(c.to_string()));
-                    }
-                });
-                ui.ctx().request_repaint();
-            }
-        }
-
         let Some(path) = self.startup.screenshot.clone() else { return };
         ui.ctx().request_repaint_after_secs(0.1);
         if self.screenshot_done.load(std::sync::atomic::Ordering::Relaxed) {

@@ -2,8 +2,10 @@
 
 use super::app::App;
 use super::explorer::{class_template, project_icon};
+use super::app::UpdateState;
 use super::icons;
-use super::theme::{self, Theme};
+use super::keymap::{Command, Preset};
+use super::theme::{self, Theme, ThemePreset};
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
 use crate::core::paths::format_size;
@@ -42,6 +44,8 @@ pub enum Dialog {
     Input { title: String, hint: String, value: String, kind: InputKind, focus: bool },
     Confirm { title: String, message: String, confirm: String, action: ConfirmAction },
     Settings,
+    /// Shows the state of the self-update (available, downloading, ready to restart).
+    Update,
 }
 
 impl Dialog {
@@ -107,6 +111,7 @@ fn resource_icon(kind: &ResourceKind) -> &'static str {
         ResourceKind::Runtime | ResourceKind::AspNetCoreRuntime => icons::MEMORY,
         ResourceKind::Workload => icons::EXTENSION,
         ResourceKind::LanguageServer => icons::AUTO_AWESOME,
+        ResourceKind::Debugger => icons::BUG_REPORT,
     }
 }
 
@@ -362,15 +367,78 @@ impl App {
                 }
 
                 Dialog::Settings => {
-                    ui.set_width(560.0);
+                    ui.set_width(620.0);
                     dialog_title(ui, &th, icons::SETTINGS, "Settings");
-                    self.settings_content(ui, &th);
+                    let max_height = (ui.ctx().content_rect().height() - 220.0).max(240.0);
+                    egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.set_width(ui.available_width() - 12.0);
+                        self.settings_content(ui, &th);
+                    });
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, &th, Btn::Filled, None, "Done").clicked() {
                             keep = false;
                         }
                     });
+                }
+
+                Dialog::Update => {
+                    ui.set_width(520.0);
+                    let state = self.update.clone();
+                    match state {
+                        UpdateState::Available(release) => {
+                            dialog_title(ui, &th, icons::SYSTEM_UPDATE_ALT, &format!("NextIDE {} is available", release.version));
+                            widgets::text(ui, format!("You are using version {}.", crate::core::update::CURRENT_VERSION), widgets::body(), c.on_surface_variant);
+                            if !release.notes.trim().is_empty() {
+                                widgets::card(ui, c.surface_container, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                        ui.add(egui::Label::new(egui::RichText::new(release.notes.trim()).font(widgets::small()).color(c.on_surface)).wrap());
+                                    });
+                                });
+                            }
+                            widgets::text(ui, "The update replaces the executable only. Your workspace folder and settings are kept.", widgets::small(), c.outline);
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::button(ui, &th, Btn::Filled, Some(icons::DOWNLOAD), "Update now").clicked() {
+                                    self.install_update(release.clone());
+                                }
+                                if widgets::button(ui, &th, Btn::Text, None, "Later").clicked() {
+                                    keep = false;
+                                }
+                                if widgets::button(ui, &th, Btn::Text, None, "Skip this version").clicked() {
+                                    self.db.set_setting(keys::UPDATE_SKIPPED, &release.version);
+                                    keep = false;
+                                }
+                            });
+                        }
+                        UpdateState::Downloading(release, fraction) => {
+                            dialog_title(ui, &th, icons::SYSTEM_UPDATE_ALT, &format!("Downloading NextIDE {}", release.version));
+                            widgets::progress(ui, &th, if fraction > 0.0 { Some(fraction) } else { None }, 0.0);
+                            widgets::text(ui, format!("{:.0}% of {}", fraction * 100.0, format_size(release.asset_size)), widgets::small(), c.on_surface_variant);
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::button(ui, &th, Btn::Text, None, "Hide").clicked() {
+                                    keep = false;
+                                }
+                            });
+                        }
+                        UpdateState::Ready(release) => {
+                            dialog_title(ui, &th, icons::CHECK_CIRCLE, &format!("NextIDE {} is installed", release.version));
+                            widgets::text(ui, "Restart to start using the new version. Unsaved files are saved first.", widgets::body(), c.on_surface_variant);
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::button(ui, &th, Btn::Filled, Some(icons::RESTART_ALT), "Restart now").clicked() {
+                                    self.restart_into_update();
+                                    keep = false;
+                                }
+                                if widgets::button(ui, &th, Btn::Text, None, "Later").clicked() {
+                                    keep = false;
+                                }
+                            });
+                        }
+                        UpdateState::Idle | UpdateState::Checking => keep = false,
+                    }
                 }
             }
         });
@@ -400,14 +468,22 @@ impl App {
         };
 
         widgets::text(ui, "APPEARANCE", widgets::label_small(), c.primary);
+        let mut preset = th.preset;
+        setting_row(ui, "Colour theme", "Material You follows the accent colour; the others use the palettes of those editors.", &mut |ui| {
+            for candidate in ThemePreset::ALL.iter().rev() {
+                if widgets::chip(ui, th, None, candidate.title(), preset == *candidate).clicked() {
+                    preset = *candidate;
+                }
+            }
+        });
         let mut dark = th.dark;
-        setting_row(ui, "Theme", "Material Design 3 dynamic colour, light or dark.", &mut |ui| {
+        setting_row(ui, "Mode", "", &mut |ui| {
             if let Some(clicked) = widgets::segmented(ui, th, &[(icons::LIGHT_MODE, "Light"), (icons::DARK_MODE, "Dark")], usize::from(dark)) {
                 dark = clicked == 1;
             }
         });
         let mut seed = th.seed;
-        setting_row(ui, "Accent colour", "Every colour of the interface is derived from this seed.", &mut |ui| {
+        ui.add_enabled_ui(preset == ThemePreset::Material, |ui| setting_row(ui, "Accent colour", "Material You derives every colour of the interface from this seed.", &mut |ui| {
             for (name, hex) in theme::SEED_PRESETS.iter().rev() {
                 let color = theme::parse_hex(hex).unwrap_or(seed);
                 let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
@@ -419,9 +495,9 @@ impl App {
                     seed = color;
                 }
             }
-        });
-        if dark != th.dark || seed != th.seed {
-            self.set_theme(seed, dark);
+        }));
+        if dark != th.dark || seed != th.seed || preset != th.preset {
+            self.set_theme(preset, seed, dark);
         }
 
         let mut scale = self.db.setting_f32(keys::UI_SCALE, 1.0);
@@ -459,6 +535,45 @@ impl App {
             widgets::switch(ui, th, &mut format_on_save);
         });
         self.db.set_setting_bool(keys::EDITOR_FORMAT_ON_SAVE, format_on_save);
+
+        ui.add_space(4.0);
+        widgets::text(ui, "KEYBOARD", widgets::label_small(), c.primary);
+        let mut keymap = self.keymap.preset;
+        setting_row(ui, "Keymap", "Shortcuts follow the conventions of the selected editor.", &mut |ui| {
+            let options: Vec<(&str, &str)> = Preset::ALL.iter().map(|p| ("", p.title())).collect();
+            let selected = Preset::ALL.iter().position(|p| *p == keymap).unwrap_or(0);
+            if let Some(clicked) = widgets::segmented(ui, th, &options, selected) {
+                keymap = Preset::ALL[clicked];
+            }
+        });
+        if keymap != self.keymap.preset {
+            self.set_keymap(keymap);
+        }
+        egui::CollapsingHeader::new(egui::RichText::new("All shortcuts").font(widgets::label()).color(c.on_surface)).id_salt("shortcuts").show(ui, |ui| {
+            for command in Command::ALL {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                ui.painter().text(pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, command.title(), widgets::body(), c.on_surface);
+                let mut right = rect.right() - 4.0;
+                for label in self.keymap.labels(command).iter().rev() {
+                    right -= widgets::paint_badge(ui, pos2(right, rect.center().y), label, c.surface_container_highest, c.on_surface) + 6.0;
+                }
+            }
+        });
+
+        ui.add_space(4.0);
+        widgets::text(ui, "UPDATES", widgets::label_small(), c.primary);
+        let mut auto_update = self.db.setting_bool(keys::UPDATE_AUTO_CHECK, true);
+        let mut check_now = false;
+        setting_row(ui, "Check for updates automatically", &format!("NextIDE {} — new versions are downloaded from GitHub releases.", crate::core::update::CURRENT_VERSION), &mut |ui| {
+            widgets::switch(ui, th, &mut auto_update);
+            if widgets::button(ui, th, Btn::Text, None, if self.update == UpdateState::Checking { "Checking…" } else { "Check now" }).clicked() {
+                check_now = true;
+            }
+        });
+        self.db.set_setting_bool(keys::UPDATE_AUTO_CHECK, auto_update);
+        if check_now {
+            self.check_for_updates(true);
+        }
 
         ui.add_space(4.0);
         widgets::text(ui, "ENVIRONMENT", widgets::label_small(), c.primary);

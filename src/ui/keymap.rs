@@ -1,0 +1,494 @@
+//! Keyboard presets. Every shortcut of the IDE goes through a [`Keymap`], so the whole set
+//! can be switched between the conventions of Visual Studio Code, Visual Studio and Rider
+//! (IntelliJ keymap), including two-stroke chords such as `Ctrl+K Ctrl+D`.
+
+use egui::{Event, Key, Modifiers};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Command {
+    // Application
+    Save,
+    SaveAll,
+    SearchEverywhere,
+    FindInFiles,
+    GoToLine,
+    Build,
+    Run,
+    Stop,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    NewProject,
+    OpenFolder,
+    Settings,
+    ToggleExplorer,
+    ToggleToolWindows,
+    Debug,
+    StepOver,
+    StepInto,
+    StepOut,
+    // Editor
+    Undo,
+    Redo,
+    SelectAll,
+    DuplicateLine,
+    DeleteLine,
+    ToggleComment,
+    MoveLineUp,
+    MoveLineDown,
+    Find,
+    FindNext,
+    FindPrevious,
+    Complete,
+    ParameterInfo,
+    Format,
+    GoToDefinition,
+    FindUsages,
+    Rename,
+    ToggleBreakpoint,
+}
+
+impl Command {
+    pub const ALL: [Command; 38] = [
+        Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::FindInFiles, Command::GoToLine, Command::Build, Command::Run,
+        Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NewProject, Command::OpenFolder, Command::Settings,
+        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
+        Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::FindNext,
+        Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::Format, Command::GoToDefinition, Command::FindUsages,
+        Command::Rename, Command::ToggleBreakpoint,
+    ];
+
+    /// Editor commands only fire while the code editor has keyboard focus, so that text
+    /// fields keep their own undo, select-all, etc.
+    pub fn is_editor(self) -> bool {
+        (self as u8) >= (Command::Undo as u8)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Command::Save => "Save",
+            Command::SaveAll => "Save all",
+            Command::SearchEverywhere => "Search everywhere",
+            Command::FindInFiles => "Find in files",
+            Command::GoToLine => "Go to line",
+            Command::Build => "Build solution",
+            Command::Run => "Run without debugging",
+            Command::Debug => "Debug / continue",
+            Command::StepOver => "Step over",
+            Command::StepInto => "Step into",
+            Command::StepOut => "Step out",
+            Command::ToggleBreakpoint => "Toggle breakpoint",
+            Command::Stop => "Stop",
+            Command::CloseTab => "Close tab",
+            Command::NextTab => "Next tab",
+            Command::PreviousTab => "Previous tab",
+            Command::NewProject => "New project",
+            Command::OpenFolder => "Open folder",
+            Command::Settings => "Settings",
+            Command::ToggleExplorer => "Show / hide the explorer",
+            Command::ToggleToolWindows => "Show / hide the tool windows",
+            Command::Undo => "Undo",
+            Command::Redo => "Redo",
+            Command::SelectAll => "Select all",
+            Command::DuplicateLine => "Duplicate line",
+            Command::DeleteLine => "Delete line",
+            Command::ToggleComment => "Toggle line comment",
+            Command::MoveLineUp => "Move line up",
+            Command::MoveLineDown => "Move line down",
+            Command::Find => "Find in file",
+            Command::FindNext => "Find next",
+            Command::FindPrevious => "Find previous",
+            Command::Complete => "Code completion",
+            Command::ParameterInfo => "Parameter info",
+            Command::Format => "Format document",
+            Command::GoToDefinition => "Go to definition",
+            Command::FindUsages => "Find usages",
+            Command::Rename => "Rename symbol",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    VsCode,
+    VisualStudio,
+    Rider,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 3] = [Preset::VsCode, Preset::VisualStudio, Preset::Rider];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Preset::VsCode => "vscode",
+            Preset::VisualStudio => "visualstudio",
+            Preset::Rider => "rider",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|p| p.id() == id).unwrap_or(Preset::VsCode)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Preset::VsCode => "VS Code",
+            Preset::VisualStudio => "Visual Studio",
+            Preset::Rider => "Rider",
+        }
+    }
+
+    /// The bindings of the preset. Several shortcuts may trigger the same command; the
+    /// first one listed is the one shown in menus.
+    fn table(self) -> &'static [(&'static str, Command)] {
+        use Command::*;
+        match self {
+            Preset::VsCode => &[
+                ("Ctrl+S", Save), ("Ctrl+K S", SaveAll), ("Ctrl+P", SearchEverywhere), ("Ctrl+T", SearchEverywhere),
+                ("Ctrl+Shift+F", FindInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F5", Debug), ("Ctrl+F5", Run),
+                ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
+                ("Shift+F5", Stop), ("Ctrl+W", CloseTab), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+PageDown", NextTab),
+                ("Ctrl+Shift+Tab", PreviousTab), ("Ctrl+PageUp", PreviousTab), ("Ctrl+Shift+N", NewProject), ("Ctrl+K Ctrl+O", OpenFolder),
+                ("Ctrl+,", Settings), ("Ctrl+B", ToggleExplorer), ("Ctrl+J", ToggleToolWindows),
+                ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Shift+Alt+Down", DuplicateLine),
+                ("Ctrl+Shift+K", DeleteLine), ("Ctrl+/", ToggleComment), ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown),
+                ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
+                ("Shift+Alt+F", Format), ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("F2", Rename),
+            ],
+            Preset::VisualStudio => &[
+                ("Ctrl+S", Save), ("Ctrl+Shift+S", SaveAll), ("Ctrl+T", SearchEverywhere), ("Ctrl+,", SearchEverywhere),
+                ("Ctrl+Shift+F", FindInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F6", Build), ("F5", Debug), ("Ctrl+F5", Run),
+                ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
+                ("Shift+F5", Stop), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+Shift+Tab", PreviousTab),
+                ("Ctrl+Shift+N", NewProject), ("Ctrl+Shift+Alt+O", OpenFolder), ("Ctrl+Alt+S", Settings), ("Ctrl+Alt+L", ToggleExplorer),
+                ("Ctrl+Alt+O", ToggleToolWindows),
+                ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine),
+                ("Ctrl+Shift+L", DeleteLine), ("Ctrl+K Ctrl+/", ToggleComment), ("Ctrl+K Ctrl+C", ToggleComment), ("Ctrl+/", ToggleComment),
+                ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown), ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious),
+                ("Ctrl+Space", Complete), ("Ctrl+J", Complete), ("Ctrl+Shift+Space", ParameterInfo), ("Ctrl+K Ctrl+D", Format),
+                ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("Ctrl+R Ctrl+R", Rename), ("F2", Rename),
+            ],
+            Preset::Rider => &[
+                ("Ctrl+S", SaveAll), ("Ctrl+Alt+Shift+S", Save), ("Shift Shift", SearchEverywhere), ("Ctrl+N", SearchEverywhere),
+                ("Ctrl+Shift+N", SearchEverywhere), ("Ctrl+T", SearchEverywhere), ("Ctrl+Shift+F", FindInFiles), ("Ctrl+G", GoToLine),
+                ("Ctrl+F9", Build), ("Ctrl+Shift+B", Build), ("Shift+F10", Run), ("Ctrl+F5", Run), ("Shift+F9", Debug), ("F9", Debug),
+                ("F8", StepOver), ("F10", StepOver), ("F7", StepInto), ("F11", StepInto), ("Shift+F8", StepOut), ("Shift+F11", StepOut),
+                ("Ctrl+F8", ToggleBreakpoint), ("Ctrl+F2", Stop), ("Shift+F5", Stop),
+                ("Ctrl+F4", CloseTab), ("Alt+Right", NextTab), ("Alt+Left", PreviousTab), ("Ctrl+Alt+Insert", NewProject),
+                ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows),
+                ("Ctrl+Z", Undo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine), ("Ctrl+Y", DeleteLine),
+                ("Ctrl+/", ToggleComment), ("Alt+Shift+Up", MoveLineUp), ("Alt+Shift+Down", MoveLineDown), ("Ctrl+F", Find),
+                ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Alt+L", Format),
+                ("Ctrl+B", GoToDefinition), ("F12", GoToDefinition), ("Alt+F7", FindUsages), ("Shift+F12", FindUsages), ("Shift+F6", Rename),
+                ("F2", Rename),
+            ],
+        }
+    }
+}
+
+/// One key press with its modifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stroke {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: Key,
+}
+
+impl Stroke {
+    fn from_event(key: Key, modifiers: Modifiers) -> Self {
+        Self { ctrl: modifiers.command || modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, key }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut stroke = Stroke { ctrl: false, shift: false, alt: false, key: Key::Escape };
+        let mut key = None;
+        for part in text.split('+') {
+            match part {
+                "Ctrl" => stroke.ctrl = true,
+                "Shift" => stroke.shift = true,
+                "Alt" => stroke.alt = true,
+                "/" => key = Some(Key::Slash),
+                "," => key = Some(Key::Comma),
+                "Up" => key = Some(Key::ArrowUp),
+                "Down" => key = Some(Key::ArrowDown),
+                "Left" => key = Some(Key::ArrowLeft),
+                "Right" => key = Some(Key::ArrowRight),
+                digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => key = Key::from_name(&format!("{digit}")).or(Key::from_name(&format!("Num{digit}"))),
+                name => key = Key::from_name(name),
+            }
+        }
+        stroke.key = key?;
+        Some(stroke)
+    }
+
+    fn label(&self) -> String {
+        let key = match self.key {
+            Key::Slash => "/".to_string(),
+            Key::Comma => ",".to_string(),
+            Key::ArrowUp => "↑".to_string(),
+            Key::ArrowDown => "↓".to_string(),
+            Key::ArrowLeft => "←".to_string(),
+            Key::ArrowRight => "→".to_string(),
+            other => other.name().trim_start_matches("Num").to_string(),
+        };
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.shift {
+            parts.push("Shift".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
+        }
+        parts.push(key);
+        parts.join("+")
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Binding {
+    first: Stroke,
+    second: Option<Stroke>,
+    command: Command,
+}
+
+pub struct Keymap {
+    pub preset: Preset,
+    bindings: Vec<Binding>,
+    double_shift: Option<Command>,
+    /// First stroke of a chord waiting for its second stroke, with the time it was pressed.
+    pending: Option<(Stroke, f64)>,
+    shift_was_down: bool,
+    shift_clean: bool,
+    last_shift_tap: f64,
+}
+
+impl Keymap {
+    pub fn new(preset: Preset) -> Self {
+        let mut bindings = Vec::new();
+        let mut double_shift = None;
+        for (text, command) in preset.table() {
+            if *text == "Shift Shift" {
+                double_shift = Some(*command);
+                continue;
+            }
+            let mut strokes = text.split(' ').map(Stroke::parse);
+            if let Some(Some(first)) = strokes.next() {
+                let second = strokes.next().flatten();
+                bindings.push(Binding { first, second, command: *command });
+            }
+        }
+        Self { preset, bindings, double_shift, pending: None, shift_was_down: false, shift_clean: false, last_shift_tap: -10.0 }
+    }
+
+    /// The primary shortcut of a command, for menus and tooltips ("Ctrl+K Ctrl+D").
+    pub fn label(&self, command: Command) -> String {
+        self.labels(command).into_iter().next().unwrap_or_default()
+    }
+
+    /// Every shortcut bound to a command.
+    pub fn labels(&self, command: Command) -> Vec<String> {
+        let mut labels: Vec<String> = Vec::new();
+        if self.double_shift == Some(command) {
+            labels.push("Shift Shift".to_string());
+        }
+        for binding in self.bindings.iter().filter(|b| b.command == command) {
+            labels.push(match binding.second {
+                Some(second) => format!("{} {}", binding.first.label(), second.label()),
+                None => binding.first.label(),
+            });
+        }
+        labels
+    }
+
+    /// "Ctrl+K…" while a chord is half typed.
+    pub fn pending_label(&self) -> Option<String> {
+        self.pending.map(|(stroke, _)| format!("{}…", stroke.label()))
+    }
+
+    /// Resolves key presses into commands. Returns the commands and whether each key event
+    /// was consumed (same order as `strokes`).
+    pub fn resolve(&mut self, strokes: &[Stroke], now: f64, editor_focused: bool) -> (Vec<Command>, Vec<bool>) {
+        let mut commands = Vec::new();
+        let mut consumed = vec![false; strokes.len()];
+        if self.pending.map(|(_, since)| now - since > 3.0).unwrap_or(false) {
+            self.pending = None;
+        }
+        let allowed = |binding: &&Binding| editor_focused || !binding.command.is_editor();
+
+        for (index, stroke) in strokes.iter().enumerate() {
+            if let Some((first, _)) = self.pending.take() {
+                consumed[index] = true; // the second stroke of a chord never types text
+                // `Ctrl+K S` also accepts `Ctrl+K Ctrl+S`: holding Ctrl through a chord is natural.
+                let found = self.bindings.iter().filter(allowed).find(|b| {
+                    b.first == first && b.second.map(|s| s == *stroke || (s.key == stroke.key && s.shift == stroke.shift && s.alt == stroke.alt)).unwrap_or(false)
+                });
+                if let Some(binding) = found {
+                    commands.push(binding.command);
+                }
+                continue;
+            }
+            if self.bindings.iter().filter(allowed).any(|b| b.first == *stroke && b.second.is_some()) {
+                self.pending = Some((*stroke, now));
+                consumed[index] = true;
+                continue;
+            }
+            if let Some(binding) = self.bindings.iter().filter(allowed).find(|b| b.first == *stroke && b.second.is_none()) {
+                commands.push(binding.command);
+                consumed[index] = true;
+            }
+        }
+        (commands, consumed)
+    }
+
+    /// Reads this frame's key events, removes the ones that are shortcuts and returns the
+    /// commands they trigger.
+    pub fn process(&mut self, ctx: &egui::Context, editor_focused: bool) -> Vec<Command> {
+        let now = ctx.input(|i| i.time);
+        let had_pending = self.pending.is_some();
+        let (mut commands, strokes, consumed) = ctx.input_mut(|input| {
+            let pressed: Vec<(usize, Stroke)> = input
+                .events
+                .iter()
+                .enumerate()
+                .filter_map(|(index, event)| match event {
+                    Event::Key { key, pressed: true, modifiers, .. } => Some((index, Stroke::from_event(*key, *modifiers))),
+                    _ => None,
+                })
+                .collect();
+            let strokes: Vec<Stroke> = pressed.iter().map(|p| p.1).collect();
+            let (commands, consumed) = self.resolve(&strokes, now, editor_focused);
+            let remove: Vec<usize> = pressed.iter().zip(&consumed).filter(|(_, c)| **c).map(|(p, _)| p.0).collect();
+            let chord_completed = had_pending && consumed.first().copied().unwrap_or(false);
+            let mut index = 0;
+            input.events.retain(|event| {
+                let keep = !remove.contains(&index) && !(chord_completed && matches!(event, Event::Text(_)));
+                index += 1;
+                keep
+            });
+            (commands, strokes, consumed)
+        });
+        let _ = consumed;
+
+        // Double Shift (Rider's "search everywhere").
+        if let Some(command) = self.double_shift {
+            let shift = ctx.input(|i| i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command);
+            let other_activity = !strokes.is_empty() || ctx.input(|i| i.pointer.any_down() || i.events.iter().any(|e| matches!(e, Event::Text(_))));
+            if shift && !self.shift_was_down {
+                self.shift_clean = true;
+            }
+            if other_activity {
+                self.shift_clean = false;
+                self.last_shift_tap = -10.0;
+            }
+            if !shift && self.shift_was_down && self.shift_clean {
+                if now - self.last_shift_tap < 0.45 {
+                    commands.push(command);
+                    self.last_shift_tap = -10.0;
+                } else {
+                    self.last_shift_tap = now;
+                }
+            }
+            self.shift_was_down = shift;
+        }
+        commands
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stroke(text: &str) -> Stroke {
+        Stroke::parse(text).unwrap_or_else(|| panic!("cannot parse {text}"))
+    }
+
+    #[test]
+    fn every_preset_binds_every_essential_command_without_conflicts() {
+        for preset in Preset::ALL {
+            let keymap = Keymap::new(preset);
+            assert_eq!(keymap.bindings.len() + usize::from(keymap.double_shift.is_some()), preset.table().len(), "{preset:?}: a shortcut failed to parse");
+            for command in Command::ALL {
+                let optional = matches!(command, Command::OpenFolder | Command::NewProject | Command::PreviousTab);
+                assert!(optional || !keymap.label(command).is_empty(), "{preset:?}: {command:?} has no shortcut");
+            }
+            // The same shortcut must not trigger two different commands.
+            for (i, a) in keymap.bindings.iter().enumerate() {
+                for b in &keymap.bindings[i + 1..] {
+                    assert!(!(a.first == b.first && a.second == b.second && a.command != b.command), "{preset:?}: {} is bound twice ({:?}, {:?})", a.first.label(), a.command, b.command);
+                    // A single stroke cannot also be the prefix of a chord.
+                    assert!(!(a.first == b.first && a.second.is_some() != b.second.is_some()), "{preset:?}: {} is both a shortcut and a chord prefix", a.first.label());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn presets_follow_their_editors() {
+        let code = Keymap::new(Preset::VsCode);
+        assert_eq!(code.label(Command::SearchEverywhere), "Ctrl+P");
+        assert_eq!(code.label(Command::Format), "Shift+Alt+F");
+        assert_eq!(code.label(Command::SaveAll), "Ctrl+K S");
+        assert_eq!(code.label(Command::ToggleComment), "Ctrl+/");
+
+        let vs = Keymap::new(Preset::VisualStudio);
+        assert_eq!(vs.label(Command::Format), "Ctrl+K Ctrl+D");
+        assert_eq!(vs.label(Command::Rename), "Ctrl+R Ctrl+R");
+        assert_eq!(vs.label(Command::DuplicateLine), "Ctrl+D");
+        assert!(vs.labels(Command::Build).contains(&"F6".to_string()));
+
+        let rider = Keymap::new(Preset::Rider);
+        assert_eq!(rider.label(Command::SearchEverywhere), "Shift Shift");
+        assert_eq!(rider.label(Command::Format), "Ctrl+Alt+L");
+        assert_eq!(rider.label(Command::Rename), "Shift+F6");
+        assert_eq!(rider.label(Command::DeleteLine), "Ctrl+Y");
+        assert_eq!(rider.label(Command::Run), "Shift+F10");
+        assert_eq!((rider.label(Command::Debug), rider.label(Command::StepOver), rider.label(Command::ToggleBreakpoint)), ("Shift+F9".to_string(), "F8".to_string(), "Ctrl+F8".to_string()));
+        assert_eq!((code.label(Command::Debug), code.label(Command::StepInto), vs.label(Command::ToggleBreakpoint)), ("F5".to_string(), "F11".to_string(), "F9".to_string()));
+        assert_eq!(rider.label(Command::MoveLineUp), "Shift+Alt+↑");
+        assert_eq!(Preset::from_id("rider"), Preset::Rider);
+        assert_eq!(Preset::from_id("unknown"), Preset::VsCode);
+    }
+
+    #[test]
+    fn chords_need_both_strokes_and_swallow_the_second() {
+        let mut vs = Keymap::new(Preset::VisualStudio);
+        let (commands, consumed) = vs.resolve(&[stroke("Ctrl+K")], 0.0, true);
+        assert!(commands.is_empty() && consumed == [true]);
+        assert_eq!(vs.pending_label().as_deref(), Some("Ctrl+K…"));
+        let (commands, consumed) = vs.resolve(&[stroke("Ctrl+D")], 0.5, true);
+        assert_eq!((commands, consumed), (vec![Command::Format], vec![true]));
+        assert!(vs.pending_label().is_none());
+
+        // Outside a chord, Ctrl+D is "duplicate line" in this preset.
+        assert_eq!(vs.resolve(&[stroke("Ctrl+D")], 1.0, true).0, [Command::DuplicateLine]);
+
+        // An unknown second stroke cancels the chord and is not typed.
+        vs.resolve(&[stroke("Ctrl+K")], 2.0, true);
+        assert_eq!(vs.resolve(&[stroke("X")], 2.2, true), (vec![], vec![true]));
+        assert!(vs.pending_label().is_none());
+
+        // A chord that is left hanging expires.
+        vs.resolve(&[stroke("Ctrl+K")], 10.0, true);
+        assert_eq!(vs.resolve(&[stroke("Ctrl+D")], 20.0, true).0, [Command::DuplicateLine]);
+
+        // VS Code: Ctrl+K then S (with or without Ctrl still held) saves all.
+        let mut code = Keymap::new(Preset::VsCode);
+        code.resolve(&[stroke("Ctrl+K")], 0.0, false);
+        assert_eq!(code.resolve(&[stroke("Ctrl+S")], 0.1, false).0, [Command::SaveAll]);
+    }
+
+    #[test]
+    fn editor_commands_only_fire_when_the_editor_has_focus() {
+        let mut code = Keymap::new(Preset::VsCode);
+        // Ctrl+Z in a text field must reach the text field.
+        assert_eq!(code.resolve(&[stroke("Ctrl+Z")], 0.0, false), (vec![], vec![false]));
+        assert_eq!(code.resolve(&[stroke("Ctrl+Z")], 0.0, true), (vec![Command::Undo], vec![true]));
+        // Application commands work everywhere.
+        assert_eq!(code.resolve(&[stroke("Ctrl+Shift+B")], 0.0, false).0, [Command::Build]);
+        // Plain typing is never consumed.
+        assert_eq!(code.resolve(&[stroke("A"), stroke("Shift+B")], 0.0, true), (vec![], vec![false, false]));
+    }
+}

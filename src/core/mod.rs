@@ -3,6 +3,7 @@
 
 pub mod buffer;
 pub mod build;
+pub mod dap;
 pub mod db;
 pub mod index;
 pub mod lsp;
@@ -13,6 +14,7 @@ pub mod project;
 pub mod sdk;
 pub mod syntax;
 pub mod templates;
+pub mod update;
 
 /// Errors are reported to the user as text; a plain string keeps every layer simple.
 pub type Res<T> = Result<T, String>;

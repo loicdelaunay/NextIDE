@@ -271,6 +271,11 @@ pub mod keys {
     pub const SIDE_WIDTH: &str = "layout.side.width";
     pub const BOTTOM_HEIGHT: &str = "layout.bottom.height";
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";
+    pub const THEME_PRESET: &str = "ui.theme.preset";
+    pub const KEYMAP: &str = "ui.keymap";
+    pub const UPDATE_AUTO_CHECK: &str = "update.autoCheck";
+    pub const UPDATE_LAST_CHECK: &str = "update.lastCheck";
+    pub const UPDATE_SKIPPED: &str = "update.skippedVersion";
 }
 
 #[cfg(test)]

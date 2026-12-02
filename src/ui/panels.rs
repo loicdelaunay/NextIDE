@@ -349,6 +349,7 @@ impl App {
         let mut install_server = false;
         let mut restart_server = false;
         let mut install_workload: Option<String> = None;
+        let mut install_debugger = false;
 
         ui.spacing_mut().item_spacing.y = 4.0;
         egui::ScrollArea::vertical().id_salt("sdk").auto_shrink([false, false]).show(ui, |ui| {
@@ -523,6 +524,25 @@ impl App {
                 });
             });
 
+            // Debugger.
+            ui.add_space(6.0);
+            widgets::section(ui, &th, "Debugger");
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    let installed_debugger = sdk::debugger_executable(&self.paths).is_some();
+                    ui.horizontal(|ui| {
+                        widgets::icon(ui, if installed_debugger { icons::CHECK_CIRCLE } else { icons::INFO }, 17.0, if installed_debugger { c.success } else { c.outline });
+                        ui.add(egui::Label::new(egui::RichText::new(if installed_debugger { "netcoredbg is installed — breakpoints, stepping and variables are available" } else { "netcoredbg (open source) is downloaded from GitHub into workspace/tools" }).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    });
+                    ui.add_enabled_ui(!self.sdk.installs.contains_key(".NET debugger"), |ui| {
+                        if widgets::button(ui, &th, Btn::Tonal, Some(icons::DOWNLOAD), if installed_debugger { "Update" } else { "Install" }).clicked() {
+                            install_debugger = true;
+                        }
+                    });
+                });
+            });
+
             // Workloads.
             ui.add_space(6.0);
             widgets::section(ui, &th, "Workloads");
@@ -579,6 +599,9 @@ impl App {
         }
         if install_server {
             self.install_language_server();
+        }
+        if install_debugger {
+            self.install_debugger();
         }
         if restart_server {
             self.restart_language_server();
@@ -743,6 +766,7 @@ impl App {
             Bottom::Run => self.log_panel(ui, Log::Run),
             Bottom::Tools => self.log_panel(ui, Log::Tools),
             Bottom::Usages => self.usages_panel(ui),
+            Bottom::Debug => self.debug_panel(ui),
         }
     }
 }

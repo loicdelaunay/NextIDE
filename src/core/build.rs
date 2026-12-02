@@ -212,6 +212,23 @@ pub fn run_project(
     Ok(code)
 }
 
+/// Asks MSBuild where the build output of a project is (the .dll the debugger launches).
+pub fn resolve_target_path(env: &DotnetEnv, project: &Project, configuration: &str) -> Res<PathBuf> {
+    let path = project.path.to_string_lossy().to_string();
+    let configuration = format!("-p:Configuration={configuration}");
+    let mut args = vec!["msbuild", path.as_str(), "-nologo", "-getProperty:TargetPath", configuration.as_str()];
+    let framework = project.default_run_framework().map(|f| format!("-p:TargetFramework={f}"));
+    if let Some(framework) = &framework {
+        args.push(framework);
+    }
+    let output = process::capture(&env.dotnet(&args, Some(project.dir()))?)?;
+    let target = output.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
+    if !output.ok() || target.is_empty() {
+        return Err(format!("Could not determine the output of {}.", project.name));
+    }
+    Ok(PathBuf::from(target))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
