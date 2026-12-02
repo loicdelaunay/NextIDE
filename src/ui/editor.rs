@@ -39,6 +39,21 @@ pub struct Completion {
     pub filtered: Vec<usize>,
     pub selected: usize,
     pub scroll: usize,
+    /// Smart ranking: extra score per label (usage, proximity, context, AI), and the
+    /// position of each item in the order the provider gave.
+    pub smart: bool,
+    pub boosts: HashMap<String, i32>,
+    server_rank: Vec<u16>,
+    /// The item the AI model predicts (shown with a sparkle).
+    pub ai_pick: Option<String>,
+}
+
+/// An inline suggestion ("ghost text") shown after the caret; Tab inserts it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ghost {
+    pub at: usize,
+    pub version: u64,
+    pub text: String,
 }
 
 pub struct Hover {
@@ -104,6 +119,11 @@ pub struct Doc {
     /// Start of the word for which completion was last requested while typing, so each
     /// word asks once instead of on every keystroke.
     pub completion_word: Option<usize>,
+    /// The label of the completion item accepted last (read by the app for usage ranking).
+    pub accepted: Option<String>,
+    pub ghost: Option<Ghost>,
+    /// Buffer version for which an inline suggestion was last requested.
+    pub ghost_requested: Option<u64>,
     pub hover: Option<Hover>,
     pub signature: Option<SignatureHelp>,
     pub find: Option<Find>,
@@ -152,6 +172,9 @@ impl Doc {
             diagnostics_pulled_version: None,
             completion: None,
             completion_word: None,
+            accepted: None,
+            ghost: None,
+            ghost_requested: None,
             hover: None,
             signature: None,
             find: None,
@@ -588,17 +611,44 @@ impl Doc {
 
     /// Installs the items the server returned for a completion request made at `requested_at`.
     pub fn set_completion(&mut self, items: Vec<CompletionItem>) {
+        self.set_completion_ranked(items, HashMap::new(), false, None);
+    }
+
+    /// Installs a completion list. With `smart`, items are ordered by match quality plus
+    /// `boosts` (usage, proximity, context) and the provider's own order; `ai_pick` is moved
+    /// to the top when it matches what is typed.
+    pub fn set_completion_ranked(&mut self, items: Vec<CompletionItem>, boosts: HashMap<String, i32>, smart: bool, ai_pick: Option<String>) {
         if items.is_empty() {
             self.completion = None;
             return;
         }
         let start = self.buffer.word_range(self.sel.head).start;
-        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0 };
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by(|a, b| items[*a].sort_text.cmp(&items[*b].sort_text));
+        let mut server_rank = vec![0u16; items.len()];
+        for (rank, index) in order.into_iter().enumerate() {
+            server_rank[index] = rank.min(u16::MAX as usize) as u16;
+        }
+        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0, smart, boosts, server_rank, ai_pick };
         self.refilter(&mut completion);
         self.completion = (!completion.filtered.is_empty()).then_some(completion);
     }
 
+    /// Re-ranks the open list after the AI predicted what comes next.
+    pub fn set_ai_pick(&mut self, label: Option<String>) {
+        let Some(mut completion) = self.completion.take() else { return };
+        if completion.ai_pick != label {
+            completion.ai_pick = label;
+            self.refilter(&mut completion);
+        }
+        self.completion = Some(completion);
+    }
+
     fn refilter(&self, completion: &mut Completion) {
+        if completion.smart {
+            self.refilter_smart(completion);
+            return;
+        }
         let prefix = self.buffer.slice(completion.start..self.sel.head).to_lowercase();
         let mut scored: Vec<(u8, &str, usize)> = completion
             .items
@@ -629,6 +679,46 @@ impl Doc {
         completion.scroll = completion.selected.saturating_sub(COMPLETION_ROWS - 1);
     }
 
+    fn refilter_smart(&self, completion: &mut Completion) {
+        let typed = self.buffer.slice(completion.start..self.sel.head);
+        let mut scored: Vec<(i32, usize)> = completion
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let quality = if typed.is_empty() { 0 } else { crate::core::index::match_score(&typed, &item.filter_text)? };
+                // One or two letters scattered inside a name are noise: require a word start.
+                if typed.chars().count() <= 2 && quality > 0 && quality < 5_400 {
+                    return None;
+                }
+                let server = 300 - (completion.server_rank[index] as i32).min(300);
+                let boost = completion.boosts.get(&item.label).copied().unwrap_or(0);
+                let ai = if completion.ai_pick.as_deref() == Some(item.label.as_str()) { 2_500 } else { 0 };
+                let preselect = if item.preselect && typed.is_empty() { 400 } else { 0 };
+                Some((quality + server + boost + ai + preselect, index))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| completion.server_rank[a.1].cmp(&completion.server_rank[b.1])));
+        completion.filtered = scored.into_iter().map(|s| s.1).collect();
+        completion.selected = 0;
+        completion.scroll = 0;
+    }
+
+    /// Whether the ghost suggestion applies to the current caret and text.
+    pub fn ghost_visible(&self) -> bool {
+        self.ghost.as_ref().map(|g| g.at == self.sel.head && g.version == self.buffer.version && self.sel.is_empty() && !g.text.is_empty()).unwrap_or(false)
+    }
+
+    /// Inserts the ghost suggestion (Tab).
+    pub fn accept_ghost(&mut self) -> bool {
+        if !self.ghost_visible() {
+            return false;
+        }
+        let text = self.ghost.take().map(|g| g.text).unwrap_or_default();
+        self.insert(&text, false);
+        true
+    }
+
     fn update_completion_filter(&mut self) {
         let Some(mut completion) = self.completion.take() else { return };
         let caret = self.sel.head;
@@ -654,6 +744,7 @@ impl Doc {
             buffer.replace(start..end, &item.insert_text);
             Selection::caret(start + item.insert_text.chars().count())
         });
+        self.accepted = Some(item.label.clone());
     }
 }
 
@@ -850,6 +941,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         let rope = &doc.buffer.rope;
         let find_matches: &[Range<usize>] = doc.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
         let base_format = TextFormat { font_id: font.clone(), color: c.on_surface, ..Default::default() };
+        let show_ghost = doc.ghost_visible() && doc.completion.is_none();
+        let ghost_text = if show_ghost { doc.ghost.as_ref().map(|g| g.text.clone()).unwrap_or_default() } else { String::new() };
         let mut caret_rect = None;
 
         for line in first..=last {
@@ -918,7 +1011,22 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 paint_range(&selection, Theme::alpha(c.primary, if th.dark { 0.34 } else { 0.26 }), true);
             }
 
-            painter.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
+            // Ghost suggestion: its first line is drawn at the caret and pushes the rest of
+            // the line to the right; further lines are drawn in a box under the caret line.
+            let ghost_first = (line == caret_line && show_ghost).then(|| ghost_text.split('\n').next().unwrap_or("").to_string()).filter(|g| !g.is_empty());
+            if let Some(first) = ghost_first {
+                let caret_x = x0 + column_x(&galley, caret_column.min(line_len));
+                let mut ghost_job = LayoutJob::default();
+                ghost_job.append(&first, 0.0, TextFormat { font_id: font.clone(), color: Theme::alpha(c.on_surface_variant, 0.75), italics: true, ..Default::default() });
+                let ghost_galley = painter.layout_job(ghost_job);
+                let width = ghost_galley.size().x;
+                let row = |left: f32, right: f32| Rect::from_min_max(pos2(left, top), pos2(right, top + row_height)).intersect(clip);
+                painter.with_clip_rect(row(clip.left(), caret_x)).galley(pos2(x0, text_y), galley.clone(), c.on_surface);
+                painter.galley(pos2(caret_x, text_y), ghost_galley, c.on_surface_variant);
+                painter.with_clip_rect(row(caret_x + width, clip.right())).galley(pos2(x0 + width, text_y), galley.clone(), c.on_surface);
+            } else {
+                painter.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
+            }
 
             // Squiggles under diagnostics.
             for diagnostic in doc.diagnostics.iter().filter(|d| d.range.start <= line_range.end && d.range.end >= line_range.start) {
@@ -932,6 +1040,28 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if line == caret_line {
                 let x = x0 + column_x(&galley, caret_column.min(line_len));
                 caret_rect = Some(Rect::from_min_size(pos2(x - 1.0, top + 1.0), vec2(2.0, row_height - 2.0)));
+            }
+        }
+
+        // Remaining lines of a multi-line ghost suggestion.
+        let ghost_rest: Vec<&str> = if show_ghost { ghost_text.split('\n').skip(1).collect() } else { Vec::new() };
+        if !ghost_rest.is_empty() {
+            let top = m.line_top(caret_line + 1);
+            let format = TextFormat { font_id: font.clone(), color: Theme::alpha(c.on_surface_variant, 0.75), italics: true, ..Default::default() };
+            let galleys: Vec<_> = ghost_rest
+                .iter()
+                .map(|text| {
+                    let mut job = LayoutJob::default();
+                    job.append(text, 0.0, format.clone());
+                    painter.layout_job(job)
+                })
+                .collect();
+            let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 16.0;
+            let area = Rect::from_min_size(pos2(m.text_left() - 6.0, top), vec2(width + 6.0, galleys.len() as f32 * row_height));
+            painter.rect_filled(area, CornerRadius::same(4), c.surface_container);
+            for (index, ghost) in galleys.into_iter().enumerate() {
+                let y = top + index as f32 * row_height + (row_height - ghost.size().y.max(1.0)) / 2.0;
+                painter.galley(pos2(m.text_left(), y), ghost, c.on_surface_variant);
             }
         }
 
@@ -1015,7 +1145,22 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                 if text.is_empty() || text.chars().any(|c| c.is_control()) {
                     continue;
                 }
-                doc.type_char(&text);
+                // Typing what the ghost suggests keeps the rest of the suggestion.
+                let follows_ghost = doc.ghost_visible() && doc.ghost.as_ref().map(|g| g.text.starts_with(text.as_str())).unwrap_or(false);
+                if follows_ghost {
+                    doc.insert(&text, true);
+                    if let Some(ghost) = &mut doc.ghost {
+                        ghost.text = ghost.text[text.len()..].to_string();
+                        ghost.at = doc.sel.head;
+                        ghost.version = doc.buffer.version;
+                    }
+                    if doc.ghost.as_ref().map(|g| g.text.is_empty()).unwrap_or(false) {
+                        doc.ghost = None;
+                    }
+                } else {
+                    doc.ghost = None;
+                    doc.type_char(&text);
+                }
                 let typed = text.chars().last().unwrap_or(' ');
                 if doc.completion.is_some() {
                     if Buffer::is_word_char(typed) {
@@ -1151,6 +1296,9 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         doc.newline();
                         doc.signature = None;
                     }
+                    Key::Tab if !shift && doc.ghost_visible() => {
+                        doc.accept_ghost();
+                    }
                     Key::Tab => {
                         let multi_line = doc.selected_lines().0 != doc.selected_lines().1;
                         if shift {
@@ -1167,6 +1315,9 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         doc.update_completion_filter();
                     }
                     Key::Delete => doc.delete_forward(ctrl),
+                    Key::Escape if doc.ghost_visible() => {
+                        doc.ghost = None;
+                    }
                     Key::Escape => {
                         doc.signature = None;
                         doc.hover = None;
@@ -1339,7 +1490,9 @@ fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) {
                         ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_S), th.hover());
                     }
                     let fg = if selected { c.on_secondary_container } else { c.on_surface };
-                    widgets::paint_icon(ui, Rect::from_min_size(rect.min + vec2(4.0, 3.0), Vec2::splat(20.0)), completion_icon(item.kind), 16.0, if selected { fg } else { c.primary });
+                    let predicted = completion.ai_pick.as_deref() == Some(item.label.as_str());
+                    let glyph = if predicted { icons::AUTO_AWESOME } else { completion_icon(item.kind) };
+                    widgets::paint_icon(ui, Rect::from_min_size(rect.min + vec2(4.0, 3.0), Vec2::splat(20.0)), glyph, 16.0, if predicted { c.tertiary } else if selected { fg } else { c.primary });
                     let kind = completion_kind_label(item.kind);
                     let detail = if item.detail.is_empty() { kind.to_string() } else { item.detail.clone() };
                     let detail_width = ui.painter().layout_no_wrap(detail.clone(), widgets::small(), fg).size().x.min(160.0);
@@ -1524,6 +1677,65 @@ mod tests {
         d.insert("zz", true);
         d.update_completion_filter();
         assert!(d.completion.is_none());
+    }
+
+    #[test]
+    fn smart_ranking_uses_boosts_match_quality_and_the_ai_pick() {
+        let labels = |d: &Doc| {
+            let completion = d.completion.as_ref().unwrap();
+            completion.filtered.iter().map(|i| completion.items[*i].label.clone()).collect::<Vec<_>>()
+        };
+        let mut d = doc("greeter.G");
+        caret(&mut d, 9);
+        let items = vec![item("GetHashCode", 2), item("GetType", 2), item("Greet", 2), item("ToString", 2)];
+        d.set_completion_ranked(items.clone(), HashMap::new(), true, None);
+        // Word starts only for a single letter (no "ToString"); shorter names first.
+        assert_eq!(labels(&d), ["Greet", "GetType", "GetHashCode"]);
+
+        // The member used most often comes first.
+        d.set_completion_ranked(items.clone(), HashMap::from([("Greet".to_string(), 500)]), true, None);
+        assert_eq!(labels(&d)[0], "Greet");
+
+        // The AI's prediction wins.
+        d.set_completion_ranked(items, HashMap::new(), true, None);
+        d.set_ai_pick(Some("GetHashCode".into()));
+        assert_eq!(labels(&d)[0], "GetHashCode");
+
+        // Camel humps: "GH" finds GetHashCode.
+        let mut d = doc("x.GH");
+        caret(&mut d, 4);
+        d.set_completion_ranked(vec![item("GetHashCode", 2), item("Greet", 2)], HashMap::new(), true, None);
+        assert_eq!(labels(&d), ["GetHashCode"]);
+
+        // Accepting records the label for the usage statistics.
+        d.accept_completion();
+        assert_eq!(d.accepted.as_deref(), Some("GetHashCode"));
+    }
+
+    #[test]
+    fn ghost_suggestions_are_followed_accepted_and_dismissed() {
+        let mut d = doc("var total = ");
+        caret(&mut d, 12);
+        let version = d.buffer.version;
+        d.ghost = Some(Ghost { at: 12, version, text: "Calculator.Add(1, 2);".into() });
+        assert!(d.ghost_visible());
+
+        // Typing the suggested characters keeps the rest (no auto-pairing on the way).
+        d.insert("Calc", true);
+        assert!(!d.ghost_visible(), "a plain edit invalidates the ghost");
+        let mut d = doc("var total = ");
+        caret(&mut d, 12);
+        d.ghost = Some(Ghost { at: 12, version: d.buffer.version, text: "Calculator.Add(1, 2);".into() });
+        assert!(d.accept_ghost());
+        assert_eq!(d.buffer.text(), "var total = Calculator.Add(1, 2);");
+        assert!(d.ghost.is_none() && !d.accept_ghost());
+
+        // A moved caret hides it.
+        let mut d = doc("var total = ");
+        caret(&mut d, 12);
+        d.ghost = Some(Ghost { at: 12, version: d.buffer.version, text: "1;".into() });
+        caret(&mut d, 3);
+        assert!(!d.ghost_visible());
     }
 
     #[test]

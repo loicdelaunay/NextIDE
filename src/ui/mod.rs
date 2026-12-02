@@ -1,5 +1,6 @@
 //! The user interface: an immediate-mode UI painted with Material Design 3 components.
 
+pub mod ai;
 pub mod app;
 pub mod debug;
 pub mod dialogs;

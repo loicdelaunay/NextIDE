@@ -68,6 +68,11 @@ pub enum Msg {
     StorageSizes(Vec<(String, String, u64)>),
     /// Full-text results for the search-everywhere window: (generation, hits).
     QuickText(u64, Vec<TextHit>),
+    /// An inline suggestion from the AI provider.
+    AiSuggestion { generation: u64, path: PathBuf, version: u64, at: usize, result: Result<String, String> },
+    AiModels(Result<Vec<String>, String>),
+    AiTest(Result<(String, f32), String>),
+    LocalAiStarted(Result<crate::core::ai::LocalServer, String>),
     /// The project was built for debugging: (program, working directory).
     DebugReady(Result<(PathBuf, PathBuf), String>),
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
@@ -299,6 +304,7 @@ pub struct App {
     /// The settings page shown last, reopened next time.
     pub(super) settings_tab: super::dialogs::SettingsTab,
     pub(super) quick_text: Option<(u64, Vec<TextHit>)>,
+    pub(super) ai: super::ai::AiState,
     pub(super) breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     pub(super) debug: Option<DebugSession>,
     pub(super) update: UpdateState,
@@ -366,6 +372,7 @@ impl App {
             index_stats: None,
             index_cancel: Arc::new(AtomicBool::new(false)),
             quick_text: None,
+            ai: Default::default(),
             settings_tab: super::dialogs::SettingsTab::Appearance,
             keymap: Keymap::new(Preset::from_id(&startup.keymap.clone().unwrap_or_else(|| db.setting_or(keys::KEYMAP, "vscode")))),
             breakpoints: BTreeMap::new(),
@@ -1075,9 +1082,7 @@ impl App {
             }
         }
 
-        if let Some(doc) = self.docs.get_mut(index) {
-            doc.set_completion(items);
-        }
+        self.apply_completion(index, items);
     }
 
     pub(super) fn format_doc(&mut self, index: usize, save: bool) {
@@ -1178,19 +1183,17 @@ impl App {
     fn handle_response(&mut self, pending: Pending, value: serde_json::Value) {
         match pending {
             Pending::Completion { path, version } => {
-                if let Some(doc) = self.doc_index(&path).map(|i| &mut self.docs[i]) {
+                if let Some(index) = self.doc_index(&path) {
                     // Typing continued while the server was answering: the list is still valid
                     // as long as the caret stayed in the same word; the filter narrows it.
                     let _ = version;
                     let items = lsp::parse_completion(&value);
-                    let empty = items.is_empty();
-                    doc.set_completion(items);
-                    // Nothing from the server (e.g. a word it does not know yet): offer what
-                    // the code index and the document contain instead.
-                    if empty {
-                        if let Some(index) = self.doc_index(&path) {
-                            self.local_completion(index);
-                        }
+                    if items.is_empty() {
+                        // Nothing from the server (e.g. a word it does not know yet): offer what
+                        // the code index and the document contain instead.
+                        self.local_completion(index);
+                    } else {
+                        self.apply_completion(index, items);
                     }
                 }
             }
@@ -1779,6 +1782,10 @@ impl App {
                 }
                 Msg::StorageSizes(sizes) => self.sdk.sizes = sizes,
                 Msg::QuickText(generation, hits) => self.quick_text = Some((generation, hits)),
+                Msg::AiSuggestion { generation, path, version, at, result } => self.handle_ai_suggestion(generation, path, version, at, result),
+                Msg::AiModels(result) => self.handle_ai_models(result),
+                Msg::AiTest(result) => self.handle_ai_test(result),
+                Msg::LocalAiStarted(result) => self.handle_local_started(result),
                 Msg::DebugReady(result) => match result {
                     Ok((program, cwd)) => self.launch_debugger(program, cwd),
                     Err(error) => self.error(error),
@@ -1831,6 +1838,7 @@ impl App {
         self.handle_lsp_events();
         self.handle_debug_events();
         self.pump_documents(now);
+        self.pump_ai(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;
         }

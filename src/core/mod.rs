@@ -1,6 +1,7 @@
 //! UI-independent core of NextIDE: storage, project model, SDK management, builds,
 //! code index, syntax highlighting and the language-server client.
 
+pub mod ai;
 pub mod buffer;
 pub mod build;
 pub mod dap;

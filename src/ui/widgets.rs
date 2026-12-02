@@ -315,6 +315,29 @@ pub fn text_field(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str, glyph:
     ui.put(inner, edit)
 }
 
+/// Outlined field whose content is masked (API keys).
+pub fn secret_field(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str) -> Response {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+    let c = &th.c;
+    let id = ui.scope_id().with(("secret", hint, rect.min.x as i32, rect.min.y as i32));
+    let focused = ui.memory(|m| m.has_focus(id));
+    ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS_S), Stroke::new(if focused { 2.0 } else { 1.0 }, if focused { c.primary } else { c.outline }), StrokeKind::Inside);
+    let mut inner = rect.shrink2(vec2(12.0, 0.0));
+    ui.painter().text(Pos2::new(inner.left() + 8.0, rect.center().y), Align2::CENTER_CENTER, super::icons::KEY, icon_font(18.0), c.on_surface_variant);
+    inner.min.x += 26.0;
+    let edit = egui::TextEdit::singleline(text)
+        .id(id)
+        .password(true)
+        .hint_text(egui::RichText::new(hint).color(Theme::alpha(c.on_surface_variant, 0.7)))
+        .frame(egui::Frame::NONE)
+        .text_color(c.on_surface)
+        .font(body())
+        .desired_width(inner.width())
+        .align(egui::Align2::LEFT_CENTER);
+    ui.put(inner, edit)
+}
+
 /// A row in a list: full-width, rounded state layer, selected state uses the secondary container.
 pub fn row(ui: &mut Ui, th: &Theme, id: impl std::hash::Hash + std::fmt::Debug, height: f32, selected: bool) -> (Rect, Response) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());

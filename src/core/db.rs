@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings(
@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS editor_tabs(
     caret     INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(solution, path)
+) WITHOUT ROWID;
+
+-- Completion items the user picked (smart ranking).
+CREATE TABLE IF NOT EXISTS completion_usage(
+    label     TEXT PRIMARY KEY,
+    uses      INTEGER NOT NULL,
+    last_used INTEGER NOT NULL
 ) WITHOUT ROWID;
 
 -- Code index ----------------------------------------------------------------
@@ -215,6 +222,28 @@ impl Database {
         let _ = self.writer().execute("UPDATE recent_solutions SET pinned = ?2 WHERE path = ?1", params![path, pinned as i64]);
     }
 
+    // -------------------------------------------------------- completion usage
+
+    /// How often (and when, in Unix seconds) each completion item was accepted.
+    pub fn completion_usage(&self) -> HashMap<String, (u32, i64)> {
+        let reader = self.reader();
+        let Ok(mut statement) = reader.prepare("SELECT label, uses, last_used FROM completion_usage ORDER BY last_used DESC LIMIT 5000") else {
+            return HashMap::new();
+        };
+        statement
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)?))))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn record_completion(&self, label: &str, now: i64) {
+        let _ = self.writer().execute(
+            "INSERT INTO completion_usage(label, uses, last_used) VALUES(?1, 1, ?2)
+             ON CONFLICT(label) DO UPDATE SET uses = uses + 1, last_used = excluded.last_used",
+            params![label, now],
+        );
+    }
+
     // ------------------------------------------------------------- editor tabs
 
     pub fn load_tabs(&self, solution: &str) -> Vec<SavedTab> {
@@ -272,6 +301,17 @@ pub mod keys {
     pub const BOTTOM_HEIGHT: &str = "layout.bottom.height";
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";
     pub const THEME_PRESET: &str = "ui.theme.preset";
+    pub const COMPLETION_SMART: &str = "editor.completion.smart";
+    pub const AI_ENABLED: &str = "ai.enabled";
+    pub const AI_PROVIDER: &str = "ai.provider";
+    pub const AI_BASE_URL: &str = "ai.baseUrl";
+    pub const AI_API_KEY: &str = "ai.apiKey";
+    pub const AI_MODEL: &str = "ai.model";
+    pub const AI_MODE: &str = "ai.mode";
+    pub const AI_FIM: &str = "ai.fim";
+    pub const AI_INLINE: &str = "ai.inline";
+    pub const AI_RANK: &str = "ai.rank";
+    pub const AI_LOCAL_MODEL: &str = "ai.localModel";
     pub const KEYMAP: &str = "ui.keymap";
     pub const UPDATE_AUTO_CHECK: &str = "update.autoCheck";
     pub const UPDATE_LAST_CHECK: &str = "update.lastCheck";
@@ -344,6 +384,32 @@ pub(crate) mod tests {
         assert!(list[0].pinned);
         db.remove_recent("/a/A.sln");
         assert_eq!(db.recent_solutions(10).len(), 1);
+    }
+
+    #[test]
+    fn completion_usage_is_counted() {
+        let dir = TempDir::new();
+        let db = Database::open(dir.0.join("nextide.db")).unwrap();
+        db.record_completion("WriteLine", 10);
+        db.record_completion("WriteLine", 20);
+        db.record_completion("Greet", 15);
+        let usage = db.completion_usage();
+        assert_eq!(usage["WriteLine"], (2, 20));
+        assert_eq!(usage["Greet"], (1, 15));
+    }
+
+    #[test]
+    fn databases_from_older_versions_are_upgraded() {
+        let dir = TempDir::new();
+        let file = dir.0.join("nextide.db");
+        {
+            let connection = Connection::open(&file).unwrap();
+            connection.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID; INSERT INTO settings VALUES('ui.theme.dark', '0'); PRAGMA user_version=1;").unwrap();
+        }
+        let db = Database::open(&file).unwrap();
+        assert!(!db.setting_bool(keys::THEME_DARK, true));
+        db.record_completion("x", 1);
+        assert_eq!(db.completion_usage().len(), 1);
     }
 
     #[test]
