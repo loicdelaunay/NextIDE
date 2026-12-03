@@ -160,7 +160,7 @@ impl App {
 
         let env = toolchain::environment(&self.paths);
         let ctx = self.ctx.clone();
-        let launch = LspLaunch { program: &command.program, args: &command.args, env: &env, root: &root, folders: &outermost, workspace: lsp::Workspace::Folders };
+        let launch = LspLaunch { program: &command.program, args: &command.args, env: &env, root: &root, folders: &outermost, workspace: lsp::Workspace::Folders, init_options: &command.init_options };
         match LspClient::start(launch, move || ctx.request_repaint()) {
             Ok(client) => {
                 let mut server = LangServer::off(String::new());
@@ -221,9 +221,13 @@ impl App {
                 true
             }
             LspEvent::Exited => {
+                if server.client.is_none() {
+                    return true; // already reported
+                }
                 server.client = None;
                 server.failed = true;
-                server.state = LspState::Off(format!("{} stopped. Restart it from Settings > SDKs.", kind.label()));
+                let refused = server.recent.iter().rev().find(|l| l.starts_with("The server refused to start")).cloned();
+                server.state = LspState::Off(refused.unwrap_or_else(|| format!("{} stopped. Restart it from Settings > SDKs.", kind.label())));
                 let recent: Vec<String> = server.recent.drain(..).collect();
                 self.tools_log.push((format!("{} stopped.", kind.label()), OutputKind::Error));
                 self.tools_log.extend(recent.into_iter().map(|line| (line, OutputKind::Standard)));

@@ -1018,6 +1018,10 @@ impl App {
         }
         let root = self.solution.as_ref().map(|s| s.root.clone());
         let mut open = None;
+        // Code column as wide as the longest code (CS0103, E0308, UnusedVariable…), within bounds.
+        let longest = problems.iter().map(|p| p.code.as_str()).max_by_key(|c| c.chars().count()).unwrap_or("");
+        let code_width = ui.painter().layout_no_wrap(longest.to_string(), widgets::mono(11.5), c.on_surface_variant).size().x.clamp(52.0, 150.0);
+        let message_x = 36.0 + code_width + 12.0;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show_rows(ui, 26.0, problems.len(), |ui, range| {
             for (index, problem) in problems[range.clone()].iter().enumerate() {
@@ -1034,8 +1038,8 @@ impl App {
                     None => String::new(),
                 };
                 let location_width = ui.painter().layout_no_wrap(location.clone(), widgets::small(), c.outline).size().x.min(rect.width() * 0.4);
-                ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, &problem.code, widgets::mono(11.5), c.on_surface_variant);
-                widgets::paint_text_clipped(ui, pos2(rect.left() + 100.0, rect.center().y), rect.width() - 124.0 - location_width, &problem.message, widgets::body(), c.on_surface);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.center().y), code_width, &problem.code, widgets::mono(11.5), c.on_surface_variant);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + message_x, rect.center().y), rect.width() - message_x - 24.0 - location_width, &problem.message, widgets::body(), c.on_surface);
                 widgets::paint_text_clipped(ui, pos2(rect.right() - 12.0 - location_width, rect.center().y), location_width, &location, widgets::small(), c.outline);
                 let response = response.on_hover_text(&problem.message);
                 if response.clicked() {

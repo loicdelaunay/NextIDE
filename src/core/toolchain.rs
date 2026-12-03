@@ -11,6 +11,7 @@ use super::process::{self, CancelToken, ProcessSpec};
 use super::sdk::{self, InstallProgress};
 use super::syntax::Language;
 use super::{Res, err};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -222,6 +223,10 @@ fn go_bin_dir(paths: &WorkspacePaths) -> PathBuf {
 
 fn ts_server_script(paths: &WorkspacePaths) -> PathBuf {
     paths.tools.join("typescript-language-server").join("node_modules").join("typescript-language-server").join("lib").join("cli.mjs")
+}
+
+fn ts_server_lib(paths: &WorkspacePaths) -> PathBuf {
+    paths.tools.join("typescript-language-server").join("node_modules").join("typescript").join("lib").join("tsserver.js")
 }
 
 /// Folders holding managed executables, in lookup order.
@@ -484,6 +489,8 @@ pub fn npm_command(env: &HashMap<String, String>) -> Option<ProcessSpec> {
 pub struct ServerCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// `initializationOptions` of the LSP handshake (null when none).
+    pub init_options: Value,
 }
 
 /// The command line that starts a language server found by `detect`.
@@ -491,14 +498,19 @@ pub fn server_command(paths: &WorkspacePaths, kind: ServerKind, executable: &Pat
     let env = environment(paths);
     match kind {
         ServerKind::CSharp => None,
-        ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--background-index".into(), "--header-insertion=never".into()] }),
-        ServerKind::RustAnalyzer | ServerKind::Gopls => Some(ServerCommand { program: executable.to_path_buf(), args: vec![] }),
+        ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--background-index".into(), "--header-insertion=never".into()], init_options: Value::Null }),
+        ServerKind::RustAnalyzer | ServerKind::Gopls => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: Value::Null }),
         ServerKind::TypeScript => {
+            // typescript-language-server drives tsserver.js, which TypeScript 7 (the native
+            // compiler) no longer ships: point it at the TypeScript 5 installed beside it, so a
+            // project with TypeScript 7 in its node_modules still works.
+            let tsserver = ts_server_lib(paths);
+            let init_options = if tsserver.is_file() { serde_json::json!({ "tsserver": { "path": tsserver.to_string_lossy() } }) } else { Value::Null };
             if executable.extension().map(|e| e == "mjs" || e == "js").unwrap_or(false) {
                 let node = which("node", env.get("PATH").map(String::as_str))?;
-                Some(ServerCommand { program: node, args: vec![executable.to_string_lossy().to_string(), "--stdio".into()] })
+                Some(ServerCommand { program: node, args: vec![executable.to_string_lossy().to_string(), "--stdio".into()], init_options })
             } else {
-                Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--stdio".into()] })
+                Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--stdio".into()], init_options })
             }
         }
     }
@@ -826,13 +838,16 @@ fn install_typescript_server(paths: &WorkspacePaths, cancel: &CancelToken, log: 
     let prefix = Component::Server(ServerKind::TypeScript).folder(paths);
     std::fs::create_dir_all(&prefix).map_err(err)?;
     npm.args.extend(
-        ["install", "--prefix", &prefix.to_string_lossy(), "--no-audit", "--no-fund", "--loglevel=error", "typescript-language-server", "typescript"].map(String::from),
+        ["install", "--prefix", &prefix.to_string_lossy(), "--no-audit", "--no-fund", "--loglevel=error", "typescript-language-server", "typescript@5"].map(String::from),
     );
     npm.cwd = Some(prefix.clone());
     streamed(&npm, cancel, log)?;
     let script = ts_server_script(paths);
     if !script.is_file() {
         return Err("npm finished but typescript-language-server was not installed.".into());
+    }
+    if !ts_server_lib(paths).is_file() {
+        return Err("npm finished but TypeScript (tsserver.js) was not installed.".into());
     }
     let status = detect(paths, Toolchain::Node);
     Ok(status.server.version.unwrap_or_else(|| "latest".into()))

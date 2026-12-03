@@ -951,6 +951,7 @@ impl App {
             env: &variables,
             root: &solution.root,
             folders: &[],
+            init_options: &serde_json::Value::Null,
             workspace: if is_solution_file { lsp::Workspace::Solution(&solution.path) } else { lsp::Workspace::Projects(&projects) },
         };
         match LspClient::start(launch, move || ctx.request_repaint()) {

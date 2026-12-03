@@ -430,6 +430,8 @@ pub struct LspLaunch<'a> {
     /// Workspace folders announced to the server (the root when empty).
     pub folders: &'a [PathBuf],
     pub workspace: Workspace<'a>,
+    /// Server-specific `initializationOptions` (null when none).
+    pub init_options: &'a Value,
 }
 
 /// What the server is told to load once initialized.
@@ -479,6 +481,7 @@ impl LspClient {
                 "clientInfo": { "name": "NextIDE", "version": env!("CARGO_PKG_VERSION") },
                 "rootUri": root_uri,
                 "workspaceFolders": folders,
+                "initializationOptions": launch.init_options,
                 "capabilities": {
                     "workspace": {
                         "configuration": true,
@@ -747,6 +750,11 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
             };
 
             if id == 1 {
+                // A server that refuses to start (missing dependency, bad setup) answers
+                // `initialize` with an error and quits: report why, as a stop.
+                if let Err(error) = &result {
+                    return vec![LspEvent::Log(format!("The server refused to start: {error}")), LspEvent::Exited];
+                }
                 // `initialize` answered: finish the handshake and release the queue.
                 let capabilities = result.as_ref().ok().and_then(|r| r.get("capabilities")).cloned().unwrap_or(Value::Null);
                 if let Some(provider) = capabilities.get("diagnosticProvider").filter(|p| !p.is_null()) {
@@ -932,6 +940,11 @@ mod tests {
             next_id: AtomicI64::new(2),
         };
         let open = json!({ "jsonrpc": "2.0", "method": "solution/open", "params": {} });
+
+        // A refused initialize is a stop, with the reason; the queue stays held.
+        let events = dispatch(&shared, &json!({ "id": 1, "error": { "code": -32603, "message": "Could not find a valid TypeScript installation." } }), &open);
+        assert!(matches!(&events[..], [LspEvent::Log(line), LspEvent::Exited] if line.contains("valid TypeScript")));
+        assert!(shared.outbox.lock().unwrap().is_some());
 
         // initialize response → Initialized, queue flushed.
         let events = dispatch(&shared, &json!({ "id": 1, "result": { "capabilities": { "diagnosticProvider": { "identifier": "syntax" } } } }), &open);
