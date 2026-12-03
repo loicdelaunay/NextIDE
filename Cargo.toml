@@ -1,6 +1,6 @@
 [package]
 name = "nextide"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "NextIDE — a fast, standalone C# / .NET IDE written in Rust"
 
@@ -63,7 +63,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
-panic = "abort"
+# Unwinding lets the IDE survive a bug in one frame (see `shell.rs`) instead of closing.
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }

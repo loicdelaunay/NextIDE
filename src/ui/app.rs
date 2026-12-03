@@ -397,6 +397,7 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, paths: WorkspacePaths, startup: Startup) -> Result<Self, String> {
         paths.ensure_created().map_err(|e| format!("Cannot create the workspace folder {}: {e}", paths.root.display()))?;
+        super::shell::install_crash_log(paths.logs.clone());
         let db = Database::open(&paths.database)?;
         let mut env = DotnetEnv::new(paths.clone());
         env.prefer_workspace = db.setting_bool(keys::PREFER_WORKSPACE_SDK, true);

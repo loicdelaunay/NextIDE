@@ -46,7 +46,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Thèmes | Material You (couleur dynamique), VS Code, Visual Studio, Rider — clair et sombre |
 | Clavier | Préréglages VS Code, Visual Studio, Rider, y compris les accords (`Ctrl+K Ctrl+D`) et `Shift Shift` |
 | Réseau | Réglages > Network : certificats de la machine, fichier de certificat (PEM/DER) ou sans vérification, proxy — pour les téléchargements et le fournisseur d'IA |
-| Fenêtre | Logo Material (icône de l'exécutable Windows, barre des tâches), ouvrir une autre solution ici ou dans une nouvelle fenêtre (choix mémorisable), barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications |
+| Fenêtre | Logo Material (icône de l'exécutable Windows, barre des tâches), ouvrir une autre solution ici ou dans une nouvelle fenêtre (choix mémorisable), barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications ; une erreur interne n'arrête pas l'IDE (message, détails dans `workspace/logs/crash.log`) |
 | Mise à jour | Vérifie les releases GitHub, télécharge, contrôle le SHA-256, remplace l'exécutable |
 
 ## Installation

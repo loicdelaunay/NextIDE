@@ -138,6 +138,15 @@ impl Doc {
         self.hover_probe.as_ref().map(|p| p.requested && p.word.start == start).unwrap_or(false)
     }
 
+    /// Closes the hover card, the completion list and the signature help.
+    pub fn close_popups(&mut self) {
+        self.hover = None;
+        self.hover_probe = None;
+        self.hover_rect = None;
+        self.completion = None;
+        self.signature = None;
+    }
+
     /// Screen rectangle of the word the pointer rests on, when it starts at `start`.
     pub fn probe_rect(&self, start: usize) -> Option<Rect> {
         self.hover_probe.as_ref().filter(|p| p.word.start == start).map(|p| p.word_rect)

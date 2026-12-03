@@ -59,6 +59,32 @@ fn symbol_icon(kind: SymbolKind) -> &'static str {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        // Ctrl+Q is a shortcut of the editor (quick documentation in Rider), never "quit".
+        if ui.input(|i| i.viewport().close_requested() && i.modifiers.command && i.key_down(egui::Key::Q)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        // A bug in one frame must not close the IDE and lose the user's work: the panic is
+        // written to logs/crash.log, the popups that may have caused it are closed, and the
+        // next frame starts clean.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui, frame)));
+        if result.is_err() {
+            self.recover_from_panic();
+        }
+    }
+}
+
+impl App {
+    fn recover_from_panic(&mut self) {
+        for doc in &mut self.docs {
+            doc.close_popups();
+        }
+        self.quick = None;
+        let crash = self.paths.logs.join("crash.log");
+        self.error(format!("An internal error occurred; the IDE kept running. Details in {}", crash.display()));
+        self.ctx.request_repaint();
+    }
+
+    fn frame(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.run_drag_out(frame);
         if let Some(path) = self.pending_open.take() {
             self.open_solution(&path);
@@ -135,6 +161,29 @@ impl eframe::App for App {
         self.automation(ui);
         resize_edges(ui.ctx());
     }
+}
+
+/// Writes every panic (with its backtrace) to `logs/crash.log`, also in release builds where
+/// there is no console to read it from.
+pub fn install_crash_log(logs: std::path::PathBuf) {
+    let default = std::panic::take_hook();
+    static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    std::panic::set_hook(Box::new(move |info| {
+        // A bug hit on every frame would fill the disk: the first ones are enough.
+        if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 20 {
+            return;
+        }
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        let entry = format!("=== NextIDE {} — panic at unix time {when} in thread '{thread}'\n{info}\n{backtrace}\n", env!("CARGO_PKG_VERSION"));
+        let _ = std::fs::create_dir_all(&logs);
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("crash.log")) {
+            use std::io::Write;
+            let _ = file.write_all(entry.as_bytes());
+        }
+        default(info);
+    }));
 }
 
 impl App {
