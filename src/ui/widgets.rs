@@ -51,7 +51,7 @@ fn state_layer(response: &Response, content: Color32) -> Color32 {
     }
 }
 
-fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
+pub fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x
 }
 

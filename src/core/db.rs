@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings(
@@ -40,6 +40,16 @@ CREATE TABLE IF NOT EXISTS completion_usage(
     uses      INTEGER NOT NULL,
     last_used INTEGER NOT NULL
 ) WITHOUT ROWID;
+
+-- AI chat conversations, per solution ("" without one); messages as JSON.
+CREATE TABLE IF NOT EXISTS chat_sessions(
+    id       INTEGER PRIMARY KEY,
+    solution TEXT NOT NULL,
+    title    TEXT NOT NULL,
+    updated  INTEGER NOT NULL,
+    messages TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_chat_sessions ON chat_sessions(solution, updated);
 
 -- Code index ----------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS files(
@@ -244,6 +254,47 @@ impl Database {
         );
     }
 
+    // ------------------------------------------------------------ chat sessions
+
+    /// Conversations of a solution, most recent first: (id, title, updated).
+    pub fn chat_sessions(&self, solution: &str) -> Vec<(i64, String, i64)> {
+        let reader = self.reader();
+        let Ok(mut statement) = reader.prepare("SELECT id, title, updated FROM chat_sessions WHERE solution = ?1 ORDER BY updated DESC, id DESC") else {
+            return vec![];
+        };
+        statement.query_map([solution], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// The messages (JSON) of a conversation.
+    pub fn chat_messages(&self, id: i64) -> Option<String> {
+        self.reader().query_row("SELECT messages FROM chat_sessions WHERE id = ?1", [id], |r| r.get(0)).ok()
+    }
+
+    /// Saves a conversation (a new one when `id` is None) and keeps the `keep` most recent of
+    /// the solution. Returns its id.
+    pub fn save_chat(&self, id: Option<i64>, solution: &str, title: &str, updated: i64, messages: &str, keep: usize) -> Option<i64> {
+        let writer = self.writer();
+        let id = match id {
+            Some(id) => {
+                writer.execute("UPDATE chat_sessions SET title = ?2, updated = ?3, messages = ?4 WHERE id = ?1", params![id, title, updated, messages]).ok()?;
+                id
+            }
+            None => {
+                writer.execute("INSERT INTO chat_sessions(solution, title, updated, messages) VALUES(?1, ?2, ?3, ?4)", params![solution, title, updated, messages]).ok()?;
+                writer.last_insert_rowid()
+            }
+        };
+        let _ = writer.execute(
+            "DELETE FROM chat_sessions WHERE solution = ?1 AND id NOT IN (SELECT id FROM chat_sessions WHERE solution = ?1 ORDER BY updated DESC, id DESC LIMIT ?2)",
+            params![solution, keep as i64],
+        );
+        Some(id)
+    }
+
+    pub fn delete_chat(&self, id: i64) {
+        let _ = self.writer().execute("DELETE FROM chat_sessions WHERE id = ?1", [id]);
+    }
+
     // ------------------------------------------------------------- editor tabs
 
     pub fn load_tabs(&self, solution: &str) -> Vec<SavedTab> {
@@ -320,6 +371,10 @@ pub mod keys {
     pub const AI_INLINE: &str = "ai.inline";
     pub const AI_RANK: &str = "ai.rank";
     pub const AI_LOCAL_MODEL: &str = "ai.localModel";
+    pub const CHAT_OPEN: &str = "chat.open";
+    pub const CHAT_WIDTH: &str = "layout.chat.width";
+    /// The active file is sent with chat requests.
+    pub const CHAT_EDITOR_CONTEXT: &str = "chat.editorContext";
     pub const KEYMAP: &str = "ui.keymap";
     pub const UPDATE_AUTO_CHECK: &str = "update.autoCheck";
     pub const UPDATE_LAST_CHECK: &str = "update.lastCheck";
@@ -436,5 +491,25 @@ pub(crate) mod tests {
         assert_eq!(tabs.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["/b.cs", "/a.cs"]);
         assert!(tabs[1].active);
         assert_eq!(tabs[1].caret, 3);
+    }
+
+    #[test]
+    fn chat_sessions_are_kept_per_solution() {
+        let dir = TempDir::new();
+        let db = Database::open(dir.0.join("nextide.db")).unwrap();
+        let first = db.save_chat(None, "/s.sln", "First", 10, "[]", 2).unwrap();
+        let second = db.save_chat(None, "/s.sln", "Second", 20, "[1]", 2).unwrap();
+        db.save_chat(None, "/other.sln", "Elsewhere", 5, "[]", 2).unwrap();
+        assert_eq!(db.chat_sessions("/s.sln").iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
+        assert_eq!(db.save_chat(Some(first), "/s.sln", "First again", 30, "[2]", 2), Some(first));
+        assert_eq!(db.chat_sessions("/s.sln")[0], (first, "First again".to_string(), 30));
+        assert_eq!(db.chat_messages(first).as_deref(), Some("[2]"));
+        db.save_chat(None, "/s.sln", "Third", 40, "[]", 2).unwrap();
+        let titles: Vec<_> = db.chat_sessions("/s.sln").into_iter().map(|s| s.1).collect();
+        assert_eq!(titles, ["Third", "First again"], "only the most recent are kept");
+        assert!(db.chat_messages(second).is_none());
+        db.delete_chat(first);
+        assert_eq!(db.chat_sessions("/s.sln").len(), 1);
+        assert_eq!(db.chat_sessions("/other.sln").len(), 1);
     }
 }

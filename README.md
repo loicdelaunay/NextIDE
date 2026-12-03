@@ -36,6 +36,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Build / Run | `dotnet build/run/test`, `cargo`, `go build/run/test`, scripts npm, CMake ; sortie cliquable, liste des problèmes |
 | Tests unitaires | Fenêtre « Tests » comme Rider : tests de chaque projet trouvés dans le code (xUnit, NUnit, MSTest, `#[test]` Rust, `TestX` Go, Vitest, Jest), arbre projet › espace de noms / module / fichier › classe / `describe` › test, lancer tout, une sélection, un projet ou les échecs, résultats en direct, durées, message, pile d'appels cliquable, sortie, cas des tests paramétrés ; icônes ▶ dans la gouttière de l'éditeur |
 | Sécurité (CVE) | Onglet « CVE » : paquets NuGet (project.assets.json, transitifs compris), crates (Cargo.lock), modules Go et npm (package-lock.json) vérifiés dans la base OSV (CVE, GitHub Advisories, RustSec, Go), sévérité et score CVSS, version corrigée et commande de mise à jour ; dans le code, règles (secrets, TLS désactivé, désérialisation dangereuse, SQL concaténé, commandes shell, XSS, hachages faibles…) et revue par l'IA des fichiers les plus sensibles |
+| Chat IA | Panneau à droite comme le chat de VS Code (`Ctrl+Alt+I`, bouton du robot dans la barre du haut) : réponses en direct en Markdown, blocs de code à copier ou insérer au curseur, commandes `/explain`, `/fix`, `/tests`, `/doc`, `/optimize`, `/new`, `/help`, contexte du fichier actif ou de la sélection (désactivable), références `#file:`, `#selection`, `#editor`, `#problems`, `#solution` avec complétion, trombone pour ajouter du contexte, choix du modèle, modifier et renvoyer une question, régénérer, historique des conversations par solution ; menu « AI chat » du clic droit dans l'éditeur. Fournisseur OpenAI, compatible (Ollama, LM Studio…) ou modèle local |
 | Débogage | Points d'arrêt, pas à pas (over / into / out), pile d'appels, variables — protocole DAP avec `netcoredbg` |
 | Ressources | Détecte ce qui manque à la solution (SDK, runtime, workload MAUI, serveur de langage) et propose de le télécharger dans `workspace/` |
 | SDK | Réglages > SDK : un onglet par langage (.NET, C/C++, Rust, Go, JavaScript) avec les outils trouvés, les téléchargements (rustup, Go, Node.js LTS, CMake, LLVM-MinGW) et le serveur de langage |
@@ -67,7 +68,7 @@ L'exécutable est `target/release/NextIDE(.exe)`. Tests : `cargo test`.
 ```
 src/core/      indépendant de l'interface
   paths.rs     disposition du dossier workspace
-  db.rs        SQLite : réglages, récents, onglets, schéma de l'index
+  db.rs        SQLite : réglages, récents, onglets, conversations du chat, schéma de l'index
   index.rs     index du code (fichiers, symboles, texte intégral)
   project.rs   lecture des solutions et projets
   sdk.rs       détection / téléchargement des SDK, workloads, outils ; ressources manquantes
@@ -75,6 +76,8 @@ src/core/      indépendant de l'interface
   build.rs     build, run, analyse de la sortie MSBuild / rustc / gcc / go / tsc
   audit.rs     dépendances des projets et vulnérabilités connues (OSV, CVSS)
   codescan.rs  règles de sécurité sur le code, revue par l'IA (requêtes, lecture des réponses)
+  ai.rs        fournisseur d'IA compatible OpenAI : complétion en ligne, chat en streaming, modèle local
+  chat.rs      chat IA : conversations, commandes /, références #, construction des requêtes
   unittest.rs  tests unitaires : découverte dans le code, commandes, résultats (TRX, cargo, go -json, JSON Jest/Vitest)
   buffer.rs    tampon de texte (rope, annuler/rétablir, positions LSP)
   syntax.rs    coloration et symboles (tree-sitter)

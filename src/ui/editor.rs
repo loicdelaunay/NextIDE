@@ -107,6 +107,9 @@ pub enum EditorAction {
     ExplainHover,
     /// The run icon of a test or a test class in the gutter.
     RunTests { ids: Vec<String> },
+    /// "AI" entries of the context menu: a chat slash command on the selection or the file,
+    /// or (empty) add the selection to the next chat request.
+    AskAi { command: &'static str },
 }
 
 /// The pointer resting on a word, waiting for the documentation delay.
@@ -1134,6 +1137,27 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if widgets::menu_item(ui, th, icons::FIBER_MANUAL_RECORD, "Toggle breakpoint", "", true) {
                 actions.push(EditorAction::ToggleBreakpoint { line: doc.caret_line_col().0 + 1 });
             }
+            ui.separator();
+            let ai_icon = egui::RichText::new(icons::SMART_TOY).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
+            ui.menu_button((ai_icon, egui::RichText::new("AI chat").font(widgets::body())), |ui| {
+                ui.set_min_width(230.0);
+                let what = if has_selection { "the selection" } else { "this file" };
+                for (glyph, text, command) in [
+                    (icons::LIGHTBULB, format!("Explain {what}"), "explain"),
+                    (icons::BUG_REPORT, format!("Fix {what}"), "fix"),
+                    (icons::SCIENCE, "Generate unit tests".to_string(), "tests"),
+                    (icons::ARTICLE, "Add documentation comments".to_string(), "doc"),
+                    (icons::SPEED, format!("Optimize {what}"), "optimize"),
+                ] {
+                    if widgets::menu_item(ui, th, glyph, &text, "", true) {
+                        actions.push(EditorAction::AskAi { command });
+                    }
+                }
+                ui.separator();
+                if widgets::menu_item(ui, th, icons::ADD_COMMENT, "Add the selection to the chat", "", has_selection) {
+                    actions.push(EditorAction::AskAi { command: "" });
+                }
+            });
             ui.separator();
             if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy file path", "", true) {
                 ui.ctx().copy_text(doc.path.to_string_lossy().to_string());

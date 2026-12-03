@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod app;
+pub mod chat;
 pub mod debug;
 pub mod dialogs;
 pub mod editor;

@@ -214,7 +214,67 @@ impl AiConfig {
     }
 }
 
+/// One message of a conversation sent to the provider ("system", "user" or "assistant").
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatTurn {
+    pub role: &'static str,
+    pub content: String,
+}
+
 impl AiConfig {
+    /// A chat answer streamed piece by piece (server-sent events); a provider that does not
+    /// stream answers at once. `stop()` ends the reading early.
+    pub fn chat_stream(&self, messages: &[ChatTurn], max_tokens: u32, stop: &dyn Fn() -> bool, on_text: &mut dyn FnMut(&str)) -> Res<()> {
+        use std::io::{BufRead, Read};
+        let body = json!({
+            "model": self.model,
+            "messages": messages.iter().map(|m| json!({ "role": m.role, "content": m.content })).collect::<Vec<_>>(),
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+            "stream": true,
+        });
+        let agent = self.agent(Duration::from_secs(900))?;
+        let url = self.url("chat/completions");
+        let mut request = agent.post(&url).header("Content-Type", "application/json").header("Accept", "text/event-stream");
+        if !self.api_key.trim().is_empty() {
+            request = request.header("Authorization", &format!("Bearer {}", self.api_key.trim()));
+        }
+        let response = request.send(body.to_string()).map_err(|e| super::net::describe(&url, &e))?;
+        let status = response.status().as_u16();
+        let streamed = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("event-stream"));
+        let mut reader = std::io::BufReader::new(response.into_body().into_reader());
+        if status >= 400 || !streamed {
+            let mut text = String::new();
+            reader.read_to_string(&mut text).map_err(err)?;
+            let value: Value = serde_json::from_str(&text).unwrap_or(Value::String(text.clone()));
+            if status >= 400 {
+                let message = value.get("error").and_then(|e| e.get("message").and_then(Value::as_str).or(e.as_str())).map(str::to_string).unwrap_or_else(|| text.chars().take(300).collect());
+                return Err(format!("HTTP {status}: {message}"));
+            }
+            on_text(value.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or(""));
+            return Ok(());
+        }
+        let mut line = String::new();
+        while !stop() {
+            line.clear();
+            if reader.read_line(&mut line).map_err(err)? == 0 {
+                break;
+            }
+            let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
+            if data == "[DONE]" {
+                break;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(data) else { continue };
+            if let Some(error) = value.get("error") {
+                return Err(error.get("message").and_then(Value::as_str).unwrap_or("The provider reported an error.").to_string());
+            }
+            if let Some(text) = value.pointer("/choices/0/delta/content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                on_text(text);
+            }
+        }
+        Ok(())
+    }
+
     /// One chat request: instructions and a message, the whole answer back.
     pub fn chat(&self, system: &str, user: &str, max_tokens: u32, timeout: Duration) -> Res<String> {
         let body = json!({
@@ -531,6 +591,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"choices": [{"text": "Calculator.Add(1, 2);<|endoftext|>" if False else "Calculator.Add(1, 2);", "index": 0}]})
         elif self.path == "/v1/chat/completions":
             user = body["messages"][-1]["content"]
+            if body.get("stream"):
+                if user == "fail": self.reply(500, {"error": {"message": "model overloaded"}}); return
+                self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                for piece in ["Hel", "lo ", "world"]:
+                    self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode()); self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n"); return
             assert "<CURSOR>" in user
             self.reply(200, {"choices": [{"message": {"role": "assistant", "content": "```csharp\nvar total = Calculator.Add(1, 2);\n```"}}]})
         else: self.reply(404, {"error": "not found"})
@@ -608,6 +674,14 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(config.inline_completion(&request).unwrap(), "Calculator.Add(1, 2);");
         config.mode = ApiMode::Completions;
         assert_eq!(config.inline_completion(&request).unwrap(), "Calculator.Add(1, 2);");
+
+        // The chat streams its answer piece by piece; errors keep the provider's message.
+        let turns = [ChatTurn { role: "system", content: "Be brief.".into() }, ChatTurn { role: "user", content: "hi".into() }];
+        let mut pieces = Vec::new();
+        config.chat_stream(&turns, 64, &|| false, &mut |t| pieces.push(t.to_string())).unwrap();
+        assert_eq!(pieces, ["Hel", "lo ", "world"]);
+        let failing = [ChatTurn { role: "user", content: "fail".into() }];
+        assert_eq!(config.chat_stream(&failing, 64, &|| false, &mut |_| {}).unwrap_err(), "HTTP 500: model overloaded");
 
         config.api_key = "wrong".into();
         assert_eq!(config.list_models().unwrap_err(), "HTTP 401: Incorrect API key provided");

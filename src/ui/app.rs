@@ -100,6 +100,9 @@ pub enum Msg {
     SecurityProgress(usize, usize),
     SecurityChecked(Result<Vec<crate::core::audit::Vulnerability>, String>),
     SecurityReview { findings: Result<Vec<crate::core::codescan::CodeFinding>, String>, done: usize, total: usize, last: bool },
+    /// A piece of the answer being streamed in the AI chat, then its end.
+    ChatDelta { generation: u64, text: String },
+    ChatDone { generation: u64, error: Option<String> },
 }
 
 /// Where the self-update stands.
@@ -294,6 +297,8 @@ pub struct Startup {
     pub tests: bool,
     /// Start the AI security review (scenario of `--review`).
     pub review: bool,
+    /// Open the AI chat and send this request; "draft:…" only types it (scenario of `--chat`).
+    pub chat: Option<String>,
     pub light: bool,
     pub seed: Option<String>,
     pub theme: Option<String>,
@@ -381,6 +386,7 @@ pub struct App {
     pub(super) tests: super::unittests::TestsState,
     /// Vulnerabilities of the packages and security findings in the code (CVE tool window).
     pub(super) security: super::security::SecurityState,
+    pub(super) chat: super::chat::ChatState,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
 }
@@ -466,6 +472,7 @@ impl App {
             drag_out: None,
             tests: Default::default(),
             security: Default::default(),
+            chat: Default::default(),
             pending_open: None,
             startup: startup.clone(),
             paths,
@@ -620,6 +627,7 @@ impl App {
                 self.side = Side::Explorer;
             }
             Command::ToggleToolWindows => self.bottom_open = !self.bottom_open,
+            Command::ToggleChat => self.toggle_chat(),
             editor_command => {
                 let action = self.docs.get_mut(self.active).and_then(|doc| doc.command(editor_command));
                 if let Some(action) = action {
@@ -1155,6 +1163,7 @@ impl App {
                 EditorAction::Save => self.save_doc(index),
                 EditorAction::Format => self.format_doc(index, false),
                 EditorAction::RunTests { ids } => self.run_tests(ids),
+                EditorAction::AskAi { command } => self.ask_ai(command),
                 EditorAction::ToggleBreakpoint { line } => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
                         self.toggle_breakpoint(&path, line);
@@ -2112,6 +2121,8 @@ impl App {
                 Msg::SecurityProgress(done, total) => self.security.progress = Some((done, total)),
                 Msg::SecurityChecked(result) => self.on_security_checked(result),
                 Msg::SecurityReview { findings, done, total, last } => self.on_security_review(findings, done, total, last),
+                Msg::ChatDelta { generation, text } => self.on_chat_delta(generation, text),
+                Msg::ChatDone { generation, error } => self.on_chat_done(generation, error),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;

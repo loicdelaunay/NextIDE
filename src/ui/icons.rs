@@ -1,5 +1,4 @@
 //! Material Symbols (Rounded) glyphs used by the UI. Generated from the font's codepoint table.
-
 #![allow(dead_code)]
 
 pub const ABC: &str = "\u{eb94}";
@@ -18,6 +17,7 @@ pub const ARROW_FORWARD: &str = "\u{e5c8}";
 pub const ARROW_LEFT: &str = "\u{e5de}";
 pub const ARROW_RIGHT: &str = "\u{e5df}";
 pub const ARROW_UPWARD: &str = "\u{e5d8}";
+pub const ARROW_UPWARD_ALT: &str = "\u{e986}";
 pub const ARTICLE: &str = "\u{ef42}";
 pub const ATTACH_FILE: &str = "\u{e226}";
 pub const AUTO_AWESOME: &str = "\u{e65f}";
@@ -137,6 +137,7 @@ pub const KEYBOARD: &str = "\u{e312}";
 pub const KEYBOARD_ARROW_DOWN: &str = "\u{e313}";
 pub const KEYBOARD_ARROW_LEFT: &str = "\u{e314}";
 pub const KEYBOARD_ARROW_RIGHT: &str = "\u{e315}";
+pub const KEYBOARD_ARROW_UP: &str = "\u{e316}";
 pub const KEYBOARD_DOUBLE_ARROW_DOWN: &str = "\u{ead0}";
 pub const KEYBOARD_RETURN: &str = "\u{e31b}";
 pub const LABEL: &str = "\u{e893}";
@@ -256,6 +257,7 @@ pub const VERTICAL_SPLIT: &str = "\u{e949}";
 pub const VIEW_AGENDA: &str = "\u{e8e9}";
 pub const VIEW_SIDEBAR: &str = "\u{f114}";
 pub const VISIBILITY: &str = "\u{e8f4}";
+pub const VISIBILITY_OFF: &str = "\u{e8f5}";
 pub const WARNING: &str = "\u{f083}";
 pub const WEB: &str = "\u{e66a}";
 pub const WIDGETS: &str = "\u{e1bd}";

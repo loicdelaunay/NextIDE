@@ -6,7 +6,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::build::Severity;
-use crate::core::docs::{Block, CardKind, Code, DocCard, Inline, Style};
+use crate::core::docs::{Block, CardKind, Code, DocCard, Style};
 use crate::core::syntax::SymbolKind;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -67,7 +67,7 @@ pub fn code_job(th: &Theme, code: &Code, size: f32, width: f32) -> LayoutJob {
     job
 }
 
-fn inline_job(th: &Theme, inline: &Inline, width: f32, color: Color32) -> LayoutJob {
+pub(super) fn inline_job(th: &Theme, inline: &[(String, Style)], width: f32, color: Color32) -> LayoutJob {
     let c = th.c;
     let mut job = LayoutJob { wrap: egui::text::TextWrapping { max_width: width, ..Default::default() }, ..Default::default() };
     let body = TextFormat { font_id: widgets::body(), color, line_height: Some(19.0), ..Default::default() };

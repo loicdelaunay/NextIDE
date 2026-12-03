@@ -657,7 +657,7 @@ impl App {
         }
     }
 
-    fn fetch_ai_models(&mut self) {
+    pub(super) fn fetch_ai_models(&mut self) {
         let provider = self.ai_provider();
         let default_url = if provider == Provider::OpenAi { OPENAI_URL } else { COMPATIBLE_URL };
         let config = AiConfig {

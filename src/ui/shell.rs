@@ -64,6 +64,7 @@ impl eframe::App for App {
             self.open_solution(&path);
         }
         self.handle_dropped_files();
+        self.chat_sync();
         self.tick();
         self.shortcuts(ui);
         let th = self.th.clone();
@@ -94,9 +95,13 @@ impl eframe::App for App {
             });
         }
 
+        if self.chat.open {
+            egui::Panel::right("chat").exact_size(self.chat.width + GAP + 8.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.chat_side(ui, GAP));
+        }
+
         egui::CentralPanel::default().frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| {
             let full = ui.max_rect();
-            let right = full.right() - 8.0;
+            let right = full.right() - if self.chat.open { 0.0 } else { 8.0 };
             let bottom = full.bottom() - GAP;
             let mut editor_rect = Rect::from_min_max(full.min, pos2(right, bottom));
             if self.bottom_open {
@@ -299,6 +304,15 @@ impl App {
                 if widgets::icon_button(ui, th, icons::SETTINGS, &tip("Settings", self.keymap.label(Command::Settings))).clicked() {
                     self.open_settings(self.settings_tab);
                 }
+                let chat_tip = tip("AI chat", self.keymap.label(Command::ToggleChat));
+                let chat = if self.chat.open {
+                    widgets::icon_button_tonal(ui, th, icons::SMART_TOY, &chat_tip, c.secondary_container, c.on_secondary_container)
+                } else {
+                    widgets::icon_button(ui, th, icons::SMART_TOY, &chat_tip)
+                };
+                if chat.clicked() {
+                    self.toggle_chat();
+                }
                 if widgets::icon_button(ui, th, if th.dark { icons::LIGHT_MODE } else { icons::DARK_MODE }, "Switch between light and dark").clicked() {
                     self.set_theme(th.preset, th.seed, !th.dark);
                 }
@@ -486,6 +500,7 @@ impl App {
             ui.set_min_width(270.0);
             for (id, glyph, text, enabled) in [
                 ("sdk", icons::DEPLOYED_CODE, "SDKs & tools", true),
+                ("chat", icons::SMART_TOY, "AI chat", true),
                 ("ai", icons::AUTO_AWESOME, "AI assistance", true),
                 ("nuget", icons::PACKAGE_2, "NuGet packages", has_solution),
                 ("security", icons::SHIELD, "Check for vulnerabilities (CVE)", has_solution),
@@ -515,6 +530,7 @@ impl App {
             Some("exit") => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             Some("sdk") => self.open_settings(SettingsTab::Sdk),
             Some("ai") => self.open_settings(SettingsTab::Ai),
+            Some("chat") => self.show_chat(),
             Some("nuget") => {
                 self.side = Side::NuGet;
                 self.side_open = true;
@@ -1550,6 +1566,18 @@ impl App {
         if self.startup.tests && self.tests.scanning == 0 && !self.tests.cases.is_empty() && now - started > 0.3 {
             self.startup.tests = false;
             self.run_tests(vec![]);
+        }
+        if self.startup.chat.is_some() && now - started > 0.4 {
+            let text = self.startup.chat.take().unwrap_or_default();
+            self.show_chat();
+            match text.strip_prefix("draft:") {
+                Some(draft) => {
+                    self.chat.input = draft.to_string();
+                    self.chat_cursor_to_end();
+                }
+                None if !text.is_empty() => self.chat_send(text, false),
+                None => {}
+            }
         }
         if self.startup.review && now - started > 0.5 {
             self.startup.review = false;
