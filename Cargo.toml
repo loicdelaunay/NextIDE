@@ -48,6 +48,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+drag = "2"
 
 [profile.dev]
 opt-level = 1

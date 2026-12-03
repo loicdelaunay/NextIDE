@@ -11,6 +11,7 @@ pub mod hovercard;
 pub mod icons;
 pub mod keymap;
 pub mod network;
+pub mod osdrag;
 pub mod panels;
 pub mod servers;
 pub mod shell;

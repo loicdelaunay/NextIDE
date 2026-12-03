@@ -23,6 +23,8 @@ pub enum ExplorerAction {
     ManagePackages(PathBuf),
     NewProject,
     CopyPath(PathBuf),
+    /// Dragged out, to another application or folder.
+    DragOut(PathBuf),
 }
 
 #[derive(Clone)]
@@ -282,6 +284,19 @@ impl Explorer {
             for row in &rows[range] {
                 let selected = self.selected.as_deref() == Some(row.path.as_path()) && matches!(row.kind, RowKind::Dir | RowKind::File | RowKind::Project(_));
                 let (rect, response) = widgets::row(ui, th, &row.key, row_height, selected);
+                // Files and folders can be dragged to other applications, as in the file explorer.
+                let response = response.interact(Sense::drag());
+                if response.drag_started() {
+                    let target = match row.kind {
+                        RowKind::File | RowKind::Dir => Some(row.path.clone()),
+                        RowKind::Project(_) => row.path.parent().map(Path::to_path_buf),
+                        RowKind::Solution => solution.as_ref().map(|s| s.root.clone()),
+                        RowKind::VirtualFolder => None,
+                    };
+                    if let Some(target) = target {
+                        actions.push(ExplorerAction::DragOut(target));
+                    }
+                }
                 let fg = if selected { c.on_secondary_container } else { c.on_surface };
                 let mut x = rect.left() + 10.0 + row.depth as f32 * 14.0;
                 let mid = rect.center().y;

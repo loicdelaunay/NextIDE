@@ -88,6 +88,7 @@ impl App {
             }
             NewProject => self.dialog = Some(Dialog::new_project(self)),
             CopyPath(path) => self.ctx.copy_text(path.to_string_lossy().to_string()),
+            DragOut(path) => self.drag_out(vec![path]),
         }
     }
 

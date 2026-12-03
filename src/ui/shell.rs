@@ -58,7 +58,9 @@ fn symbol_icon(kind: SymbolKind) -> &'static str {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.run_drag_out(frame);
+        self.handle_dropped_files();
         self.tick();
         self.shortcuts(ui);
         let th = self.th.clone();

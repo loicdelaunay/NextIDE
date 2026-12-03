@@ -359,6 +359,8 @@ pub struct App {
     pub(super) started_at: Option<f64>,
     pub(super) screenshot_requested: bool,
     pub(super) screenshot_done: Arc<AtomicBool>,
+    /// Explorer items to hand to the system's drag and drop (next frame).
+    pub(super) drag_out: Option<Vec<PathBuf>>,
 }
 
 impl App {
@@ -438,6 +440,7 @@ impl App {
             started_at: None,
             screenshot_requested: false,
             screenshot_done: Arc::new(AtomicBool::new(false)),
+            drag_out: None,
             startup: startup.clone(),
             paths,
             db,
