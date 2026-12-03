@@ -23,6 +23,10 @@ pub enum ExplorerAction {
     ManagePackages(PathBuf),
     NewProject,
     CopyPath(PathBuf),
+    /// Opened with the system's default application, or (`true`) its "Open with" chooser.
+    OpenWith(PathBuf, bool),
+    /// Shown in the system's file manager.
+    RevealInSystem(PathBuf),
     /// Dragged out, to another application or folder.
     DragOut(PathBuf),
     /// The unit tests of a project (its file) or, `None`, of the whole solution.
@@ -425,6 +429,17 @@ impl Explorer {
                         }
                     }
                     ui.separator();
+                    if matches!(row.kind, RowKind::File) {
+                        if item(ui, icons::LAUNCH, "Open with the default application") {
+                            actions.push(ExplorerAction::OpenWith(row.path.clone(), false));
+                        }
+                        if cfg!(windows) && item(ui, icons::APPS, "Open with…") {
+                            actions.push(ExplorerAction::OpenWith(row.path.clone(), true));
+                        }
+                    }
+                    if item(ui, icons::FOLDER_OPEN, if cfg!(windows) { "Reveal in File Explorer" } else { "Reveal in the file manager" }) {
+                        actions.push(ExplorerAction::RevealInSystem(row.path.clone()));
+                    }
                     if item(ui, icons::CONTENT_COPY, "Copy path") {
                         actions.push(ExplorerAction::CopyPath(row.path.clone()));
                     }

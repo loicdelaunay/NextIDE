@@ -51,7 +51,8 @@ pub struct Buffer {
     redo: Vec<EditGroup>,
     open_group: Option<EditGroup>,
     syntax_edits: Vec<InputEdit>,
-    /// "\r\n" when the file used Windows line endings; restored on save.
+    /// "\r\n" when the file used Windows line endings; restored on save (or set by
+    /// `.editorconfig`).
     pub line_ending: &'static str,
 }
 
@@ -78,7 +79,7 @@ impl Buffer {
     /// The text as it is written to disk (original line endings).
     pub fn text_for_save(&self) -> String {
         let text = self.rope.to_string();
-        if self.line_ending == "\r\n" { text.replace('\n', "\r\n") } else { text }
+        if self.line_ending != "\n" { text.replace('\n', self.line_ending) } else { text }
     }
 
     pub fn is_modified(&self) -> bool {

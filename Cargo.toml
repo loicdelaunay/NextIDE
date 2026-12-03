@@ -47,10 +47,10 @@ roxmltree = "0.21"
 regex = "1"
 crossbeam-channel = "0.5"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff", "tga", "qoi", "pnm"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Media", "Win32_Media_Multimedia"] }
 drag = "2"
 
 [profile.dev]

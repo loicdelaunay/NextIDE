@@ -87,6 +87,12 @@ impl App {
             }
             NewProject => self.dialog = Some(Dialog::new_project(self)),
             CopyPath(path) => self.ctx.copy_text(path.to_string_lossy().to_string()),
+            OpenWith(path, chooser) => self.open_with(&path, chooser),
+            RevealInSystem(path) => {
+                if let Err(error) = crate::core::media::reveal(&path) {
+                    self.error(error);
+                }
+            }
             DragOut(path) => self.drag_out(vec![path]),
             RunTests(None) => self.run_tests(vec![]),
             RunTests(Some(project)) => {

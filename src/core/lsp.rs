@@ -807,8 +807,10 @@ impl LspClient {
         self.request("workspace/executeCommand", params)
     }
 
-    pub fn formatting(&self, path: &Path) -> i64 {
-        self.request("textDocument/formatting", json!({ "textDocument": { "uri": path_to_uri(path) }, "options": { "tabSize": 4, "insertSpaces": true } }))
+    /// Formats the document with the indentation of its `.editorconfig`.
+    pub fn formatting(&self, path: &Path, tab_size: usize, insert_spaces: bool, trim: bool, final_newline: bool) -> i64 {
+        let options = json!({ "tabSize": tab_size, "insertSpaces": insert_spaces, "trimTrailingWhitespace": trim, "insertFinalNewline": final_newline });
+        self.request("textDocument/formatting", json!({ "textDocument": { "uri": path_to_uri(path) }, "options": options }))
     }
 
     pub fn shutdown(&self) {

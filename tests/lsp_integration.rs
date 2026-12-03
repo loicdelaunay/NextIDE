@@ -172,7 +172,7 @@ fn csharp_language_server_end_to_end() {
     write(&messy_path, messy);
     client.files_changed(&[messy_path.clone()]);
     client.sync(&messy_path, messy);
-    let edits = parse_text_edits(&response(&client, client.formatting(&messy_path)));
+    let edits = parse_text_edits(&response(&client, client.formatting(&messy_path, 4, true, false, false)));
     let mut buffer = Buffer::from_text(messy);
     apply_text_edits(&mut buffer, &edits);
     assert!(buffer.text().contains("class Messy"), "{}", buffer.text());

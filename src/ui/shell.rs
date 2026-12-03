@@ -34,6 +34,7 @@ enum TabAction {
     SplitDown,
     MoveToOther,
     Float,
+    OpenWith(bool),
 }
 
 /// Where a dragged editor tab goes.
@@ -294,6 +295,7 @@ impl App {
                 self.editors.float(&path);
                 self.active = index;
             }
+            TabAction::OpenWith(chooser) => self.open_with(&path, chooser),
             TabAction::CloseSaved => close_where(self, &|_, d| d.buffer.is_modified()),
             TabAction::CloseAll => close_where(self, &|_, _| false),
             TabAction::Save => self.save_doc(index),
@@ -764,8 +766,18 @@ impl App {
                 if let Some(doc) = self.docs.get(self.active) {
                     let (line, column) = doc.caret_line_col();
                     widgets::text(ui, doc.language.label(), widgets::small(), c.on_surface_variant);
-                    widgets::text(ui, if doc.buffer.line_ending == "\r\n" { "CRLF" } else { "LF" }, widgets::small(), c.on_surface_variant);
-                    widgets::text(ui, "UTF-8", widgets::small(), c.on_surface_variant);
+                    widgets::text(ui, match doc.buffer.line_ending { "\r\n" => "CRLF", "\r" => "CR", _ => "LF" }, widgets::small(), c.on_surface_variant);
+                    widgets::text(ui, if doc.bom { "UTF-8 BOM" } else { "UTF-8" }, widgets::small(), c.on_surface_variant);
+                    // Indentation, and where it comes from (.editorconfig or the default).
+                    let indent = if doc.indent == "\t" { format!("Tab {}", doc.config.tab_width()) } else { format!("Spaces {}", doc.indent.len()) };
+                    let source = if doc.config.files.is_empty() {
+                        "Default indentation (no .editorconfig applies to this file)".to_string()
+                    } else {
+                        let files: Vec<String> = doc.config.files.iter().map(|f| f.display().to_string()).collect();
+                        format!("From .editorconfig:\n{}", files.join("\n"))
+                    };
+                    let color = if doc.config.files.is_empty() { c.on_surface_variant } else { c.primary };
+                    widgets::text(ui, indent, widgets::small(), color).on_hover_text(source);
                     let selected = doc.sel.range().len();
                     let position = if selected > 0 { format!("Ln {}, Col {} ({selected} selected)", line + 1, column + 1) } else { format!("Ln {}, Col {}", line + 1, column + 1) };
                     widgets::text(ui, position, widgets::small(), c.on_surface_variant);
@@ -1079,6 +1091,12 @@ impl App {
                                     if widgets::menu_item(ui, th, icons::ACCOUNT_TREE, "Reveal in explorer", "", true) {
                                         tab_action = Some((index, TabAction::Reveal));
                                     }
+                                    if widgets::menu_item(ui, th, icons::LAUNCH, "Open with the default application", "", true) {
+                                        tab_action = Some((index, TabAction::OpenWith(false)));
+                                    }
+                                    if cfg!(windows) && widgets::menu_item(ui, th, icons::APPS, "Open with…", "", true) {
+                                        tab_action = Some((index, TabAction::OpenWith(true)));
+                                    }
                                     if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy path", "", true) {
                                         tab_action = Some((index, TabAction::CopyPath));
                                     }
@@ -1154,7 +1172,7 @@ impl App {
         for symbol in chain {
             crumbs.push((symbol.name.clone(), Some(symbol_icon(symbol.kind)), false));
         }
-        let read_only = doc.read_only;
+        let read_only = doc.read_only && doc.media.is_none();
         let doc_path = doc.path.clone();
         Frame::NONE.fill(c.surface).inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1180,6 +1198,10 @@ impl App {
             });
         });
 
+        if self.docs[active].media.is_some() {
+            self.media_view(ui, th, active);
+            return targets;
+        }
         let lsp_ready = self.doc_server_usable(active);
         let actions = editor::show(ui, th, &mut self.docs[active], lsp_ready);
         if !actions.is_empty() {

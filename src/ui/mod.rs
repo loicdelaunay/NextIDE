@@ -13,6 +13,7 @@ pub mod hover;
 pub mod hovercard;
 pub mod icons;
 pub mod keymap;
+pub mod mediaview;
 pub mod network;
 pub mod osdrag;
 pub mod panels;

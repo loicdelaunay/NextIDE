@@ -281,3 +281,4 @@ pub const FIT_SCREEN: &str = "\u{ea10}";
 pub const VOLUME_UP: &str = "\u{e050}";
 pub const KEYBOARD_TAB: &str = "\u{e31c}";
 pub const SPACE_BAR: &str = "\u{e256}";
+pub const LAUNCH: &str = "\u{e89e}";

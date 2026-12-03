@@ -19,7 +19,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const INDENT: &str = "    ";
 const COMPLETION_ROWS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +187,13 @@ pub fn editor_id(path: &Path) -> Id {
 pub struct Doc {
     pub path: PathBuf,
     pub name: String,
+    /// `.editorconfig` settings of the file, and the indentation step they give.
+    pub config: crate::core::editorconfig::EditorConfig,
+    pub indent: String,
+    /// The file starts with a UTF-8 byte order mark (kept on save).
+    pub bom: bool,
+    /// An image, sound or video shown in a preview instead of the text editor.
+    pub media: Option<crate::core::media::MediaKind>,
     pub buffer: Buffer,
     pub sel: Selection,
     pub language: Language,
@@ -251,6 +257,13 @@ pub struct Doc {
 
 impl Doc {
     pub fn open(path: &Path) -> Result<Self, String> {
+        // Images, sounds and videos open in a preview, not as text.
+        if let Some(kind) = crate::core::media::MediaKind::of(path) {
+            let mut doc = Self::from_text(path, "");
+            doc.media = Some(kind);
+            doc.read_only = true;
+            return Ok(doc);
+        }
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if bytes.len() > 64 * 1024 * 1024 {
             return Err(format!("{} is too large to open.", path.display()));
@@ -259,15 +272,28 @@ impl Doc {
             return Err(format!("{} is a binary file.", path.display()));
         }
         let text = String::from_utf8_lossy(&bytes);
-        Ok(Self::from_text(path, text.strip_prefix('\u{feff}').unwrap_or(&text)))
+        let mut doc = Self::from_text(path, text.strip_prefix('\u{feff}').unwrap_or(&text));
+        doc.bom = text.starts_with('\u{feff}');
+        Ok(doc)
     }
 
     pub fn from_text(path: &Path, text: &str) -> Self {
         let language = Language::from_path(path);
+        let config = crate::core::editorconfig::for_file(path);
+        let mut buffer = Buffer::from_text(text);
+        // A file without line breaks yet takes the configured ending; others keep theirs
+        // unless .editorconfig asks for one.
+        if let Some(ending) = config.end_of_line {
+            buffer.line_ending = ending;
+        }
         Self {
+            indent: config.indent_unit(),
+            media: None,
+            bom: config.charset.as_deref() == Some("utf-8-bom"),
+            config,
             path: path.to_path_buf(),
             name: path.file_name().and_then(|n| n.to_str()).unwrap_or("untitled").to_string(),
-            buffer: Buffer::from_text(text),
+            buffer,
             sel: Selection::default(),
             language,
             read_only: false,
@@ -341,9 +367,56 @@ impl Doc {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
-        std::fs::write(&self.path, self.buffer.text_for_save()).map_err(|e| format!("Could not save {}: {e}", self.name))?;
+        if self.media.is_some() {
+            return Ok(()); // a preview: the file is never written
+        }
+        self.apply_save_rules();
+        let mut text = self.buffer.text_for_save();
+        if self.bom {
+            text.insert(0, '\u{feff}');
+        }
+        std::fs::write(&self.path, text).map_err(|e| format!("Could not save {}: {e}", self.name))?;
         self.buffer.mark_saved();
         Ok(())
+    }
+
+    /// `.editorconfig` on save: trailing blanks removed, a final newline added (one undo step).
+    fn apply_save_rules(&mut self) {
+        let trim = self.config.trim_trailing_whitespace == Some(true);
+        let final_newline = self.config.insert_final_newline == Some(true);
+        if (!trim && !final_newline) || self.read_only {
+            return;
+        }
+        let text = self.buffer.text();
+        let ranges = if trim { crate::core::editorconfig::trailing_whitespace(&text) } else { vec![] };
+        let add_newline = final_newline && !text.is_empty() && !text.ends_with('\n');
+        if ranges.is_empty() && !add_newline {
+            return;
+        }
+        let caret = self.sel;
+        self.buffer.begin(caret);
+        if add_newline {
+            let end = self.buffer.len_chars();
+            self.buffer.replace(end..end, "\n");
+        }
+        let mut head = caret.head;
+        let mut anchor = caret.anchor;
+        for range in ranges {
+            // Not the blanks the caret stands right after: typing continues there.
+            if range.contains(&caret.head) || range.end == caret.head {
+                continue;
+            }
+            let removed = range.len();
+            self.buffer.replace(range.clone(), "");
+            for position in [&mut head, &mut anchor] {
+                if *position >= range.end {
+                    *position -= removed;
+                }
+            }
+        }
+        let after = Selection { anchor, head };
+        self.buffer.commit(after, false);
+        self.sel = after;
     }
 
     pub fn caret_line_col(&self) -> (usize, usize) {
@@ -597,16 +670,17 @@ impl Doc {
     fn newline(&mut self) {
         let (line, _) = self.buffer.line_col(self.sel.range().start);
         let indent = self.buffer.indent_of(line);
+        let unit = self.indent.clone();
         let before = self.sel.range().start.checked_sub(1).and_then(|i| self.buffer.char(i));
         let after = self.buffer.char(self.sel.range().end);
         self.edit(false, |buffer, sel| {
             let range = sel.range();
             if before == Some('{') && after == Some('}') {
-                let text = format!("\n{indent}{INDENT}\n{indent}");
+                let text = format!("\n{indent}{unit}\n{indent}");
                 buffer.replace(range.clone(), &text);
-                Selection::caret(range.start + 1 + indent.chars().count() + INDENT.len())
+                Selection::caret(range.start + 1 + indent.chars().count() + unit.chars().count())
             } else {
-                let extra = if before == Some('{') { INDENT } else { "" };
+                let extra = if before == Some('{') { unit.as_str() } else { "" };
                 let text = format!("\n{indent}{extra}");
                 buffer.replace(range.clone(), &text);
                 Selection::caret(range.start + text.chars().count())
@@ -615,6 +689,7 @@ impl Doc {
     }
 
     fn backspace(&mut self, word: bool) {
+        let width = if self.indent == "\t" { 1 } else { self.indent.len().max(1) };
         self.edit(!word, |buffer, sel| {
             let range = if !sel.is_empty() {
                 sel.range()
@@ -629,7 +704,7 @@ impl Doc {
                 let leading = buffer.slice(start..sel.head);
                 let pair = matches!((buffer.char(sel.head - 1), buffer.char(sel.head)), (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}')) | (Some('"'), Some('"')));
                 if column > 0 && leading.chars().all(|c| c == ' ') {
-                    let remove = if column % INDENT.len() == 0 { INDENT.len() } else { column % INDENT.len() };
+                    let remove = if column % width == 0 { width } else { column % width };
                     sel.head - remove..sel.head
                 } else if pair {
                     sel.head - 1..sel.head + 1
@@ -668,20 +743,22 @@ impl Doc {
 
     fn indent_lines(&mut self, outdent: bool) {
         let (first, last) = self.selected_lines();
+        let unit = self.indent.clone();
+        let width = unit.chars().count();
         self.edit(false, |buffer, sel| {
             let mut anchor = sel.anchor as isize;
             let mut head = sel.head as isize;
             for line in (first..=last).rev() {
                 let start = buffer.line_start(line);
                 let delta: isize = if outdent {
-                    let remove = buffer.line(line).chars().take(INDENT.len()).take_while(|c| *c == ' ').count().max(usize::from(buffer.line(line).starts_with('\t')));
+                    let remove = if buffer.line(line).starts_with('\t') { 1 } else { buffer.line(line).chars().take(width).take_while(|c| *c == ' ').count() };
                     buffer.replace(start..start + remove, "");
                     -(remove as isize)
                 } else if buffer.line_len(line) == 0 {
                     0
                 } else {
-                    buffer.replace(start..start, INDENT);
-                    INDENT.len() as isize
+                    buffer.replace(start..start, &unit);
+                    width as isize
                 };
                 for position in [&mut anchor, &mut head] {
                     if *position as usize > start || (!outdent && *position as usize == start && !sel.is_empty() && line != first) {
@@ -985,7 +1062,7 @@ impl Doc {
         let after = self.buffer.slice(end.min(line_end)..line_end);
         let indent = self.buffer.indent_of(line);
         let options = crate::core::completion::Options::from_bits(COMPLETION_SUFFIX.load(std::sync::atomic::Ordering::Relaxed));
-        let context = crate::core::completion::Context { language: self.language, kind: item.kind, inserted: &item.insert_text, detail: &item.detail, before: &before, after: &after, indent: &indent, unit: INDENT };
+        let context = crate::core::completion::Context { language: self.language, kind: item.kind, inserted: &item.insert_text, detail: &item.detail, before: &before, after: &after, indent: &indent, unit: &self.indent };
         let suffix = crate::core::completion::suffix(&context, options);
         self.edit(false, |buffer, _| {
             let inserted = item.insert_text.chars().count();
@@ -1962,8 +2039,13 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         } else if multi_line {
                             doc.indent_lines(false);
                         } else {
-                            let spaces = INDENT.len() - (column % INDENT.len());
-                            doc.insert(&" ".repeat(spaces), false);
+                            if doc.indent == "\t" {
+                                doc.insert("\t", false);
+                            } else {
+                                let width = doc.indent.len().max(1);
+                                let spaces = width - (column % width);
+                                doc.insert(&" ".repeat(spaces), false);
+                            }
                         }
                     }
                     Key::Backspace => {

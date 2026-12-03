@@ -396,6 +396,8 @@ pub struct App {
     /// Usages, definitions or Code Vision results listed next to the pointer.
     pub(super) usages_popup: Option<super::usagespopup::UsagesPopup>,
     pub(super) database: super::database::DatabaseView,
+    /// Images decoded, zoom and players of the media previews.
+    pub(super) media: super::mediaview::MediaCache,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
 }
@@ -499,6 +501,7 @@ impl App {
             vision_busy: false,
             usages_popup: None,
             database: Default::default(),
+            media: Default::default(),
             pending_open: None,
             startup: startup.clone(),
             paths,
@@ -1364,7 +1367,8 @@ impl App {
             return;
         };
         let Some(lsp) = self.client(kind) else { return };
-        let id = lsp.formatting(&doc.path);
+        let size = if doc.indent == "\t" { doc.config.tab_width() } else { doc.indent.len() };
+        let id = lsp.formatting(&doc.path, size, doc.indent != "\t", doc.config.trim_trailing_whitespace == Some(true), doc.config.insert_final_newline == Some(true));
         self.pending.insert((kind, id), Pending::Format { path: doc.path.clone(), version: doc.buffer.version, save });
     }
 
