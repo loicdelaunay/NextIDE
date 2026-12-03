@@ -5,6 +5,7 @@ use super::app::{App, Anchor, LspState, Msg, QuickOpen, QuickTab, Tool};
 use crate::core::toolchain::{ServerKind, Toolchain};
 use super::dialogs::{Dialog, SettingsTab};
 use super::editor;
+use super::editorgroups::Side;
 use super::explorer::project_icon;
 use super::icons;
 use super::keymap::Command;
@@ -29,6 +30,26 @@ enum TabAction {
     Save,
     Reveal,
     CopyPath,
+    SplitRight,
+    SplitDown,
+    MoveToOther,
+    Float,
+}
+
+/// Where a dragged editor tab goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TabDrop {
+    Move(super::editorgroups::GroupId, Option<usize>),
+    Split(super::editorgroups::GroupId, Side),
+    Float,
+}
+
+/// Where tabs can be dropped on a group: the group, its tab strip and its tabs.
+struct GroupTargets {
+    group: super::editorgroups::GroupId,
+    rect: Rect,
+    strip: Rect,
+    tabs: Vec<Rect>,
 }
 
 /// A line of the "search everywhere" list.
@@ -175,6 +196,7 @@ impl App {
         });
 
         self.floating_tools(&ui.ctx().clone());
+        self.floating_editors(&ui.ctx().clone());
         self.tool_drop_zones(ui, &th, content);
         self.quick_open(ui, &th);
         self.show_dialog(ui);
@@ -231,22 +253,12 @@ impl App {
         }
     }
 
-    /// Moves the tab at `from` so that it lands before the tab that was at `to`.
-    fn move_tab(&mut self, from: usize, to: usize) {
-        if from >= self.docs.len() || to == from || to == from + 1 {
-            return;
-        }
-        let active_path = self.docs.get(self.active).map(|d| d.path.clone());
-        let doc = self.docs.remove(from);
-        let to = if to > from { to - 1 } else { to }.min(self.docs.len());
-        self.docs.insert(to, doc);
-        if let Some(path) = active_path {
-            self.active = self.docs.iter().position(|d| d.path == path).unwrap_or(0);
-        }
-    }
-
     fn tab_action(&mut self, index: usize, action: TabAction) {
         let Some(path) = self.docs.get(index).map(|d| d.path.clone()) else { return };
+        // "Close others" and "to the right" stay within the tab's group.
+        let group_tabs: Vec<PathBuf> = self.editors.group_of(&path).and_then(|g| self.editors.group(g)).map(|g| g.tabs.clone()).unwrap_or_default();
+        let position_in_group = |p: &PathBuf| group_tabs.iter().position(|t| t == p);
+        let own = position_in_group(&path).unwrap_or(0);
         // Closing goes through `request_close_doc` so unsaved changes are confirmed one by one.
         let close_where = |app: &mut Self, keep: &dyn Fn(usize, &super::editor::Doc) -> bool| {
             let targets: Vec<PathBuf> = app.docs.iter().enumerate().filter(|(i, d)| !keep(*i, d)).map(|(_, d)| d.path.clone()).collect();
@@ -263,8 +275,25 @@ impl App {
         };
         match action {
             TabAction::Close => self.request_close_doc(index),
-            TabAction::CloseOthers => close_where(self, &|i, _| i == index),
-            TabAction::CloseRight => close_where(self, &|i, _| i <= index),
+            TabAction::CloseOthers => close_where(self, &|i, d| i == index || position_in_group(&d.path).is_none()),
+            TabAction::CloseRight => close_where(self, &|_, d| position_in_group(&d.path).is_none_or(|p| p <= own)),
+            TabAction::SplitRight | TabAction::SplitDown => {
+                if let Some(group) = self.editors.group_of(&path) {
+                    let side = if action == TabAction::SplitRight { Side::Right } else { Side::Bottom };
+                    self.editors.split(&path, group, side);
+                    self.active = index;
+                }
+            }
+            TabAction::MoveToOther => {
+                if let Some(other) = self.editors.group_of(&path).and_then(|g| self.editors.neighbour(g)) {
+                    self.editors.move_to(&path, other, None);
+                    self.active = index;
+                }
+            }
+            TabAction::Float => {
+                self.editors.float(&path);
+                self.active = index;
+            }
             TabAction::CloseSaved => close_where(self, &|_, d| d.buffer.is_modified()),
             TabAction::CloseAll => close_where(self, &|_, _| false),
             TabAction::Save => self.save_doc(index),
@@ -752,129 +781,335 @@ impl App {
 
     // -------------------------------------------------------------- editor area
 
+    /// The editor area: the groups of the main window (split side by side or stacked), the
+    /// sashes between them, and the drop zones while a tab is dragged.
     fn editor_area(&mut self, ui: &mut Ui, th: &Theme) {
         let c = th.c;
         self.active = self.active.min(self.docs.len() - 1);
+        let paths: Vec<PathBuf> = self.docs.iter().map(|d| d.path.clone()).collect();
+        let active_path = self.docs[self.active].path.clone();
+        self.editors.reconcile(&paths, Some(&active_path));
+        let area = ui.available_rect_before_wrap();
+        let (cells, sashes) = self.editors.rects(area, 6.0);
+        let mut targets = Vec::new();
+        for (group, rect) in cells {
+            let inner = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), |ui| {
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                self.editor_group(ui, th, group, false)
+            });
+            targets.extend(inner.inner);
+        }
+        // Sashes between the groups: drag to resize.
+        for (path, node, sash, side_by_side) in sashes {
+            let response = ui.interact(sash, ui.scope_id().with(("editor-sash", &path)), Sense::drag());
+            ui.painter().rect_filled(sash, 0.0, c.surface_container);
+            if response.hovered() || response.dragged() {
+                let line = if side_by_side { Rect::from_center_size(sash.center(), vec2(2.0, sash.height())) } else { Rect::from_center_size(sash.center(), vec2(sash.width(), 2.0)) };
+                ui.painter().rect_filled(line, 0.0, Theme::alpha(c.primary, 0.7));
+                ui.ctx().set_cursor_icon(if side_by_side { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
+            }
+            if response.dragged() {
+                if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+                    let ratio = if side_by_side { (pointer.x - node.left()) / node.width() } else { (pointer.y - node.top()) / node.height() };
+                    self.editors.set_ratio(&path, ratio);
+                }
+            }
+        }
+        ui.allocate_rect(area, Sense::hover());
+        self.editor_tab_drop(ui, th, &targets);
+    }
+
+    /// While an editor tab is dragged: where it would go (another place in a tab strip, a
+    /// side of a group to split it, the middle of another group, or outside the window for a
+    /// window of its own), and the drop.
+    fn editor_tab_drop(&mut self, ui: &mut Ui, th: &Theme, targets: &[GroupTargets]) {
+        let Some(from) = self.tab_drag else { return };
+        let c = th.c;
+        let Some(path) = self.docs.get(from).map(|d| d.path.clone()) else {
+            self.tab_drag = None;
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.tab_drag = None;
+            return;
+        }
+        let pointer = ctx.pointer_latest_pos();
+        let window = ctx.content_rect();
+        let source = self.editors.group_of(&path);
+        let mut drop: Option<TabDrop> = None;
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("editor-tab-drop")));
+        match pointer {
+            Some(p) if window.shrink(2.0).contains(p) => {
+                for target in targets {
+                    if target.strip.contains(p) {
+                        let index = target.tabs.iter().position(|r| p.x < r.center().x).unwrap_or(target.tabs.len());
+                        let x = target.tabs.get(index).map(|r| r.left()).or(target.tabs.last().map(|r| r.right())).unwrap_or(target.strip.left() + 4.0);
+                        painter.rect_filled(Rect::from_min_max(pos2(x - 1.5, target.strip.top() + 6.0), pos2(x + 1.5, target.strip.bottom())), CornerRadius::same(2), c.primary);
+                        drop = Some(TabDrop::Move(target.group, Some(index)));
+                        break;
+                    }
+                    if target.rect.contains(p) {
+                        let r = target.rect;
+                        let (fx, fy) = ((p.x - r.left()) / r.width(), (p.y - r.top()) / r.height());
+                        let side = if fx < 0.25 { Some(Side::Left) } else if fx > 0.75 { Some(Side::Right) } else if fy < 0.25 { Some(Side::Top) } else if fy > 0.75 { Some(Side::Bottom) } else { None };
+                        let alone = self.editors.group(target.group).is_some_and(|g| g.tabs.len() == 1 && g.tabs[0] == path);
+                        let (zone, label, action) = match side {
+                            Some(_) if alone => break,
+                            Some(Side::Left) => (Rect::from_min_max(r.min, pos2(r.center().x, r.bottom())), "Split left", TabDrop::Split(target.group, Side::Left)),
+                            Some(Side::Right) => (Rect::from_min_max(pos2(r.center().x, r.top()), r.max), "Split right", TabDrop::Split(target.group, Side::Right)),
+                            Some(Side::Top) => (Rect::from_min_max(r.min, pos2(r.right(), r.center().y)), "Split up", TabDrop::Split(target.group, Side::Top)),
+                            Some(Side::Bottom) => (Rect::from_min_max(pos2(r.left(), r.center().y), r.max), "Split down", TabDrop::Split(target.group, Side::Bottom)),
+                            None if source != Some(target.group) => (r, "Move to this group", TabDrop::Move(target.group, None)),
+                            None => break,
+                        };
+                        painter.rect(zone.shrink(4.0), CornerRadius::same(10), Theme::alpha(c.primary_container, 0.55), egui::Stroke::new(2.0, c.primary), egui::StrokeKind::Inside);
+                        painter.text(zone.center(), Align2::CENTER_CENTER, label, egui::FontId::new(14.0, super::theme::medium()), c.on_primary_container);
+                        drop = Some(action);
+                        break;
+                    }
+                }
+            }
+            // Out of the window (or lost by the window while dragging): a window of its own.
+            _ => drop = Some(TabDrop::Float),
+        }
+        // What is dragged follows the pointer.
+        if let Some(p) = pointer {
+            let name = self.docs[from].name.clone();
+            let hint = match drop {
+                Some(TabDrop::Float) => format!("  {name}  ·  new window  "),
+                _ => format!("  {name}  "),
+            };
+            let galley = painter.layout_no_wrap(hint, widgets::label(), c.on_primary);
+            let at = pos2(p.x.min(window.right() - galley.size().x - 30.0), p.y.min(window.bottom() - 30.0));
+            let rect = Rect::from_min_size(at + vec2(14.0, 10.0), galley.size() + vec2(24.0, 10.0));
+            painter.rect_filled(rect, CornerRadius::same(8), c.primary);
+            super::fileicons::paint(&painter, pos2(rect.left() + 12.0, rect.center().y), 13.0, &path, true);
+            painter.galley(pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, c.on_primary);
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        if ctx.input(|i| i.pointer.any_released() || !i.pointer.any_down()) {
+            self.tab_drag = None;
+            match drop {
+                Some(TabDrop::Move(group, index)) => self.editors.move_to(&path, group, index),
+                Some(TabDrop::Split(group, side)) => {
+                    self.editors.split(&path, group, side);
+                }
+                Some(TabDrop::Float) => {
+                    self.editors.float(&path);
+                }
+                None => {}
+            }
+            self.docs[from].request_focus = true;
+            self.active = from;
+        }
+    }
+
+    /// The editor windows: groups of tabs in windows of their own.
+    pub(super) fn floating_editors(&mut self, ctx: &egui::Context) {
+        let th = self.th.clone();
+        let main = ctx.input(|i| i.viewport().outer_rect);
+        for (index, group) in self.editors.floating.clone().into_iter().enumerate() {
+            let Some(info) = self.editors.group(group).cloned() else { continue };
+            let title = info.active.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let origin = main.map(|r| r.center() - vec2(420.0, 300.0)).unwrap_or(pos2(100.0, 100.0)) + vec2(36.0, 36.0) * index as f32;
+            let builder = egui::ViewportBuilder::default()
+                .with_title(format!("{title} — NextIDE"))
+                .with_position(origin)
+                .with_inner_size([860.0, 620.0])
+                .with_min_inner_size([360.0, 240.0])
+                .with_icon(super::toolwin::window_icon());
+            let mut dock = false;
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("nextide-editor-window", group)), builder, |ui, class| {
+                if ui.input(|i| i.viewport().close_requested()) {
+                    dock = true;
+                }
+                let c = th.c;
+                let body = |app: &mut App, ui: &mut Ui| {
+                    // Shortcuts (save, search…) work in an editor window too.
+                    app.shortcuts(ui);
+                    app.editor_group(ui, &th, group, true);
+                };
+                if class == egui::ViewportClass::EmbeddedWindow {
+                    body(self, ui);
+                } else {
+                    egui::CentralPanel::default().frame(Frame::NONE.fill(c.surface).inner_margin(Margin::ZERO)).show(ui, |ui| body(self, ui));
+                }
+            });
+            if dock || self.editor_dock_requested == Some(group) {
+                self.editor_dock_requested = None;
+                self.editors.dock(group);
+            }
+        }
+    }
+
+    /// One group of tabs: its tab strip, the breadcrumb and the editor of its active file.
+    /// Returns where tabs can be dropped on it.
+    fn editor_group(&mut self, ui: &mut Ui, th: &Theme, group: super::editorgroups::GroupId, floating: bool) -> Vec<GroupTargets> {
+        let c = th.c;
+        let Some(info) = self.editors.group(group).cloned() else { return vec![] };
+        let tabs: Vec<usize> = info.tabs.iter().filter_map(|t| self.docs.iter().position(|d| d.path == *t)).collect();
+        let Some(active) = info.active.as_ref().and_then(|a| self.docs.iter().position(|d| d.path == *a)).or(tabs.last().copied()) else { return vec![] };
+        let focused = self.editors.focused == group;
+        let group_rect = ui.max_rect();
+        // A click in a group that is not focused makes its file the active one.
+        if !focused && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| group_rect.contains(p))) && self.tab_drag.is_none() {
+            self.active = active;
+        }
+        let split = self.editors.is_split() || floating || !self.editors.floating.is_empty();
+        let neighbour = self.editors.neighbour(group);
 
         // Tab strip.
-        let strip = Frame::NONE.fill(c.surface_container_low).corner_radius(CornerRadius { nw: widgets::RADIUS_L, ne: widgets::RADIUS_L, sw: 0, se: 0 });
+        let strip = Frame::NONE.fill(c.surface_container_low).corner_radius(if floating { CornerRadius::ZERO } else { CornerRadius { nw: widgets::RADIUS_L, ne: widgets::RADIUS_L, sw: 0, se: 0 } });
         let mut activate = None;
         let mut close = None;
         let mut tab_rects: Vec<Rect> = Vec::new();
         let mut drag_start: Option<usize> = None;
-        let mut drop_target: Option<(usize, usize)> = None;
         let mut tab_action: Option<(usize, TabAction)> = None;
-        strip.show(ui, |ui| {
+        let mut dock = false;
+        let strip_response = strip.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::horizontal().id_salt("tabs").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(4.0);
-                    for (index, doc) in self.docs.iter().enumerate() {
-                        let selected = index == self.active;
-                        let font = widgets::body();
-                        let name_width = ui.painter().layout_no_wrap(doc.name.clone(), font.clone(), c.on_surface).size().x;
-                        let (rect, response) = ui.allocate_exact_size(vec2(34.0 + name_width + 34.0, 38.0), Sense::click_and_drag());
-                        tab_rects.push(rect);
-                        if response.drag_started() {
-                            drag_start = Some(index);
-                        }
-                        if self.tab_drag == Some(index) {
-                            ui.painter().rect_stroke(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, egui::Stroke::new(1.5, c.primary), egui::StrokeKind::Inside);
-                        }
-                        let radius = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
-                        if selected {
-                            ui.painter().rect_filled(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), radius, c.surface);
-                        } else if response.hovered() {
-                            ui.painter().rect_filled(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), radius, th.hover());
-                        }
-                        let fg = if selected { c.on_surface } else { c.on_surface_variant };
-                        let worst = doc.diagnostics.iter().map(|d| d.severity).min();
-                        // The file's icon; problems in the file put a dot on its corner.
-                        let icon_center = pos2(rect.left() + 20.0, rect.center().y + 2.0);
-                        super::fileicons::paint(ui.painter(), icon_center, 15.0, &doc.path, false);
-                        if let Some(dot) = match worst {
-                            Some(Severity::Error) => Some(c.error),
-                            Some(Severity::Warning) => Some(c.warning),
-                            _ => None,
-                        } {
-                            ui.painter().circle(icon_center + vec2(7.0, 6.0), 3.5, dot, egui::Stroke::new(1.5, c.surface_container_low));
-                        }
-                        ui.painter().text(pos2(rect.left() + 34.0, rect.center().y + 2.0), Align2::LEFT_CENTER, &doc.name, font, fg);
-                        if selected {
-                            ui.painter().rect_filled(egui::Rect::from_min_max(pos2(rect.left() + 12.0, rect.bottom() - 3.0), pos2(rect.right() - 12.0, rect.bottom())), CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, c.primary);
-                        }
-                        // Close button, or the unsaved dot.
-                        let close_rect = egui::Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y + 2.0), vec2(20.0, 20.0));
-                        let close_response = ui.interact(close_rect, ui.scope_id().with(("close", index)), Sense::click());
-                        if close_response.hovered() {
-                            ui.painter().circle_filled(close_rect.center(), 10.0, th.pressed());
-                            ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, icons::CLOSE, widgets::icon_font(14.0), c.on_surface);
-                        } else if doc.buffer.is_modified() {
-                            ui.painter().circle_filled(close_rect.center(), 4.0, c.primary);
-                        } else if selected || response.hovered() {
-                            ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, icons::CLOSE, widgets::icon_font(14.0), c.outline);
-                        }
-                        if close_response.clicked() || response.middle_clicked() {
-                            close = Some(index);
-                        } else if response.clicked() {
-                            activate = Some(index);
-                        }
-                        let response = response.on_hover_text(doc.path.display().to_string());
-                        response.context_menu(|ui| {
-                            ui.set_min_width(220.0);
-                            for (glyph, text, action) in [
-                                (icons::CLOSE, "Close", TabAction::Close),
-                                (icons::TAB_CLOSE, "Close others", TabAction::CloseOthers),
-                                (icons::KEYBOARD_ARROW_RIGHT, "Close tabs to the right", TabAction::CloseRight),
-                                (icons::CLOSE_SMALL, "Close saved tabs", TabAction::CloseSaved),
-                                (icons::DELETE_SWEEP, "Close all", TabAction::CloseAll),
-                            ] {
-                                if widgets::menu_item(ui, th, glyph, text, "", true) {
-                                    tab_action = Some((index, action));
+            let buttons = if floating { 34.0 } else { 0.0 };
+            let width = ui.available_width() - buttons;
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(width, 38.0), Layout::left_to_right(Align::Center), |ui| {
+                    egui::ScrollArea::horizontal().id_salt(("tabs", group)).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(4.0);
+                            for &index in &tabs {
+                                let doc = &self.docs[index];
+                                let selected = index == active;
+                                let font = widgets::body();
+                                let name_width = ui.painter().layout_no_wrap(doc.name.clone(), font.clone(), c.on_surface).size().x;
+                                let (rect, response) = ui.allocate_exact_size(vec2(34.0 + name_width + 34.0, 38.0), if floating { Sense::click() } else { Sense::click_and_drag() });
+                                tab_rects.push(rect);
+                                if response.drag_started() {
+                                    drag_start = Some(index);
                                 }
-                            }
-                            ui.separator();
-                            if widgets::menu_item(ui, th, icons::SAVE, "Save", "", doc.buffer.is_modified()) {
-                                tab_action = Some((index, TabAction::Save));
-                            }
-                            if widgets::menu_item(ui, th, icons::ACCOUNT_TREE, "Reveal in explorer", "", true) {
-                                tab_action = Some((index, TabAction::Reveal));
-                            }
-                            if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy path", "", true) {
-                                tab_action = Some((index, TabAction::CopyPath));
+                                // The active tab is scrolled into view when it changes.
+                                if selected {
+                                    let key = egui::Id::unique(("editor-tab-revealed", group));
+                                    if ui.data(|d| d.get_temp::<PathBuf>(key)).as_ref() != Some(&doc.path) {
+                                        response.scroll_to_me(None);
+                                        ui.data_mut(|d| d.insert_temp(key, doc.path.clone()));
+                                    }
+                                }
+                                if self.tab_drag == Some(index) {
+                                    ui.painter().rect_stroke(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, egui::Stroke::new(1.5, c.primary), egui::StrokeKind::Inside);
+                                }
+                                let radius = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
+                                if selected {
+                                    ui.painter().rect_filled(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), radius, c.surface);
+                                } else if response.hovered() {
+                                    ui.painter().rect_filled(rect.shrink2(vec2(1.0, 0.0)).with_min_y(rect.top() + 4.0), radius, th.hover());
+                                }
+                                let fg = if selected { c.on_surface } else { c.on_surface_variant };
+                                let worst = doc.diagnostics.iter().map(|d| d.severity).min();
+                                // The file's icon; problems in the file put a dot on its corner.
+                                let icon_center = pos2(rect.left() + 20.0, rect.center().y + 2.0);
+                                super::fileicons::paint(ui.painter(), icon_center, 15.0, &doc.path, false);
+                                if let Some(dot) = match worst {
+                                    Some(Severity::Error) => Some(c.error),
+                                    Some(Severity::Warning) => Some(c.warning),
+                                    _ => None,
+                                } {
+                                    ui.painter().circle(icon_center + vec2(7.0, 6.0), 3.5, dot, egui::Stroke::new(1.5, c.surface_container_low));
+                                }
+                                ui.painter().text(pos2(rect.left() + 34.0, rect.center().y + 2.0), Align2::LEFT_CENTER, &doc.name, font, fg);
+                                if selected {
+                                    // The group with the focus underlines its tab in the accent colour.
+                                    let underline = if focused || !split { c.primary } else { c.outline };
+                                    ui.painter().rect_filled(egui::Rect::from_min_max(pos2(rect.left() + 12.0, rect.bottom() - 3.0), pos2(rect.right() - 12.0, rect.bottom())), CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, underline);
+                                }
+                                // Close button, or the unsaved dot.
+                                let close_rect = egui::Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y + 2.0), vec2(20.0, 20.0));
+                                let close_response = ui.interact(close_rect, ui.scope_id().with(("close", index)), Sense::click());
+                                if close_response.hovered() {
+                                    ui.painter().circle_filled(close_rect.center(), 10.0, th.pressed());
+                                    ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, icons::CLOSE, widgets::icon_font(14.0), c.on_surface);
+                                } else if doc.buffer.is_modified() {
+                                    ui.painter().circle_filled(close_rect.center(), 4.0, c.primary);
+                                } else if selected || response.hovered() {
+                                    ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, icons::CLOSE, widgets::icon_font(14.0), c.outline);
+                                }
+                                if close_response.clicked() || response.middle_clicked() {
+                                    close = Some(index);
+                                } else if response.clicked() {
+                                    activate = Some(index);
+                                }
+                                let response = response.on_hover_text(doc.path.display().to_string());
+                                response.context_menu(|ui| {
+                                    ui.set_min_width(230.0);
+                                    for (glyph, text, action) in [
+                                        (icons::CLOSE, "Close", TabAction::Close),
+                                        (icons::TAB_CLOSE, "Close others", TabAction::CloseOthers),
+                                        (icons::KEYBOARD_ARROW_RIGHT, "Close tabs to the right", TabAction::CloseRight),
+                                        (icons::CLOSE_SMALL, "Close saved tabs", TabAction::CloseSaved),
+                                        (icons::DELETE_SWEEP, "Close all", TabAction::CloseAll),
+                                    ] {
+                                        if widgets::menu_item(ui, th, glyph, text, "", true) {
+                                            tab_action = Some((index, action));
+                                        }
+                                    }
+                                    ui.separator();
+                                    let alone = tabs.len() == 1;
+                                    if !floating {
+                                        if widgets::menu_item(ui, th, icons::RIGHT_PANEL_OPEN, "Split right", "", !alone) {
+                                            tab_action = Some((index, TabAction::SplitRight));
+                                        }
+                                        if widgets::menu_item(ui, th, icons::DOCK_TO_BOTTOM, "Split down", "", !alone) {
+                                            tab_action = Some((index, TabAction::SplitDown));
+                                        }
+                                        if let Some(_) = neighbour {
+                                            if widgets::menu_item(ui, th, icons::SWAP_HORIZ, "Move to the other group", "", true) {
+                                                tab_action = Some((index, TabAction::MoveToOther));
+                                            }
+                                        }
+                                        if widgets::menu_item(ui, th, icons::OPEN_IN_NEW, "Open in a new window", "", true) {
+                                            tab_action = Some((index, TabAction::Float));
+                                        }
+                                    } else if widgets::menu_item(ui, th, icons::DOCK_TO_BOTTOM, "Dock back into the main window", "", true) {
+                                        dock = true;
+                                    }
+                                    ui.separator();
+                                    if widgets::menu_item(ui, th, icons::SAVE, "Save", "", doc.buffer.is_modified()) {
+                                        tab_action = Some((index, TabAction::Save));
+                                    }
+                                    if widgets::menu_item(ui, th, icons::ACCOUNT_TREE, "Reveal in explorer", "", true) {
+                                        tab_action = Some((index, TabAction::Reveal));
+                                    }
+                                    if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy path", "", true) {
+                                        tab_action = Some((index, TabAction::CopyPath));
+                                    }
+                                });
                             }
                         });
-                    }
-                    // Drag a tab to reorder: a bar shows where it will land.
-                    if let (Some(from), Some(pointer)) = (self.tab_drag, ui.ctx().pointer_latest_pos()) {
-                        let target = tab_rects.iter().position(|r| pointer.x < r.center().x).unwrap_or(tab_rects.len());
-                        let x = tab_rects.get(target).map(|r| r.left()).or(tab_rects.last().map(|r| r.right()));
-                        if let (Some(x), Some(first)) = (x, tab_rects.first()) {
-                            if target != from && target != from + 1 {
-                                ui.painter().rect_filled(egui::Rect::from_min_max(pos2(x - 1.5, first.top() + 6.0), pos2(x + 1.5, first.bottom())), CornerRadius::same(2), c.primary);
-                            }
-                        }
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                        if ui.input(|i| i.pointer.any_released()) {
-                            drop_target = Some((from, target));
-                        }
-                    }
+                    });
                 });
+                if floating {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(4.0);
+                        if widgets::icon_button(ui, th, icons::DOCK_TO_BOTTOM, "Dock back into the main window").clicked() {
+                            dock = true;
+                        }
+                    });
+                }
             });
         });
+        let strip_rect = strip_response.response.rect;
+        if dock {
+            self.editor_dock_requested = Some(group);
+        }
         if let Some(index) = drag_start {
             self.tab_drag = Some(index);
-        }
-        if let Some((from, to)) = drop_target {
-            self.tab_drag = None;
-            self.move_tab(from, to);
         }
         if let Some((index, action)) = tab_action {
             self.tab_action(index, action);
             if self.docs.is_empty() {
-                return;
+                return vec![];
             }
+            return vec![];
         }
         if let Some(index) = activate {
             self.active = index;
@@ -882,14 +1117,13 @@ impl App {
         }
         if let Some(index) = close {
             self.request_close_doc(index);
-            if self.docs.is_empty() {
-                return;
-            }
-            self.active = self.active.min(self.docs.len() - 1);
+            return vec![];
         }
+        let Some(active) = info.active.as_ref().and_then(|a| self.docs.iter().position(|d| d.path == *a)).or(tabs.last().copied()) else { return vec![] };
+        let active = if activate.is_some() { self.active } else { active };
+        let targets = vec![GroupTargets { group, rect: group_rect, strip: strip_rect, tabs: tab_rects }];
 
         // Breadcrumb: project › folders › file › enclosing symbols.
-        let active = self.active;
         let root = self.solution.as_ref().map(|s| s.root.clone());
         let project = self.solution.as_ref().and_then(|s| s.project_for_file(&self.docs[active].path)).map(|p| (p.name.clone(), p.dir().to_path_buf(), p.kind));
         let doc = &mut self.docs[active];
@@ -949,8 +1183,15 @@ impl App {
         let lsp_ready = self.doc_server_usable(active);
         let actions = editor::show(ui, th, &mut self.docs[active], lsp_ready);
         if !actions.is_empty() {
+            // The actions apply to this group's document, focused or not.
+            let before = self.active;
+            self.active = active;
             self.handle_editor_actions(actions);
+            if self.active == active && before < self.docs.len() && !focused {
+                self.active = before;
+            }
         }
+        targets
     }
 
     // ------------------------------------------------------------------ welcome

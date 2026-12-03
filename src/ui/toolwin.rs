@@ -558,7 +558,7 @@ fn floating_id(tool: Tool) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("nextide-tool-window", tool))
 }
 
-fn window_icon() -> std::sync::Arc<egui::IconData> {
+pub(super) fn window_icon() -> std::sync::Arc<egui::IconData> {
     static ICON: std::sync::OnceLock<std::sync::Arc<egui::IconData>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| std::sync::Arc::new(eframe::icon_data::from_png_bytes(super::theme::LOGO_PNG).unwrap_or_default())).clone()
 }

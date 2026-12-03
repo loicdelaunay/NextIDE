@@ -7,6 +7,7 @@ pub mod database;
 pub mod debug;
 pub mod dialogs;
 pub mod editor;
+pub mod editorgroups;
 pub mod explorer;
 pub mod hover;
 pub mod hovercard;

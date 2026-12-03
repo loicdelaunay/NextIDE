@@ -362,6 +362,10 @@ pub struct App {
     pub(super) bottom_height: f32,
     /// Editor tab being dragged to a new position.
     pub(super) tab_drag: Option<usize>,
+    /// Editor splits and editor windows.
+    pub(super) editors: super::editorgroups::EditorLayout,
+    /// An editor window asked to be docked back (its button or tab menu).
+    pub(super) editor_dock_requested: Option<super::editorgroups::GroupId>,
     /// Fonts installed on the machine (scanned on demand for the appearance settings).
     pub(super) system_fonts: Option<Vec<crate::core::fonts::SystemFont>>,
     pub(super) fonts_scanning: bool,
@@ -468,6 +472,8 @@ impl App {
             side_width: db.setting_f32(keys::SIDE_WIDTH, 300.0).clamp(200.0, 700.0),
             bottom_height: db.setting_f32(keys::BOTTOM_HEIGHT, 240.0).clamp(90.0, 900.0),
             tab_drag: None,
+            editors: Default::default(),
+            editor_dock_requested: None,
             system_fonts: None,
             fonts_scanning: false,
             settings_tab: super::dialogs::SettingsTab::Appearance,
