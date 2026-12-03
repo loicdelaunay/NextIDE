@@ -1429,7 +1429,20 @@ impl App {
             self.dialog = match dialog.as_str() {
                 "new" => Some(Dialog::new_project(self)),
                 "settings" => Some(Dialog::Settings(self.settings_tab)),
-                other if other.starts_with("settings-") => Some(Dialog::Settings(SettingsTab::from_id(&other["settings-".len()..]))),
+                other if other.starts_with("settings-") => {
+                    let id = &other["settings-".len()..];
+                    // settings-sdk-rust, settings-sdk-cpp, … open one language of the SDK page.
+                    if let Some(lang) = id.strip_prefix("sdk-") {
+                        self.sdk.lang = match lang {
+                            "cpp" | "c" => super::app::SdkLang::Toolchain(Toolchain::Cpp),
+                            "rust" => super::app::SdkLang::Toolchain(Toolchain::Rust),
+                            "go" => super::app::SdkLang::Toolchain(Toolchain::Go),
+                            "node" | "js" | "javascript" => super::app::SdkLang::Toolchain(Toolchain::Node),
+                            _ => super::app::SdkLang::Dotnet,
+                        };
+                    }
+                    Some(Dialog::Settings(SettingsTab::from_id(id.split('-').next().unwrap_or(id))))
+                }
                 "resources" => Some(Dialog::resources(&self.missing)),
                 _ => None,
             };
