@@ -117,7 +117,7 @@ pub const RUST: &[(&str, &str, &str)] = &[
     ("fn", "Declares a function or method; `fn(i32) -> i32` is a function pointer type.", "fn add(a: i32, b: i32) -> i32 {\n    a + b\n}"),
     ("for", "Iterates over anything that implements `IntoIterator`; also `for<'a>` higher-ranked bounds.", "for (i, item) in items.iter().enumerate() {\n    println!(\"{i}: {item}\");\n}"),
     ("if", "Conditional expression; it returns a value, and `if let` matches a pattern.", "let label = if count == 1 { \"item\" } else { \"items\" };"),
-    ("impl", "Implements methods or a trait for a type; `impl Trait` in argument or return position means \"some type implementing Trait\".", "impl Display for Point {\n    fn fmt(&self, f: &mut Formatter) -> fmt::Result { write!(f, \"({}, {})\", self.x, self.y) }\n}"),
+    ("impl", "Implements methods or a trait for a type; `impl Trait` in argument or return position means \"some type implementing Trait\".", "impl Display for Point {\n    fn fmt(&self, f: &mut Formatter) -> fmt::Result {\n        write!(f, \"({}, {})\", self.x, self.y)\n    }\n}"),
     ("in", "Separates the pattern from the iterator in a `for` loop.", "for x in 0..10 { }"),
     ("let", "Binds a value to a pattern; bindings are immutable unless declared `mut`.", "let (x, y) = point;\nlet mut total = 0;"),
     ("loop", "An infinite loop, exited with `break` (which can return a value).", "loop {\n    if ready() { break; }\n}"),

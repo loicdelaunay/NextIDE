@@ -79,7 +79,12 @@ fn inline_job(th: &Theme, inline: &Inline, width: f32, color: Color32) -> Layout
             Style::Code => TextFormat { font_id: widgets::mono(12.0), color: c.tertiary, background: c.surface_container_highest, ..body.clone() },
             Style::Link => TextFormat { color: c.primary, underline: Stroke::new(1.0, c.primary), ..body.clone() },
         };
-        job.append(text, 0.0, format);
+        if *style == Style::Code {
+            // A little air around the chip, inside its background.
+            job.append(&format!("\u{2009}{text}\u{2009}"), if job.text.ends_with(' ') { 2.0 } else { 0.0 }, format);
+        } else {
+            job.append(text, 0.0, format);
+        }
     }
     job
 }
