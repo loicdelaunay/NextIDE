@@ -214,6 +214,24 @@ impl AiConfig {
     }
 }
 
+impl AiConfig {
+    /// One chat request: instructions and a message, the whole answer back.
+    pub fn chat(&self, system: &str, user: &str, max_tokens: u32, timeout: Duration) -> Res<String> {
+        let body = json!({
+            "model": self.model,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user },
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0.1,
+            "stream": false,
+        });
+        let value = self.send("chat/completions", Some(body), timeout)?;
+        Ok(value.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_string())
+    }
+}
+
 const EXPLAIN_INSTRUCTIONS: &str = "You explain code inside an IDE documentation popup. Explain what the requested symbol or keyword is and does \
 in this code, its parameters and return value when relevant, and one pitfall or tip if useful. At most 6 short sentences or bullets of Markdown, \
 inline code in backticks, no headings, no introduction, no repetition of the whole code.";

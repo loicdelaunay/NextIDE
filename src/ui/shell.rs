@@ -488,6 +488,8 @@ impl App {
                 ("sdk", icons::DEPLOYED_CODE, "SDKs & tools", true),
                 ("ai", icons::AUTO_AWESOME, "AI assistance", true),
                 ("nuget", icons::PACKAGE_2, "NuGet packages", has_solution),
+                ("security", icons::SHIELD, "Check for vulnerabilities (CVE)", has_solution),
+                ("security-ai", icons::AUTO_AWESOME, "Security review with AI", has_solution),
                 ("reindex", icons::DATABASE, "Rebuild the code index", has_solution),
                 ("restart-lsp", icons::RESTART_ALT, "Restart the language server", has_solution),
                 ("update", icons::SYSTEM_UPDATE_ALT, "Check for updates…", true),
@@ -517,6 +519,12 @@ impl App {
                 self.side = Side::NuGet;
                 self.side_open = true;
             }
+            Some("security") => {
+                self.bottom = Bottom::Security;
+                self.bottom_open = true;
+                self.check_security();
+            }
+            Some("security-ai") => self.review_security(None),
             Some("reindex") => self.reindex(),
             Some("restart-lsp") => self.restart_language_server(),
             Some("update") => self.check_for_updates(true),
@@ -717,6 +725,7 @@ impl App {
                 (Bottom::Debug, icons::BUG_REPORT, "Debug", None),
                 (Bottom::Usages, icons::MANAGE_SEARCH, "Usages", (!self.usages.1.is_empty()).then_some((self.usages.1.len(), th.c.primary))),
                 (Bottom::Tests, icons::SCIENCE, "Tests", self.tests_badge(th)),
+                (Bottom::Security, icons::SHIELD, "CVE", self.security_badge(th)),
                 (Bottom::Tools, icons::TERMINAL, "Tools", None),
             ] {
                 if widgets::tab(ui, th, Some(glyph), text, badge, self.bottom == tab).clicked() {
@@ -1485,6 +1494,7 @@ impl App {
                 "usages" => Bottom::Usages,
                 "tools" => Bottom::Tools,
                 "tests" => Bottom::Tests,
+                "cve" | "security" => Bottom::Security,
                 _ => Bottom::Problems,
             };
         }
@@ -1540,6 +1550,10 @@ impl App {
         if self.startup.tests && self.tests.scanning == 0 && !self.tests.cases.is_empty() && now - started > 0.3 {
             self.startup.tests = false;
             self.run_tests(vec![]);
+        }
+        if self.startup.review && now - started > 0.5 {
+            self.startup.review = false;
+            self.review_security(None);
         }
         if self.startup.build && now - started > 0.3 {
             self.startup.build = false;

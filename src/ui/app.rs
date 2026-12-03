@@ -42,6 +42,7 @@ pub enum Bottom {
     Debug,
     Tools,
     Tests,
+    Security,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +95,11 @@ pub enum Msg {
     TestEvent(crate::core::unittest::Event),
     TestOutput(String, bool),
     TestsFinished { cancelled: bool, error: Option<String> },
+    /// Security: the packages of the solution and the rules' findings, then OSV's answer.
+    SecurityInventory { dependencies: Vec<crate::core::audit::Dependency>, notes: Vec<String>, rules: Vec<crate::core::codescan::CodeFinding> },
+    SecurityProgress(usize, usize),
+    SecurityChecked(Result<Vec<crate::core::audit::Vulnerability>, String>),
+    SecurityReview { findings: Result<Vec<crate::core::codescan::CodeFinding>, String>, done: usize, total: usize, last: bool },
 }
 
 /// Where the self-update stands.
@@ -286,6 +292,8 @@ pub struct Startup {
     pub breakpoints: Vec<usize>,
     /// Run every unit test once they are found (scenario of `--tests`).
     pub tests: bool,
+    /// Start the AI security review (scenario of `--review`).
+    pub review: bool,
     pub light: bool,
     pub seed: Option<String>,
     pub theme: Option<String>,
@@ -371,6 +379,8 @@ pub struct App {
     pub(super) drag_out: Option<Vec<PathBuf>>,
     /// The unit tests of the solution (Tests tool window).
     pub(super) tests: super::unittests::TestsState,
+    /// Vulnerabilities of the packages and security findings in the code (CVE tool window).
+    pub(super) security: super::security::SecurityState,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
 }
@@ -455,6 +465,7 @@ impl App {
             screenshot_done: Arc::new(AtomicBool::new(false)),
             drag_out: None,
             tests: Default::default(),
+            security: Default::default(),
             pending_open: None,
             startup: startup.clone(),
             paths,
@@ -736,6 +747,10 @@ impl App {
             cancel.cancel();
         }
         self.tests = Default::default();
+        for cancel in [self.security.scanning.take(), self.security.reviewing.take()].into_iter().flatten() {
+            cancel.cancel();
+        }
+        self.security = Default::default();
     }
 
     pub(super) fn save_session(&mut self) {
@@ -2093,6 +2108,10 @@ impl App {
                     self.tests.output.push((line, is_error));
                 }
                 Msg::TestsFinished { cancelled, error } => self.on_tests_finished(cancelled, error),
+                Msg::SecurityInventory { dependencies, notes, rules } => self.on_security_inventory(dependencies, notes, rules),
+                Msg::SecurityProgress(done, total) => self.security.progress = Some((done, total)),
+                Msg::SecurityChecked(result) => self.on_security_checked(result),
+                Msg::SecurityReview { findings, done, total, last } => self.on_security_review(findings, done, total, last),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;

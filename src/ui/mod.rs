@@ -13,6 +13,7 @@ pub mod keymap;
 pub mod network;
 pub mod osdrag;
 pub mod panels;
+pub mod security;
 pub mod servers;
 pub mod shell;
 pub mod theme;

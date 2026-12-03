@@ -2,8 +2,10 @@
 //! code index, syntax highlighting and the language-server client.
 
 pub mod ai;
+pub mod audit;
 pub mod buffer;
 pub mod build;
+pub mod codescan;
 pub mod dap;
 pub mod db;
 pub mod docs;

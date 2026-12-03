@@ -1201,6 +1201,7 @@ impl App {
             Bottom::Usages => self.usages_panel(ui),
             Bottom::Debug => self.debug_panel(ui),
             Bottom::Tests => self.tests_panel(ui),
+            Bottom::Security => self.security_panel(ui),
         }
     }
 }
