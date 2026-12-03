@@ -21,6 +21,7 @@ pub mod syntax;
 pub mod textrender;
 pub mod templates;
 pub mod toolchain;
+pub mod unittest;
 pub mod update;
 
 /// Errors are reported to the user as text; a plain string keeps every layer simple.

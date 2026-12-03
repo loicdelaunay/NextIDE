@@ -399,7 +399,7 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
 
 /// Resolves a step to a process: npm goes through node, everything else is looked up on
 /// the toolchain PATH (managed installations first).
-fn step_process(paths: &WorkspacePaths, step: &Step, cwd: &Path) -> Res<ProcessSpec> {
+pub(crate) fn step_process(paths: &WorkspacePaths, step: &Step, cwd: &Path) -> Res<ProcessSpec> {
     let env = toolchain::environment(paths);
     let mut spec = if step.program == "npm" {
         toolchain::npm_command(&env).ok_or("npm was not found. Install Node.js from Settings > SDKs > JavaScript.")?
