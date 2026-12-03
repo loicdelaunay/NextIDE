@@ -414,6 +414,9 @@ struct Shared {
     diagnostic_sources: Mutex<Vec<String>>,
     pulls: Mutex<HashMap<i64, (PathBuf, String)>>,
     next_id: AtomicI64,
+    /// Settings by section (`python`, `json`…): answers `workspace/configuration`, and is sent
+    /// with `workspace/didChangeConfiguration` once initialized.
+    settings: Value,
 }
 
 impl Shared {
@@ -453,6 +456,8 @@ pub struct LspLaunch<'a> {
     pub workspace: Workspace<'a>,
     /// Server-specific `initializationOptions` (null when none).
     pub init_options: &'a Value,
+    /// Settings by section, for servers that ask for them (null when none).
+    pub settings: &'a Value,
 }
 
 /// What the server is told to load once initialized.
@@ -485,6 +490,7 @@ impl LspClient {
             diagnostic_sources: Mutex::new(Vec::new()),
             pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
+            settings: launch.settings.clone(),
         });
 
         // Handshake: `initialize` is id 1; everything else waits in the outbox.
@@ -724,6 +730,15 @@ pub(crate) fn read_message(reader: &mut impl BufRead) -> Option<Value> {
     serde_json::from_slice(&body).ok().or(Some(Value::Null))
 }
 
+/// The value of a dotted section (`python.analysis`) of the settings; null when absent, and
+/// the whole settings for an empty section.
+fn setting_section(settings: &Value, section: &str) -> Value {
+    if section.is_empty() {
+        return settings.clone();
+    }
+    section.split('.').try_fold(settings, |value, key| value.get(key)).cloned().unwrap_or(Value::Null)
+}
+
 /// Handles one message from the server; returns the events it produces for the UI.
 fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEvent> {
     let id = message.get("id");
@@ -749,8 +764,8 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                     Value::Null
                 }
                 "workspace/configuration" => {
-                    let count = params.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
-                    Value::Array(vec![Value::Null; count])
+                    let items = params.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+                    Value::Array(items.iter().map(|item| setting_section(&shared.settings, item.get("section").and_then(Value::as_str).unwrap_or(""))).collect())
                 }
                 "workspace/diagnostic/refresh" => {
                     events.push(LspEvent::RefreshDiagnostics);
@@ -786,6 +801,9 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                     }
                 }
                 shared.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+                if !shared.settings.is_null() {
+                    shared.write(&json!({ "jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": { "settings": shared.settings } }));
+                }
                 if !open_message.is_null() {
                     shared.write(open_message);
                 }
@@ -959,7 +977,11 @@ mod tests {
             diagnostic_sources: Mutex::new(vec![]),
             pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
+            settings: json!({ "python": { "pythonPath": "/venv/bin/python", "analysis": { "autoSearchPaths": true } } }),
         };
+        assert_eq!(setting_section(&shared.settings, "python.analysis"), json!({ "autoSearchPaths": true }));
+        assert_eq!(setting_section(&shared.settings, "python.pythonPath"), json!("/venv/bin/python"));
+        assert_eq!(setting_section(&shared.settings, "missing.section"), Value::Null);
         let open = json!({ "jsonrpc": "2.0", "method": "solution/open", "params": {} });
 
         // A refused initialize is a stop, with the reason; the queue stays held.

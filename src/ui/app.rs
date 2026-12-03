@@ -89,6 +89,11 @@ pub enum Msg {
     ChatDone { generation: u64, error: Option<String> },
     /// Code Vision hints of a file, for a version of its buffer.
     CodeVision { path: PathBuf, version: u64, lenses: Vec<crate::core::codevision::Lens> },
+    /// Database tool window: a schema read, a page of rows, a console run, files found.
+    DbSchema(PathBuf, Result<crate::core::sqlite::Schema, String>),
+    DbPage(u64, Result<crate::core::sqlite::QueryResult, String>),
+    DbScript { generation: u64, path: PathBuf, changed: bool, result: Result<Vec<crate::core::sqlite::QueryResult>, String> },
+    DbFound(Vec<PathBuf>),
 }
 
 /// Where the self-update stands.
@@ -378,6 +383,7 @@ pub struct App {
     pub(super) vision_busy: bool,
     /// Usages, definitions or Code Vision results listed next to the pointer.
     pub(super) usages_popup: Option<super::usagespopup::UsagesPopup>,
+    pub(super) database: super::database::DatabaseView,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
 }
@@ -398,6 +404,8 @@ impl App {
         let load_font = |key: &str| db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
+        let suffix = db.setting(keys::COMPLETION_SUFFIX).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::completion::Options::ALL_ON.to_bits());
+        super::editor::COMPLETION_SUFFIX.store(suffix, std::sync::atomic::Ordering::Relaxed);
         super::editor::HOVER_DELAY_MS.store(db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600), std::sync::atomic::Ordering::Relaxed);
         theme::install_fonts(ctx, load_font(keys::UI_FONT), load_font(keys::EDITOR_FONT));
         th.apply(ctx);
@@ -476,6 +484,7 @@ impl App {
             chat: Default::default(),
             vision_busy: false,
             usages_popup: None,
+            database: Default::default(),
             pending_open: None,
             startup: startup.clone(),
             paths,
@@ -850,6 +859,11 @@ impl App {
             self.docs[index].request_focus = true;
             return true;
         }
+        // SQLite files open in the Database tool window.
+        if crate::core::sqlite::is_database(path) {
+            self.open_database(path);
+            return true;
+        }
         match Doc::open(path) {
             Ok(mut doc) => {
                 doc.breakpoints = self.breakpoints.get(path).cloned().unwrap_or_default();
@@ -1055,6 +1069,7 @@ impl App {
             root: &solution.root,
             folders: &[],
             init_options: &serde_json::Value::Null,
+            settings: &serde_json::Value::Null,
             workspace: if is_solution_file { lsp::Workspace::Solution(&solution.path) } else { lsp::Workspace::Projects(&projects) },
         };
         match LspClient::start(launch, move || ctx.request_repaint()) {
@@ -1105,7 +1120,7 @@ impl App {
     }
 
     /// Keeps the servers in step with the editors: debounced sync, then diagnostics. Data files
-    /// (JSON, YAML, TOML) are checked by the parser instead.
+    /// (JSON, YAML, TOML) are checked by the parser too (JSON also by its server, when installed).
     fn pump_documents(&mut self, now: f64) {
         for index in 0..self.docs.len() {
             let doc = &self.docs[index];
@@ -1113,18 +1128,16 @@ impl App {
                 continue;
             }
             let idle = now - doc.last_edit_time;
-            if doc.language.is_data() {
-                if doc.diagnostics_pulled_version != Some(doc.buffer.version) {
-                    if idle > 0.4 {
-                        let doc = &mut self.docs[index];
-                        doc.check_syntax();
-                        doc.diagnostics_pulled_version = Some(doc.buffer.version);
-                    } else {
-                        self.ctx.request_repaint_after_secs(0.15);
-                    }
+            if doc.language.is_data() && doc.syntax_checked != Some(doc.buffer.version) {
+                if idle > 0.4 {
+                    let doc = &mut self.docs[index];
+                    doc.check_syntax();
+                    doc.syntax_checked = Some(doc.buffer.version);
+                } else {
+                    self.ctx.request_repaint_after_secs(0.15);
                 }
-                continue;
             }
+            let doc = &self.docs[index];
             let Some(kind) = ServerKind::for_language(doc.language) else { continue };
             let usable = match kind {
                 ServerKind::CSharp => self.lsp.is_some() && self.lsp_state != LspState::Starting,
@@ -1163,6 +1176,7 @@ impl App {
                 EditorAction::Format => self.format_doc(index, false),
                 EditorAction::RunTests { ids } => self.run_tests(ids),
                 EditorAction::AskAi { command } => self.ask_ai(command),
+                EditorAction::RunSql { sql } => self.run_sql_in_console(sql),
                 EditorAction::ShowLocations { title, targets } => self.show_locations(title, targets),
                 EditorAction::ToggleBreakpoint { line } => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
@@ -2021,6 +2035,10 @@ impl App {
                     self.sdk.installs.insert(key, progress);
                 }
                 Msg::Toolchains(statuses) => self.on_toolchains(statuses),
+                Msg::DbSchema(path, result) => self.on_database_schema(path, result),
+                Msg::DbPage(generation, result) => self.on_database_page(generation, result),
+                Msg::DbScript { generation, path, changed, result } => self.on_database_script(generation, path, changed, result),
+                Msg::DbFound(found) => self.database.found = Some(found),
                 Msg::ToolchainInstalled(component, result) => self.on_component_installed(component, result),
                 Msg::InstallDone(key, result) => {
                     self.sdk.installs.remove(&key);

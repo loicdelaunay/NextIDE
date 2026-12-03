@@ -36,6 +36,7 @@ pub fn tool_icon(tool: Tool) -> &'static str {
         Tool::Tests => icons::SCIENCE,
         Tool::Security => icons::SHIELD,
         Tool::Tools => icons::TERMINAL,
+        Tool::Database => icons::DATABASE,
     }
 }
 
@@ -152,6 +153,7 @@ impl App {
             Tool::Debug => self.debug_panel(ui),
             Tool::Tests => self.tests_panel(ui),
             Tool::Security => self.security_panel(ui),
+            Tool::Database => self.database_panel(ui),
         }
     }
 
@@ -371,6 +373,14 @@ impl App {
                             let response = widgets::tab(ui, th, Some(tool_icon(tool)), tool.title(), badge, shown == Some(tool));
                             if response.clicked() {
                                 actions.push(ToolAction::Show(tool));
+                            }
+                            // The tab shown is scrolled into view when it changes (many tabs overflow).
+                            if shown == Some(tool) {
+                                let key = egui::Id::unique("bottom-tool-tabs-revealed");
+                                if ui.data(|d| d.get_temp::<Tool>(key)) != Some(tool) {
+                                    response.scroll_to_me(None);
+                                    ui.data_mut(|d| d.insert_temp(key, tool));
+                                }
                             }
                             self.tool_handle(ui, th, tool, &response, &mut actions);
                         }

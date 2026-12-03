@@ -23,6 +23,8 @@ pub enum Language {
     Tsx,
     C,
     Cpp,
+    Python,
+    Sql,
     Plain,
 }
 
@@ -50,6 +52,8 @@ impl Language {
             "tsx" => Self::Tsx,
             "c" => Self::C,
             "cpp" | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "inl" | "ixx" | "cppm" | "tpp" => Self::Cpp,
+            "py" | "pyw" | "pyi" => Self::Python,
+            "sql" | "ddl" | "dml" | "psql" | "pgsql" => Self::Sql,
             _ => Self::Plain,
         }
     }
@@ -68,6 +72,8 @@ impl Language {
             Self::Tsx => "TSX",
             Self::C => "C",
             Self::Cpp => "C++",
+            Self::Python => "Python",
+            Self::Sql => "SQL",
             Self::Plain => "Plain text",
         }
     }
@@ -75,7 +81,8 @@ impl Language {
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
             Self::CSharp | Self::Json | Self::Rust | Self::Go | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp => Some("//"),
-            Self::Yaml | Self::Toml => Some("#"),
+            Self::Yaml | Self::Toml | Self::Python => Some("#"),
+            Self::Sql => Some("--"),
             Self::Xml | Self::Plain => None,
         }
     }
@@ -126,6 +133,13 @@ impl Language {
                 "throw", "true", "try", "typedef", "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "while",
                 "std", "string", "vector", "size_t",
             ],
+            Self::Python => &[
+                "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
+                "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
+                "return", "try", "while", "with", "yield", "match", "case", "self", "cls", "print", "len", "range", "enumerate", "zip", "list",
+                "dict", "set", "tuple", "str", "int", "float", "bool", "bytes", "isinstance", "super", "open", "sorted", "__init__", "__name__",
+            ],
+            Self::Sql => SQL_KEYWORDS,
             Self::Yaml => &["true", "false", "null"],
             Self::Toml => &["true", "false"],
             Self::Json | Self::Xml | Self::Plain => &[],
@@ -188,6 +202,20 @@ const CSHARP_EXTRA: &str = r#"
 (attribute name: (identifier) @attribute)
 (parameter name: (identifier) @variable.parameter)
 (property_declaration name: (identifier) @property)
+"#;
+
+/// Additions to the stock Python query: definitions, parameters, decorators, `self`.
+const PYTHON_EXTRA: &str = r#"
+(function_definition name: (identifier) @function)
+(class_definition name: (identifier) @type)
+(parameters (identifier) @variable.parameter)
+(default_parameter name: (identifier) @variable.parameter)
+(typed_parameter (identifier) @variable.parameter)
+(typed_default_parameter name: (identifier) @variable.parameter)
+(decorator (identifier) @attribute)
+(decorator (attribute attribute: (identifier) @attribute))
+((identifier) @variable.builtin (#match? @variable.builtin "^(self|cls)$"))
+(type (identifier) @type)
 "#;
 
 /// The stock XML query only covers DTDs; this one colours elements and attributes.
@@ -254,11 +282,12 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
                 tree_sitter_cpp::LANGUAGE.into(),
                 &[join(&[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY]), tree_sitter_cpp::HIGHLIGHT_QUERY.to_string()],
             ),
-            Language::Plain => None,
+            Language::Python => build(tree_sitter_python::LANGUAGE.into(), &[format!("{}\n{PYTHON_EXTRA}", tree_sitter_python::HIGHLIGHTS_QUERY), tree_sitter_python::HIGHLIGHTS_QUERY.to_string()]),
+            Language::Sql | Language::Plain => None,
         }
     }
 
-    const ALL: [Language; 12] = [
+    const ALL: [Language; 13] = [
         Language::CSharp,
         Language::Json,
         Language::Xml,
@@ -271,9 +300,10 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
         Language::Tsx,
         Language::C,
         Language::Cpp,
+        Language::Python,
     ];
     // Queries are compiled lazily, one language at a time, the first time it is needed.
-    static CELLS: [OnceLock<Option<Grammar>>; 12] = [const { OnceLock::new() }; 12];
+    static CELLS: [OnceLock<Option<Grammar>>; 13] = [const { OnceLock::new() }; 13];
     let slot = ALL.iter().position(|l| *l == language)?;
     CELLS[slot].get_or_init(|| load(language)).as_ref()
 }
@@ -281,7 +311,8 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
 /// Incremental parse state of one open document.
 pub struct Syntax {
     pub language: Language,
-    grammar: &'static Grammar,
+    /// None for the languages coloured by a lexer (SQL).
+    grammar: Option<&'static Grammar>,
     parser: Parser,
     tree: Option<Tree>,
 }
@@ -303,10 +334,13 @@ fn parse_rope(parser: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tr
 
 impl Syntax {
     pub fn new(language: Language) -> Option<Self> {
+        if language == Language::Sql {
+            return Some(Self { language, grammar: None, parser: Parser::new(), tree: None });
+        }
         let grammar = grammar(language)?;
         let mut parser = Parser::new();
         parser.set_language(&grammar.language).ok()?;
-        Some(Self { language, grammar, parser, tree: None })
+        Some(Self { language, grammar: Some(grammar), parser, tree: None })
     }
 
     /// Tells the tree about an edit; call before `reparse`.
@@ -318,15 +352,18 @@ impl Syntax {
 
     /// Re-parses, reusing every subtree that the recorded edits did not touch.
     pub fn reparse(&mut self, rope: &Rope) {
-        self.tree = parse_rope(&mut self.parser, rope, self.tree.as_ref());
+        if self.grammar.is_some() {
+            self.tree = parse_rope(&mut self.parser, rope, self.tree.as_ref());
+        }
     }
 
     pub fn has_tree(&self) -> bool {
-        self.tree.is_some()
+        self.tree.is_some() || self.grammar.is_none()
     }
 
     /// Highlight spans intersecting `bytes`, sorted by start, non-overlapping.
     pub fn highlights(&self, rope: &Rope, bytes: Range<usize>) -> Vec<(Range<usize>, Token)> {
+        let Some(grammar) = self.grammar else { return sql_highlights(rope, bytes) };
         let Some(tree) = &self.tree else { return vec![] };
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(bytes.clone());
@@ -335,13 +372,13 @@ impl Syntax {
             let end = range.end.min(rope.len_bytes());
             rope.byte_slice(range.start.min(end)..end).chunks().map(|chunk: &str| chunk.as_bytes())
         };
-        let mut captures = cursor.captures(&self.grammar.query, tree.root_node(), provider);
+        let mut captures = cursor.captures(&grammar.query, tree.root_node(), provider);
 
         // Later patterns are more specific than earlier ones: they override on the same span.
         let mut spans: Vec<(Range<usize>, Token, usize)> = Vec::new();
         while let Some((matched, index)) = StreamingIterator::next(&mut captures) {
             let capture = matched.captures()[*index];
-            let Some(token) = self.grammar.tokens[capture.index as usize] else { continue };
+            let Some(token) = grammar.tokens[capture.index as usize] else { continue };
             let range = capture.node.byte_range();
             if range.end <= bytes.start || range.start >= bytes.end || range.is_empty() {
                 continue;
@@ -385,6 +422,9 @@ impl Syntax {
     pub fn symbols(&self, rope: &Rope) -> Vec<Symbol> {
         if self.language.is_data() || self.language == Language::Xml {
             return vec![];
+        }
+        if self.language == Language::Sql {
+            return sql_symbols(&rope.to_string());
         }
         let Some(tree) = &self.tree else { return vec![] };
         let text = rope.to_string();
@@ -532,6 +572,8 @@ fn is_scope(kind: &str) -> bool {
             | "for_range_loop" | "lambda_expression" | "union_specifier" | "linkage_specification" | "macro_definition" | "union_item"
             | "func_literal" | "expression_switch_statement" | "type_switch_statement" | "select_statement" | "expression_case"
             | "type_case" | "communication_case" | "default_case" | "for_of_statement" | "switch_case" | "catch_clause_js"
+            // Python
+            | "class_definition" | "with_statement" | "elif_clause" | "except_clause" | "match_statement" | "case_clause"
             // Data files: multi-line keys
             | "pair" | "block_mapping_pair" | "element" | "table" | "table_array_element"
     )
@@ -541,6 +583,9 @@ fn is_scope(kind: &str) -> bool {
 pub fn extract_symbols(language: Language, source: &str) -> Vec<Symbol> {
     if language.is_data() || matches!(language, Language::Xml | Language::Plain) {
         return vec![];
+    }
+    if language == Language::Sql {
+        return sql_symbols(source);
     }
     let Some(grammar) = grammar(language) else { return vec![] };
     let mut parser = Parser::new();
@@ -621,6 +666,7 @@ fn walk_declarations(language: Language, node: Node, source: &[u8], containers: 
             Language::Go => visit_go(child, source),
             Language::JavaScript | Language::TypeScript | Language::Tsx => visit_script(child, source, in_type, depth),
             Language::C | Language::Cpp => visit_c(child, source, in_type),
+            Language::Python => visit_python(child, source, in_type, depth),
             _ => Visit::Skip,
         };
         let symbol = |name: &str, at: tree_sitter::Point, kind: SymbolKind, container: &str| Symbol {
@@ -842,6 +888,157 @@ fn visit_c<'t>(node: Node<'t>, source: &[u8], in_type: bool) -> Visit<'t> {
         | "preproc_ifdef" | "preproc_else" | "preproc_elif" | "export_declaration" => Visit::Descend,
         _ => Visit::Skip,
     }
+}
+
+fn visit_python<'t>(node: Node<'t>, source: &[u8], in_type: bool, depth: usize) -> Visit<'t> {
+    match node.kind() {
+        "function_definition" => match field(node, "name") {
+            Some(name) if in_type && text_of(name, source) == "__init__" => Visit::Symbol { kind: SymbolKind::Constructor, name, body: None, members_are_methods: false },
+            Some(name) => Visit::Symbol { kind: if in_type { SymbolKind::Method } else { SymbolKind::Function }, name, body: None, members_are_methods: false },
+            None => Visit::Skip,
+        },
+        "class_definition" => symbol_visit(node, SymbolKind::Class, field(node, "body"), true),
+        "decorated_definition" => Visit::Descend,
+        // `NAME = …` at module level (constants) or in a class body (fields).
+        "expression_statement" if in_type || depth == 0 => {
+            let Some(assignment) = node.named_child(0).filter(|n| n.kind() == "assignment") else { return Visit::Skip };
+            let Some(left) = field(assignment, "left").filter(|n| n.kind() == "identifier") else { return Visit::Skip };
+            let name = text_of(left, source);
+            if in_type {
+                Visit::Many { kind: SymbolKind::Field, names: vec![left] }
+            } else if name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && name.chars().any(|c| c.is_ascii_uppercase()) {
+                Visit::Many { kind: SymbolKind::Constant, names: vec![left] }
+            } else {
+                Visit::Skip
+            }
+        }
+        _ => Visit::Skip,
+    }
+}
+
+// ------------------------------------------------------------------------------ SQL
+
+/// SQL keywords (any dialect), lower case: highlighted and offered by the local completion.
+pub const SQL_KEYWORDS: &[&str] = &[
+    "select", "from", "where", "and", "or", "not", "in", "is", "null", "like", "glob", "between", "exists", "as", "distinct", "all", "order", "by",
+    "group", "having", "limit", "offset", "asc", "desc", "insert", "into", "values", "update", "set", "delete", "create", "table", "view", "index",
+    "unique", "trigger", "drop", "alter", "add", "column", "rename", "to", "primary", "key", "foreign", "references", "default", "check",
+    "constraint", "join", "inner", "left", "right", "full", "outer", "cross", "natural", "on", "using", "union", "intersect", "except", "case",
+    "when", "then", "else", "end", "begin", "commit", "rollback", "transaction", "savepoint", "release", "if", "with", "recursive", "returning",
+    "conflict", "replace", "ignore", "abort", "fail", "autoincrement", "collate", "nocase", "pragma", "vacuum", "analyze", "attach", "detach",
+    "database", "explain", "query", "plan", "temp", "temporary", "virtual", "without", "rowid", "strict", "cascade", "restrict", "action", "no",
+    "deferrable", "initially", "deferred", "immediate", "exclusive", "before", "after", "instead", "of", "for", "each", "row", "true", "false",
+    "integer", "int", "real", "text", "blob", "numeric", "varchar", "char", "boolean", "date", "datetime", "timestamp", "float", "double",
+    "decimal", "bigint", "smallint", "count", "sum", "avg", "min", "max", "coalesce", "ifnull", "nullif", "cast", "upsert", "do", "nothing",
+    "over", "partition", "window", "filter", "range", "rows", "unbounded", "preceding", "following", "current", "materialized", "generated",
+    "always", "stored", "schema", "grant", "revoke", "truncate", "procedure", "function", "returns", "declare", "go", "top", "identity", "serial",
+];
+
+/// Colours SQL with a small lexer: keywords, strings, numbers, comments, quoted identifiers,
+/// parameters and operators. Lexes from the start of the file, so block comments and strings
+/// opened above the visible window keep their colour (from 256 KB before the window on).
+fn sql_highlights(rope: &Rope, bytes: Range<usize>) -> Vec<(Range<usize>, Token)> {
+    let end = bytes.end.min(rope.len_bytes());
+    let from = rope.line_to_byte(rope.byte_to_line(bytes.start.min(end).saturating_sub(256 * 1024)));
+    let text = rope.byte_slice(from..end).to_string();
+    sql_tokens(&text).into_iter().map(|(range, token)| (range.start + from..range.end + from, token)).filter(|(range, _)| range.end > bytes.start && range.start < bytes.end).collect()
+}
+
+pub fn sql_tokens(text: &str) -> Vec<(Range<usize>, Token)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let quoted = |i: usize, quote: u8| {
+        let mut j = i + 1;
+        while j < bytes.len() {
+            if bytes[j] == quote {
+                if bytes.get(j + 1) == Some(&quote) {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j += 1;
+        }
+        bytes.len()
+    };
+    while i < bytes.len() {
+        let b = bytes[i];
+        let start = i;
+        let token = if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i = text[i..].find('\n').map(|n| i + n).unwrap_or(bytes.len());
+            Some(Token::Comment)
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i = text[i + 2..].find("*/").map(|n| i + 2 + n + 2).unwrap_or(bytes.len());
+            Some(Token::Comment)
+        } else if b == b'\'' {
+            i = quoted(i, b'\'');
+            Some(Token::String)
+        } else if b == b'"' || b == b'`' {
+            i = quoted(i, b);
+            Some(Token::Property)
+        } else if b == b'[' {
+            i = text[i..].find(']').map(|n| i + n + 1).unwrap_or(bytes.len());
+            Some(Token::Property)
+        } else if b.is_ascii_digit() || (b == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.') {
+                i += 1;
+            }
+            Some(Token::Number)
+        } else if matches!(b, b'?' | b':' | b'@' | b'$') && bytes.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') || b == b'?' {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            Some(Token::Parameter)
+        } else if b.is_ascii_alphabetic() || b == b'_' {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$') {
+                i += 1;
+            }
+            let word = text[start..i].to_ascii_lowercase();
+            let next = text[i..].trim_start().chars().next();
+            if SQL_KEYWORDS.contains(&word.as_str()) && !(next == Some('(') && matches!(word.as_str(), "count" | "sum" | "avg" | "min" | "max" | "coalesce" | "ifnull" | "nullif" | "replace")) {
+                Some(if matches!(word.as_str(), "null" | "true" | "false") { Token::Constant } else if matches!(word.as_str(), "integer" | "int" | "real" | "text" | "blob" | "numeric" | "varchar" | "char" | "boolean" | "date" | "datetime" | "timestamp" | "float" | "double" | "decimal" | "bigint" | "smallint") { Token::Type } else { Token::Keyword })
+            } else if next == Some('(') {
+                Some(Token::Function)
+            } else {
+                None
+            }
+        } else if matches!(b, b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&') {
+            i += 1;
+            Some(Token::Operator)
+        } else {
+            i += text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            None
+        };
+        if let Some(token) = token {
+            out.push((start..i, token));
+        }
+    }
+    out
+}
+
+static SQL_DECLARATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"(?im)^\s*create\s+(?:temp(?:orary)?\s+|unique\s+|virtual\s+|or\s+replace\s+|materialized\s+)*(table|view|index|trigger|procedure|function)\s+(?:if\s+not\s+exists\s+)?((?:["`\[]?\w+["`\]]?\.)?["`\[]?(\w+)["`\]]?)"#).unwrap()
+});
+
+/// Tables, views, indexes and triggers created in an SQL script.
+fn sql_symbols(source: &str) -> Vec<Symbol> {
+    SQL_DECLARATION
+        .captures_iter(source)
+        .filter_map(|c| {
+            let name = c.get(3)?;
+            let line = source[..name.start()].matches('\n').count() + 1;
+            let column = name.start() - source[..name.start()].rfind('\n').map(|n| n + 1).unwrap_or(0) + 1;
+            let kind = match c.get(1)?.as_str().to_ascii_lowercase().as_str() {
+                "table" => SymbolKind::Class,
+                "view" => SymbolKind::Interface,
+                "procedure" | "function" => SymbolKind::Function,
+                _ => SymbolKind::Field,
+            };
+            Some(Symbol { name: name.as_str().to_string(), kind, container: String::new(), line, column, depth: 0 })
+        })
+        .collect()
 }
 
 fn name_of(node: Node, source: &[u8]) -> Option<(String, tree_sitter::Point)> {
@@ -1317,10 +1514,77 @@ int helper(int a) { return a * 2; }
             ("ci.yml", Language::Yaml),
             ("Cargo.lock", Language::Toml),
             ("tsconfig.json", Language::Json),
+            ("app.py", Language::Python),
+            ("schema.sql", Language::Sql),
         ] {
             assert_eq!(Language::from_path(Path::new(file)), language, "{file}");
             assert!(Syntax::new(language).is_some(), "{file}");
         }
+    }
+
+    const PYTHON: &str = r#"import os
+
+MAX_ITEMS = 10
+
+@dataclass
+class Shape(Base):
+    sides = 0
+
+    def __init__(self, name: str):
+        self.name = name
+
+    @property
+    def area(self) -> float:
+        return 0.0  # none
+
+def main():
+    print("hello")
+"#;
+
+    #[test]
+    fn python_symbols_and_highlights() {
+        let symbols = extract_symbols(Language::Python, PYTHON);
+        let all = names(&symbols);
+        assert!(has(&symbols, "MAX_ITEMS", SymbolKind::Constant, ""), "{all:?}");
+        assert!(has(&symbols, "Shape", SymbolKind::Class, ""), "{all:?}");
+        assert!(has(&symbols, "sides", SymbolKind::Field, "Shape"), "{all:?}");
+        assert!(has(&symbols, "__init__", SymbolKind::Constructor, "Shape"), "{all:?}");
+        assert!(has(&symbols, "area", SymbolKind::Method, "Shape"), "{all:?}");
+        assert!(has(&symbols, "main", SymbolKind::Function, ""), "{all:?}");
+
+        let spans = highlighted(Language::Python, PYTHON);
+        assert_eq!(token_at(&spans, PYTHON, "import os"), Some(Token::Keyword));
+        assert_eq!(token_at(&spans, PYTHON, "class Shape"), Some(Token::Keyword));
+        assert_eq!(token_at(&spans, PYTHON, "Shape(Base)"), Some(Token::Type));
+        assert_eq!(token_at(&spans, PYTHON, "main():"), Some(Token::Function));
+        assert_eq!(token_at(&spans, PYTHON, "\"hello\""), Some(Token::String));
+        assert_eq!(token_at(&spans, PYTHON, "# none"), Some(Token::Comment));
+        assert_eq!(token_at(&spans, PYTHON, "self, name"), Some(Token::Keyword));
+    }
+
+    #[test]
+    fn sql_is_coloured_and_its_tables_are_symbols() {
+        let sql = "-- users\nCREATE TABLE IF NOT EXISTS \"users\" (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'x');\nCREATE VIEW adults AS SELECT count(*) FROM users WHERE age >= 18 AND name = :name; /* done */\n";
+        let spans = highlighted(Language::Sql, sql);
+        assert!(spans.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        assert_eq!(token_at(&spans, sql, "-- users"), Some(Token::Comment));
+        assert_eq!(token_at(&spans, sql, "CREATE TABLE"), Some(Token::Keyword));
+        assert_eq!(token_at(&spans, sql, "\"users\""), Some(Token::Property));
+        assert_eq!(token_at(&spans, sql, "INTEGER"), Some(Token::Type));
+        assert_eq!(token_at(&spans, sql, "'x'"), Some(Token::String));
+        assert_eq!(token_at(&spans, sql, "count(*)"), Some(Token::Function));
+        assert_eq!(token_at(&spans, sql, "18"), Some(Token::Number));
+        assert_eq!(token_at(&spans, sql, ":name"), Some(Token::Parameter));
+        assert_eq!(token_at(&spans, sql, "/* done */"), Some(Token::Comment));
+        // A window in the middle still knows it is inside the comment.
+        let start = sql.find("done").unwrap();
+        let rope = Rope::from_str(sql);
+        let window = Syntax::new(Language::Sql).unwrap().highlights(&rope, start..start + 4);
+        assert_eq!(window.first().map(|s| s.1), Some(Token::Comment));
+
+        let symbols = extract_symbols(Language::Sql, sql);
+        assert!(has(&symbols, "users", SymbolKind::Class, ""), "{:?}", names(&symbols));
+        assert!(has(&symbols, "adults", SymbolKind::Interface, ""), "{:?}", names(&symbols));
     }
 
     #[test]

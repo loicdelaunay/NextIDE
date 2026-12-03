@@ -41,6 +41,7 @@ impl ProjectKind {
             Self::Native(Toolchain::Go) => "Go module",
             Self::Native(Toolchain::Node) => "npm package",
             Self::Native(Toolchain::Cpp) => "CMake project",
+            Self::Native(Toolchain::Python) => "Python project",
         }
     }
 }
@@ -209,15 +210,94 @@ pub fn is_solution_file(path: &Path) -> bool {
     matches!(extension(path).as_str(), "sln" | "slnx")
 }
 
-/// The project file of another ecosystem: Cargo.toml, go.mod, package.json, CMakeLists.txt.
+/// The project file of another ecosystem: Cargo.toml, go.mod, package.json, CMakeLists.txt,
+/// pyproject.toml (or setup.py, Pipfile, requirements.txt).
 pub fn manifest_toolchain(path: &Path) -> Option<Toolchain> {
     match path.file_name()?.to_str()? {
         "Cargo.toml" => Some(Toolchain::Rust),
         "go.mod" => Some(Toolchain::Go),
         "package.json" => Some(Toolchain::Node),
         "CMakeLists.txt" => Some(Toolchain::Cpp),
+        name if python_manifest_rank(name).is_some() => Some(Toolchain::Python),
         _ => None,
     }
+}
+
+/// Python projects can have several of these: the first one names the project.
+fn python_manifest_rank(name: &str) -> Option<usize> {
+    ["pyproject.toml", "setup.py", "Pipfile", "requirements.txt"].iter().position(|n| *n == name)
+}
+
+/// The script a Python project starts with, relative to its folder.
+pub fn python_entry(dir: &Path) -> Option<String> {
+    ["manage.py", "main.py", "app.py", "run.py", "__main__.py", "src/main.py", "src/app.py"].iter().find(|f| dir.join(f).is_file()).map(|f| f.to_string())
+}
+
+/// Quoted strings of the TOML array `key = [ … ]` in `section` (one level, enough for
+/// `[project] dependencies`).
+fn toml_array(text: &str, section: &str, key: &str) -> Vec<String> {
+    let mut current = String::new();
+    let mut collecting = false;
+    let mut items = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !collecting && trimmed.starts_with('[') && !trimmed.starts_with("[[") && trimmed.ends_with(']') {
+            current = trimmed.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+            continue;
+        }
+        if !collecting && current == section {
+            if let Some((k, value)) = trimmed.split_once('=') {
+                if k.trim() == key && value.trim_start().starts_with('[') {
+                    collecting = true;
+                }
+            }
+        }
+        if collecting {
+            for part in trimmed.split(['"', '\'']).skip(1).step_by(2) {
+                if !part.is_empty() {
+                    items.push(part.to_string());
+                }
+            }
+            // The array ends at a `]` outside the strings (`"uvicorn[standard]"` is one).
+            let outside: String = trimmed.split(['"', '\'']).step_by(2).collect();
+            if outside.contains(']') {
+                collecting = false;
+            }
+        }
+    }
+    items
+}
+
+/// A value `key = "…"` of a TOML section.
+fn toml_value(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut current = String::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            current = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+            continue;
+        }
+        if current == section {
+            if let Some((k, value)) = line.split_once('=') {
+                if k.trim() == key {
+                    return Some(value.trim().trim_matches(|c| c == '"' || c == '\'').to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `requests>=2.31 ; python_version > "3.8"` → ("requests", Some(">=2.31")).
+fn python_requirement(line: &str) -> Option<PackageRef> {
+    let line = line.split(['#', ';']).next()?.trim();
+    if line.is_empty() || line.starts_with('-') || line.contains("://") {
+        return None;
+    }
+    let split = line.find(|c: char| matches!(c, '=' | '<' | '>' | '~' | '!' | '[' | ' ' | '(')).unwrap_or(line.len());
+    let id = line[..split].trim().to_string();
+    let rest = line[split..].trim();
+    let rest = if rest.starts_with('[') { rest.split_once(']').map(|(_, r)| r.trim()).unwrap_or("") } else { rest };
+    (!id.is_empty()).then(|| PackageRef { id, version: (!rest.is_empty()).then(|| rest.trim_matches(|c| c == '(' || c == ')').to_string()) })
 }
 
 /// Reads a Cargo.toml, go.mod, package.json or CMakeLists.txt.
@@ -328,6 +408,42 @@ pub fn read_manifest(path: &Path, solution_folder: &str) -> Project {
             }
             project.sdk = "CMake".into();
             project.output_type = exe(lower.contains("add_executable"));
+        }
+        Toolchain::Python => {
+            let pyproject = std::fs::read_to_string(dir.join("pyproject.toml")).unwrap_or_default();
+            if let Some(name) = toml_value(&pyproject, "project", "name").or_else(|| toml_value(&pyproject, "tool.poetry", "name")).filter(|n| !n.is_empty()) {
+                project.name = name;
+            }
+            let mut requirements: Vec<PackageRef> = toml_array(&pyproject, "project", "dependencies").iter().filter_map(|d| python_requirement(d)).collect();
+            for (section, skip) in [("tool.poetry.dependencies", "python")] {
+                let mut current = String::new();
+                for line in pyproject.lines().map(str::trim) {
+                    if line.starts_with('[') {
+                        current = line.trim_matches(|c| c == '[' || c == ']').to_string();
+                    } else if current == section {
+                        if let Some((key, value)) = line.split_once('=') {
+                            let key = key.trim().trim_matches('"');
+                            if key != skip && !key.is_empty() {
+                                requirements.push(PackageRef { id: key.to_string(), version: Some(value.trim().trim_matches('"').to_string()) });
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(text) = std::fs::read_to_string(dir.join("requirements.txt")) {
+                requirements.extend(text.lines().filter_map(python_requirement));
+            }
+            requirements.dedup_by(|a, b| a.id.eq_ignore_ascii_case(&b.id));
+            let has = |name: &str| requirements.iter().any(|p| p.id.eq_ignore_ascii_case(name));
+            let framework = [("django", "Django"), ("fastapi", "FastAPI"), ("flask", "Flask"), ("streamlit", "Streamlit"), ("pytest", "")].iter().find(|(id, label)| !label.is_empty() && has(id)).map(|(_, label)| *label);
+            let version = toml_value(&pyproject, "project", "requires-python").map(|v| format!("Python {v}"));
+            project.sdk = match (framework, version) {
+                (Some(framework), _) => framework.to_string(),
+                (None, Some(version)) => version,
+                (None, None) => "Python".into(),
+            };
+            project.output_type = exe(python_entry(dir).is_some() || pyproject.contains("[project.scripts]"));
+            project.packages = requirements;
         }
     }
     project
@@ -562,13 +678,16 @@ impl Solution {
                 }
             }
         }
-        // CMake projects are trees of CMakeLists.txt: only the top-most one is a project.
-        manifests.sort_by_key(|p| p.components().count());
+        // CMake projects are trees of CMakeLists.txt, and a Python project has several files
+        // (pyproject.toml, requirements.txt, docs/requirements.txt…): only the top-most is a project.
+        let rank = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).and_then(python_manifest_rank).unwrap_or(0);
+        manifests.sort_by_key(|p| (p.components().count(), rank(p)));
         let mut kept: Vec<PathBuf> = Vec::new();
         for manifest in manifests {
-            let nested_cmake = manifest_toolchain(&manifest) == Some(Toolchain::Cpp)
-                && kept.iter().any(|k| manifest_toolchain(k) == Some(Toolchain::Cpp) && manifest.starts_with(k.parent().unwrap_or(Path::new("/"))));
-            if !nested_cmake {
+            let toolchain = manifest_toolchain(&manifest);
+            let nested = matches!(toolchain, Some(Toolchain::Cpp | Toolchain::Python))
+                && kept.iter().any(|k| manifest_toolchain(k) == toolchain && manifest.starts_with(k.parent().unwrap_or(Path::new("/"))));
+            if !nested {
                 kept.push(manifest);
             }
         }

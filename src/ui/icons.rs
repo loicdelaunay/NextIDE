@@ -269,3 +269,5 @@ pub const LICENSE: &str = "\u{eb04}";
 pub const PICTURE_AS_PDF: &str = "\u{e415}";
 pub const TABLE: &str = "\u{f191}";
 pub const LEFT_PANEL_OPEN: &str = "\u{f716}";
+pub const LAST_PAGE: &str = "\u{e5dd}";
+pub const CHEVRON_LEFT: &str = "\u{e5cb}";

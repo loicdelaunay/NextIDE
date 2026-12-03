@@ -74,6 +74,7 @@ fn family(language: Language) -> u8 {
         Language::Go => 3,
         Language::JavaScript | Language::TypeScript | Language::Tsx => 4,
         Language::C | Language::Cpp => 5,
+        Language::Python => 6,
         _ => 0,
     }
 }
@@ -158,6 +159,7 @@ fn split_bases(list: &str) -> Vec<String> {
 static CSHARP_BASES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:class|struct|record|interface)\s+(?:class\s+|struct\s+)?(?:final\s+)?(\w+)\s*(?:<[^>{;]*>)?\s*(?:\([^)]*\))?\s*:\s*([^{;]+)").unwrap());
 static SCRIPT_BASES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:class|interface)\s+(\w+)\s*(?:<[^{]*?>)?\s+((?:extends|implements)\s[^{]+)\{").unwrap());
 static RUST_IMPL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bimpl\s*(?:<[^>{]*>)?\s*([\w:]+)\s*(?:<[^>{]*>)?\s+for\s+([\w:&]+)").unwrap());
+static PYTHON_BASES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[ \t]*class[ \t]+(\w+)[ \t]*\(([^)]*)\)[ \t]*:").unwrap());
 static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bstatic\s+[^(=;{}]*?\b(\w+)\s*(?:<[^>()]*>)?\s*\(\s*this\s+(?:(?:ref|in|scoped|readonly)\s+)*([\w.]+)").unwrap());
 
 fn bases_of(language: Language, text: &str, lines: &[usize]) -> Vec<(String, Vec<String>, usize, usize)> {
@@ -180,6 +182,15 @@ fn bases_of(language: Language, text: &str, lines: &[usize]) -> Vec<(String, Vec
                 let list = captures.get(2).unwrap().as_str().replace("extends", ",").replace("implements", ",");
                 let (line, column) = position(text, lines, name.start());
                 found.push((name.as_str().to_string(), split_bases(&list), line, column));
+            }
+        }
+        6 => {
+            for captures in PYTHON_BASES.captures_iter(text) {
+                let name = captures.get(1).unwrap();
+                // `metaclass=ABCMeta` and `object` are not base classes worth listing.
+                let list: Vec<&str> = captures.get(2).unwrap().as_str().split(',').map(str::trim).filter(|b| !b.is_empty() && !b.contains('=') && *b != "object").collect();
+                let (line, column) = position(text, lines, name.start());
+                found.push((name.as_str().to_string(), split_bases(&list.join(",")), line, column));
             }
         }
         2 => {

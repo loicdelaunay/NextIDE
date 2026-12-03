@@ -112,6 +112,8 @@ pub enum EditorAction {
     AskAi { command: &'static str },
     /// A Code Vision hint was clicked: its usages, implementations… (title, places).
     ShowLocations { title: String, targets: Arc<Vec<crate::core::codevision::Location>> },
+    /// SQL file: run the selection (or the file) in the Database console.
+    RunSql { sql: String },
 }
 
 /// The pointer resting on a word, waiting for the documentation delay.
@@ -130,6 +132,12 @@ pub static HOVER_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 
 /// Code Vision above declarations (Settings > Editor).
 pub static CODE_VISION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Source name of the parser's syntax errors in data files.
+const LOCAL_SYNTAX: &str = "nextide-syntax";
+
+/// What follows an accepted completion (Settings > Features), as `completion::Options` bits.
+pub static COMPLETION_SUFFIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(15);
 
 impl Doc {
     /// The pointer still rests on the word starting at `start`, so a late answer of the
@@ -188,6 +196,8 @@ pub struct Doc {
     pub synced_version: Option<u64>,
     pub last_edit_time: f64,
     pub diagnostics_pulled_version: Option<u64>,
+    /// Buffer version the parser last checked for syntax errors (data files).
+    pub syntax_checked: Option<u64>,
 
     pub completion: Option<Completion>,
     /// Start of the word for which completion was last requested while typing, so each
@@ -259,6 +269,7 @@ impl Doc {
             synced_version: None,
             last_edit_time: 0.0,
             diagnostics_pulled_version: None,
+            syntax_checked: None,
             completion: None,
             completion_word: None,
             accepted: None,
@@ -402,7 +413,7 @@ impl Doc {
                 message,
             })
             .collect();
-        self.diagnostic_sources.insert("syntax".into(), items);
+        self.diagnostic_sources.insert(LOCAL_SYNTAX.into(), items);
         self.resolve_diagnostics();
     }
 
@@ -490,7 +501,10 @@ impl Doc {
     /// Converts server diagnostics to char ranges of the current text.
     pub fn resolve_diagnostics(&mut self) {
         let mut all: Vec<DocDiagnostic> = Vec::new();
-        for item in self.diagnostic_sources.values().flatten() {
+        // Once a language server reports on the file (the JSON server), the parser's own
+        // syntax errors would only repeat its messages.
+        let served = self.diagnostic_sources.keys().any(|k| k != LOCAL_SYNTAX);
+        for item in self.diagnostic_sources.iter().filter(|(k, _)| !(served && k.as_str() == LOCAL_SYNTAX)).flat_map(|(_, v)| v) {
             if item.severity == Severity::Hint {
                 continue;
             }
@@ -948,9 +962,27 @@ impl Doc {
             None => completion.start,
         };
         let end = self.buffer.word_range(caret).end.max(caret);
+        // A space, parentheses or a new line after it, as in Rider (Settings > Features).
+        let line = self.buffer.line_col(start).0;
+        let before = self.buffer.slice(self.buffer.line_start(line)..start);
+        let line_end = self.buffer.line_start(line) + self.buffer.line_len(line);
+        let after = self.buffer.slice(end.min(line_end)..line_end);
+        let indent = self.buffer.indent_of(line);
+        let options = crate::core::completion::Options::from_bits(COMPLETION_SUFFIX.load(std::sync::atomic::Ordering::Relaxed));
+        let context = crate::core::completion::Context { language: self.language, kind: item.kind, inserted: &item.insert_text, detail: &item.detail, before: &before, after: &after, indent: &indent, unit: INDENT };
+        let suffix = crate::core::completion::suffix(&context, options);
         self.edit(false, |buffer, _| {
-            buffer.replace(start..end, &item.insert_text);
-            Selection::caret(start + item.insert_text.chars().count())
+            let inserted = item.insert_text.chars().count();
+            match &suffix {
+                Some(suffix) => {
+                    buffer.replace(start..end, &format!("{}{}", item.insert_text, suffix.text));
+                    Selection::caret(start + inserted + suffix.caret)
+                }
+                None => {
+                    buffer.replace(start..end, &item.insert_text);
+                    Selection::caret(start + inserted)
+                }
+            }
         });
         self.accepted = Some(item.label.clone());
     }
@@ -1198,6 +1230,14 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if widgets::menu_item(ui, th, icons::FIBER_MANUAL_RECORD, "Toggle breakpoint", "", true) {
                 actions.push(EditorAction::ToggleBreakpoint { line: doc.caret_line_col().0 + 1 });
+            }
+            if doc.language == Language::Sql {
+                ui.separator();
+                let label = if has_selection { "Run the selection in the database" } else { "Run the file in the database" };
+                if widgets::menu_item(ui, th, icons::DATABASE, label, "", true) {
+                    let sql = if has_selection { doc.selected_text() } else { doc.buffer.text() };
+                    actions.push(EditorAction::RunSql { sql });
+                }
             }
             ui.separator();
             let ai_icon = egui::RichText::new(icons::SMART_TOY).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
@@ -2267,8 +2307,24 @@ mod tests {
         d.update_completion_filter();
         assert_eq!(labels(&d), ["Greet"]);
         d.accept_completion();
-        assert_eq!(d.buffer.text(), "greeter.Greet");
+        // A method: parentheses (its parameters are unknown, so the caret goes inside).
+        assert_eq!(d.buffer.text(), "greeter.Greet()");
         assert!(d.completion.is_none());
+
+        // A method that takes arguments gets its parentheses, the caret inside.
+        let mut d = doc("greeter.Gr");
+        caret(&mut d, 10);
+        let mut greet = item("Greet", 2);
+        greet.detail = "string Greeter.Greet(string name)".into();
+        d.set_completion(vec![greet]);
+        d.accept_completion();
+        assert_eq!(d.buffer.text(), "greeter.Greet()");
+        assert_eq!(d.sel.head, 14);
+        let mut d = doc("    publ");
+        caret(&mut d, 8);
+        d.set_completion(vec![item("public", 14)]);
+        d.accept_completion();
+        assert_eq!((d.buffer.text().as_str(), d.sel.head), ("    public ", 11));
 
         // Typing something that matches nothing closes the list.
         d.set_completion(vec![item("Greet", 2)]);

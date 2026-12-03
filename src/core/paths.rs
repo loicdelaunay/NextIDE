@@ -155,6 +155,8 @@ pub fn is_ignored_dir(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "bin" | "obj" | ".git" | ".vs" | ".idea" | ".vscode" | "node_modules" | "packages" | "testresults" | "artifacts" | "target"
+            // Python: virtual environments and caches.
+            | ".venv" | "venv" | "__pycache__" | ".mypy_cache" | ".pytest_cache" | ".ruff_cache" | ".tox" | "site-packages"
     )
 }
 

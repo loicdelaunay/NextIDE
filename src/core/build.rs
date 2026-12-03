@@ -238,6 +238,21 @@ pub fn resolve_target_path(env: &DotnetEnv, project: &Project, configuration: &s
 /// `file:line:col - error TS1234: message`. MSBuild-style lines (MSVC, classic tsc) are
 /// handled by `parse_msbuild_line`.
 pub fn parse_compiler_line(line: &str, toolchain: Toolchain) -> Option<Diagnostic> {
+    if toolchain == Toolchain::Python {
+        // compileall: `  File "app/models.py", line 12` then the code and `SyntaxError: …`.
+        static PYTHON: OnceLock<Regex> = OnceLock::new();
+        let regex = PYTHON.get_or_init(|| Regex::new(r#"^\s*File "(?P<file>[^"]+\.pyw?)", line (?P<line>\d+)"#).unwrap());
+        let c = regex.captures(line)?;
+        return Some(Diagnostic {
+            severity: Severity::Error,
+            code: "SyntaxError".into(),
+            message: "Syntax error (the Build output shows the line)".into(),
+            file: Some(PathBuf::from(&c["file"])),
+            line: c["line"].parse().unwrap_or(0),
+            column: 1,
+            project: None,
+        });
+    }
     if let Some(diagnostic) = parse_msbuild_line(line) {
         return Some(diagnostic);
     }
@@ -257,6 +272,9 @@ pub fn parse_compiler_line(line: &str, toolchain: Toolchain) -> Option<Diagnosti
         None => return None,
     };
     let code = c.name("code").or(c.name("ts")).map(|m| m.as_str().to_string()).unwrap_or_default();
+    if toolchain == Toolchain::Python {
+        return None;
+    }
     Some(Diagnostic {
         severity,
         code,
@@ -302,6 +320,21 @@ fn package_scripts(project: &Project) -> Vec<String> {
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|json| json.get("scripts").and_then(|s| s.as_object()).map(|m| m.keys().cloned().collect()))
         .unwrap_or_default()
+}
+
+/// The interpreter of a Python project: its virtual environment, else the one on the PATH.
+pub fn python_program(project_dir: &Path) -> String {
+    match toolchain::find_virtualenv(project_dir) {
+        Some(python) => python.to_string_lossy().to_string(),
+        None => (if cfg!(windows) { "python" } else { "python3" }).to_string(),
+    }
+}
+
+/// Python tests run with pytest when the project uses it, else with unittest.
+pub fn uses_pytest(project: &Project) -> bool {
+    project.packages.iter().any(|p| p.id.eq_ignore_ascii_case("pytest"))
+        || ["pytest.ini", "conftest.py"].iter().any(|f| project.dir().join(f).is_file())
+        || std::fs::read_to_string(project.dir().join("pyproject.toml")).map(|t| t.contains("[tool.pytest")).unwrap_or(false)
 }
 
 /// The commands a build action runs for a non-.NET project, in order.
@@ -368,6 +401,45 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
             }
             steps
         }
+        Toolchain::Python => {
+            let dir = project.dir();
+            let venv = toolchain::find_virtualenv(dir);
+            // Without a virtual environment, Restore creates `.venv` and installs into it.
+            let venv_python = if cfg!(windows) { dir.join(".venv").join("Scripts").join("python.exe") } else { dir.join(".venv").join("bin").join("python") };
+            let system = if cfg!(windows) { "python" } else { "python3" };
+            let python = python_program(dir);
+            let install = |python: &str| {
+                if dir.join("requirements.txt").is_file() {
+                    Some(step(python, &["-m", "pip", "install", "-r", "requirements.txt"]))
+                } else if dir.join("pyproject.toml").is_file() || dir.join("setup.py").is_file() {
+                    Some(step(python, &["-m", "pip", "install", "-e", "."]))
+                } else {
+                    None
+                }
+            };
+            let compile = step(&python, &["-m", "compileall", "-q", "-x", r"[\\/](\.?venv|env|node_modules|\.git|build|dist)[\\/]", "."]);
+            match action {
+                BuildAction::Restore => {
+                    let mut steps = Vec::new();
+                    let target = match &venv {
+                        Some(existing) => existing.to_string_lossy().to_string(),
+                        None => {
+                            steps.push(step(system, &["-m", "venv", ".venv"]));
+                            venv_python.to_string_lossy().to_string()
+                        }
+                    };
+                    steps.push(step(&target, &["-m", "pip", "install", "--upgrade", "pip"]));
+                    steps.extend(install(&target));
+                    steps
+                }
+                BuildAction::Build => vec![compile],
+                BuildAction::Rebuild => vec![step(&python, &["-c", PYCACHE_CLEAN]), compile],
+                BuildAction::Clean => vec![step(&python, &["-c", PYCACHE_CLEAN])],
+                BuildAction::Test if uses_pytest(project) => vec![step(&python, &["-m", "pytest", "-q"])],
+                BuildAction::Test => vec![step(&python, &["-m", "unittest", "discover", "-v"])],
+                BuildAction::Publish => vec![step(&python, &["-m", "pip", "wheel", ".", "--no-deps", "-w", "dist"])],
+            }
+        }
         Toolchain::Cpp => {
             let config = if release || action == BuildAction::Publish { "Release" } else { "Debug" };
             let configure_type = format!("-DCMAKE_BUILD_TYPE={config}");
@@ -396,6 +468,9 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
         }
     }
 }
+
+/// Removes the `__pycache__` folders of a Python project (outside virtual environments).
+const PYCACHE_CLEAN: &str = "import pathlib, shutil\nfor p in list(pathlib.Path('.').rglob('__pycache__')):\n    if not any(x in ('.venv', 'venv', 'env', 'node_modules') for x in p.parts):\n        shutil.rmtree(p, ignore_errors=True)";
 
 /// Resolves a step to a process: npm goes through node, everything else is looked up on
 /// the toolchain PATH (managed installations first).
@@ -488,6 +563,16 @@ pub fn native_run_step(project: &Project, configuration: &str) -> Res<Step> {
                 .and_then(|j| j.get("main").and_then(|m| m.as_str()).map(str::to_string))
                 .unwrap_or_else(|| "index.js".into());
             Ok(step("node", &[&main]))
+        }
+        Toolchain::Python => {
+            let dir = project.dir();
+            let python = python_program(dir);
+            match super::project::python_entry(dir) {
+                Some(entry) if entry == "manage.py" => Ok(step(&python, &["manage.py", "runserver"])),
+                Some(entry) if entry == "__main__.py" => Ok(step(&python, &["."])),
+                Some(entry) => Ok(step(&python, &["-u", &entry])),
+                None => Err("No main.py, app.py, manage.py or __main__.py was found in the project folder.".into()),
+            }
         }
         Toolchain::Cpp => {
             let config = if release { "Release" } else { "Debug" };

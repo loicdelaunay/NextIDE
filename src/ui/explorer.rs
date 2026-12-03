@@ -78,6 +78,7 @@ pub fn project_icon(kind: ProjectKind) -> &'static str {
         ProjectKind::Native(Toolchain::Go) => icons::ROCKET_LAUNCH,
         ProjectKind::Native(Toolchain::Node) => icons::JAVASCRIPT,
         ProjectKind::Native(Toolchain::Cpp) => icons::MEMORY,
+        ProjectKind::Native(Toolchain::Python) => icons::CODE_BLOCKS,
     }
 }
 
@@ -265,10 +266,18 @@ impl Explorer {
         let row_height = 26.0;
         ui.spacing_mut().item_spacing.y = 0.0;
 
+        // Two projects in one folder (a Python project with a package.json) list the same files:
+        // the second copy of a row gets its own widget id.
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let occurrence: Vec<usize> = rows.iter().map(|r| {
+            let count = seen.entry(r.key.as_str()).or_insert(0);
+            *count += 1;
+            *count
+        }).collect();
         egui::ScrollArea::vertical().id_salt("explorer").auto_shrink([false, false]).show_rows(ui, row_height, rows.len(), |ui, range| {
-            for row in &rows[range] {
+            for (row, occurrence) in rows[range.clone()].iter().zip(&occurrence[range]) {
                 let selected = self.selected.as_deref() == Some(row.path.as_path()) && matches!(row.kind, RowKind::Dir | RowKind::File | RowKind::Project(_));
-                let (rect, response) = widgets::row(ui, th, &row.key, row_height, selected);
+                let (rect, response) = widgets::row(ui, th, (&row.key, *occurrence), row_height, selected);
                 // Files and folders can be dragged to other applications, as in the file explorer.
                 let response = response.interact(Sense::drag());
                 if response.drag_started() {

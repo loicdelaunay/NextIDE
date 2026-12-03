@@ -8,7 +8,7 @@ use super::widgets::{self, Btn};
 use crate::core::build::{OutputKind, Severity};
 use crate::core::paths::format_size;
 use crate::core::sdk::{self, Component, InstallProgress, KNOWN_WORKLOADS};
-use crate::core::toolchain::{self, Component as ToolComponent, Toolchain};
+use crate::core::toolchain::{self, Component as ToolComponent, ServerKind, Toolchain};
 use egui::{Align, Align2, Layout, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -493,12 +493,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(8.0);
-            let tabs: [(SdkLang, &str, &str); 5] = [
+            let tabs: [(SdkLang, &str, &str); 6] = [
                 (SdkLang::Dotnet, icons::DEPLOYED_CODE, ".NET"),
                 (SdkLang::Toolchain(Toolchain::Cpp), icons::MEMORY, "C / C++"),
                 (SdkLang::Toolchain(Toolchain::Rust), icons::SETTINGS_SUGGEST, "Rust"),
                 (SdkLang::Toolchain(Toolchain::Go), icons::ROCKET_LAUNCH, "Go"),
                 (SdkLang::Toolchain(Toolchain::Node), icons::JAVASCRIPT, "JavaScript"),
+                (SdkLang::Toolchain(Toolchain::Python), icons::CODE_BLOCKS, "Python"),
             ];
             for (lang, glyph, label) in tabs {
                 let ready = match lang {
@@ -551,9 +552,7 @@ impl App {
         let status = self.toolchains.get(&toolchain).cloned();
         let mut install: Option<ToolComponent> = None;
         let mut remove: Option<ToolComponent> = None;
-        let mut restart = false;
         let mut rescan = false;
-        let kind = toolchain.server();
 
         ui.horizontal(|ui| {
             ui.add_space(12.0);
@@ -609,6 +608,7 @@ impl App {
                 Toolchain::Rust => "Rust is not installed. Download it below: rustup installs the stable toolchain into the workspace folder.",
                 Toolchain::Go => "Go is not installed. Download it below.",
                 Toolchain::Node => "Node.js is not installed. Download the LTS release below.",
+                Toolchain::Python => "Python is not installed. Download it below (a self-contained CPython with pip), or install it from python.org. Its language server, Pyright, runs on Node.js (JavaScript tab).",
             };
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
@@ -653,41 +653,45 @@ impl App {
             }
         }
 
-        // Language server.
-        ui.add_space(6.0);
-        widgets::section(ui, &th, &format!("Language server — {}", kind.label()));
-        tool_row(ui, &status.server, "server");
-        ui.horizontal(|ui| {
-            ui.add_space(14.0);
-            ui.vertical(|ui| {
-                let (state, line) = self.server_state(kind);
-                let (glyph, color, text) = match &state {
-                    LspState::Ready => (icons::AUTO_AWESOME, c.success, "Running — completion, diagnostics, navigation, rename and formatting are available".to_string()),
-                    LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.primary, if line.is_empty() { "Starting…".to_string() } else { line.clone() }),
-                    LspState::Off(reason) => (icons::INFO, c.outline, reason.clone()),
-                };
-                ui.horizontal(|ui| {
-                    widgets::icon(ui, glyph, 17.0, color);
-                    ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant)).wrap());
-                });
-                ui.add(egui::Label::new(egui::RichText::new(ToolComponent::Server(kind).description()).font(widgets::small()).color(c.outline)).wrap());
-                ui.horizontal(|ui| {
-                    let component = ToolComponent::Server(kind);
-                    let busy = self.sdk.installs.contains_key(&component.title());
-                    ui.add_enabled_ui(!busy, |ui| {
-                        if widgets::button(ui, &th, Btn::Tonal, Some(icons::DOWNLOAD), if status.server.found() { "Update" } else { "Install" }).clicked() {
-                            install = Some(component);
+        // Language servers.
+        let mut restart_kind: Option<ServerKind> = None;
+        for &kind in toolchain.servers() {
+            let Some(server) = status.server_tool(kind).cloned() else { continue };
+            ui.add_space(6.0);
+            widgets::section(ui, &th, &format!("Language server — {} ({})", kind.label(), kind.language_label()));
+            tool_row(ui, &server, "server");
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    let (state, line) = self.server_state(kind);
+                    let (glyph, color, text) = match &state {
+                        LspState::Ready => (icons::AUTO_AWESOME, c.success, "Running — completion, diagnostics, navigation, rename and formatting are available".to_string()),
+                        LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.primary, if line.is_empty() { "Starting…".to_string() } else { line.clone() }),
+                        LspState::Off(reason) => (icons::INFO, c.outline, reason.clone()),
+                    };
+                    ui.horizontal(|ui| {
+                        widgets::icon(ui, glyph, 17.0, color);
+                        ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    });
+                    ui.add(egui::Label::new(egui::RichText::new(ToolComponent::Server(kind).description()).font(widgets::small()).color(c.outline)).wrap());
+                    ui.horizontal(|ui| {
+                        let component = ToolComponent::Server(kind);
+                        let busy = self.sdk.installs.contains_key(&component.title());
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if widgets::button(ui, &th, Btn::Tonal, Some(icons::DOWNLOAD), if server.found() { "Update" } else { "Install" }).clicked() {
+                                install = Some(component);
+                            }
+                        });
+                        if server.found() && widgets::button(ui, &th, Btn::Text, Some(icons::RESTART_ALT), "Restart").clicked() {
+                            restart_kind = Some(kind);
+                        }
+                        if component.is_installed(&self.paths) && widgets::button(ui, &th, Btn::Danger, Some(icons::DELETE), "Remove").clicked() {
+                            remove = Some(component);
                         }
                     });
-                    if status.server.found() && widgets::button(ui, &th, Btn::Text, Some(icons::RESTART_ALT), "Restart").clicked() {
-                        restart = true;
-                    }
-                    if component.is_installed(&self.paths) && widgets::button(ui, &th, Btn::Danger, Some(icons::DELETE), "Remove").clicked() {
-                        remove = Some(component);
-                    }
                 });
             });
-        });
+        }
         ui.add_space(16.0);
 
         if rescan {
@@ -700,7 +704,7 @@ impl App {
         if let Some(component) = remove {
             self.remove_tool(component);
         }
-        if restart {
+        if let Some(kind) = restart_kind {
             self.restart_server(kind);
         }
     }

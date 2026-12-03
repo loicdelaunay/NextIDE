@@ -21,6 +21,7 @@ pub enum Ecosystem {
     Crates,
     Go,
     Npm,
+    PyPI,
 }
 
 impl Ecosystem {
@@ -31,6 +32,7 @@ impl Ecosystem {
             Ecosystem::Crates => "crates.io",
             Ecosystem::Go => "Go",
             Ecosystem::Npm => "npm",
+            Ecosystem::PyPI => "PyPI",
         }
     }
 
@@ -40,6 +42,7 @@ impl Ecosystem {
             Ecosystem::Crates => "crates.io",
             Ecosystem::Go => "Go module",
             Ecosystem::Npm => "npm",
+            Ecosystem::PyPI => "PyPI",
         }
     }
 
@@ -47,6 +50,8 @@ impl Ecosystem {
     fn same_name(self, a: &str, b: &str) -> bool {
         match self {
             Ecosystem::NuGet | Ecosystem::Npm => a.eq_ignore_ascii_case(b),
+            // PEP 503: case, `-`, `_` and `.` do not matter.
+            Ecosystem::PyPI => normalize_python_name(a) == normalize_python_name(b),
             _ => a == b,
         }
     }
@@ -239,6 +244,7 @@ pub fn inventory(project: &Project) -> Inventory {
         ProjectKind::Native(Toolchain::Rust) => cargo_inventory(project),
         ProjectKind::Native(Toolchain::Go) => go_inventory(project),
         ProjectKind::Native(Toolchain::Node) => npm_inventory(project),
+        ProjectKind::Native(Toolchain::Python) => python_inventory(project),
         ProjectKind::Native(_) => Inventory::default(),
         _ => nuget_inventory(project),
     };
@@ -440,6 +446,79 @@ fn go_inventory(project: &Project) -> Inventory {
             manifest: project.path.clone(),
             line: index + 1,
         });
+    }
+    inventory
+}
+
+fn normalize_python_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace(['_', '.'], "-")
+}
+
+/// Python packages with an exact version: a lock file (uv.lock, poetry.lock, pdm.lock),
+/// else the `name==version` lines of requirements.txt.
+fn python_inventory(project: &Project) -> Inventory {
+    let mut inventory = Inventory::default();
+    let dir = project.dir();
+    let direct: HashSet<String> = project.packages.iter().map(|p| normalize_python_name(&p.id)).collect();
+    let manifest = if dir.join("pyproject.toml").is_file() { dir.join("pyproject.toml") } else { dir.join("requirements.txt") };
+    let manifest_text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    let mut push = |name: &str, version: &str| {
+        let is_direct = direct.contains(&normalize_python_name(name));
+        inventory.dependencies.push(Dependency {
+            ecosystem: Ecosystem::PyPI,
+            name: name.to_string(),
+            version: version.to_string(),
+            direct: is_direct,
+            project: project.path.clone(),
+            manifest: manifest.clone(),
+            line: if is_direct { line_of(&manifest_text, name) } else { 0 },
+        });
+    };
+    let lock = ["uv.lock", "poetry.lock", "pdm.lock"].iter().map(|f| dir.join(f)).find(|p| p.is_file());
+    if let Some(lock) = lock {
+        // `[[package]]` tables with `name = "…"` and `version = "…"`.
+        let text = std::fs::read_to_string(lock).unwrap_or_default();
+        let (mut name, mut version) = (None::<String>, None::<String>);
+        let mut flush = |name: &mut Option<String>, version: &mut Option<String>| {
+            if let (Some(n), Some(v)) = (name.take(), version.take()) {
+                push(&n, &v);
+            }
+        };
+        for line in text.lines().map(str::trim) {
+            if line == "[[package]]" {
+                flush(&mut name, &mut version);
+                continue;
+            }
+            if line.starts_with('[') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                let value = value.trim().trim_matches('"').to_string();
+                match key.trim() {
+                    "name" if name.is_none() => name = Some(value),
+                    "version" if version.is_none() => version = Some(value),
+                    _ => {}
+                }
+            }
+        }
+        flush(&mut name, &mut version);
+        return inventory;
+    }
+    let requirements = std::fs::read_to_string(dir.join("requirements.txt")).unwrap_or_default();
+    let mut unpinned = 0;
+    for line in requirements.lines() {
+        let line = line.split(['#', ';']).next().unwrap_or("").trim();
+        match line.split_once("==") {
+            Some((name, version)) => {
+                let name = name.split('[').next().unwrap_or(name).trim();
+                push(name, version.trim());
+            }
+            None if !line.is_empty() && !line.starts_with('-') => unpinned += 1,
+            None => {}
+        }
+    }
+    if unpinned > 0 || (inventory.dependencies.is_empty() && !project.packages.is_empty()) {
+        inventory.notes.push(format!("{}: only exact versions (name==1.2.3, or a uv/poetry lock file) can be checked; pip freeze > requirements.txt pins them.", project.name));
     }
     inventory
 }

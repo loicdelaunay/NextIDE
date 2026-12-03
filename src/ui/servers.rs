@@ -71,7 +71,7 @@ impl App {
                 Some(server) => (server.state.clone(), server.status.clone()),
                 None => {
                     let toolchain = other.toolchain().map(|t| t.short()).unwrap_or("");
-                    let installed = other.toolchain().and_then(|t| self.toolchains.get(&t)).map(|s| s.server.found()).unwrap_or(false);
+                    let installed = other.toolchain().and_then(|t| self.toolchains.get(&t)).and_then(|s| s.server_tool(other)).map(|t| t.found()).unwrap_or(false);
                     let reason = if installed { format!("{} starts when a file of its language is open.", other.label()) } else { format!("{} is not installed (Settings > SDKs > {toolchain}).", other.label()) };
                     (LspState::Off(reason), String::new())
                 }
@@ -131,8 +131,9 @@ impl App {
 
     fn start_server(&mut self, kind: ServerKind) {
         let Some(toolchain) = kind.toolchain() else { return };
-        let Some(executable) = self.toolchains.get(&toolchain).and_then(|s| s.server.path.clone()) else {
-            let reason = format!("{} is not installed. Install it from Settings > SDKs > {}.", kind.label(), toolchain.short());
+        let Some(executable) = self.toolchains.get(&toolchain).and_then(|s| s.server_tool(kind)).and_then(|t| t.path.clone()) else {
+            let tab = if kind.is_npm() { "JavaScript" } else { toolchain.short() };
+            let reason = format!("{} is not installed. Install it from Settings > SDKs > {}.", kind.label(), if kind == ServerKind::Pyright { "Python" } else { tab });
             self.servers.insert(kind, LangServer::off(reason));
             return;
         };
@@ -160,7 +161,9 @@ impl App {
 
         let env = toolchain::environment(&self.paths);
         let ctx = self.ctx.clone();
-        let launch = LspLaunch { program: &command.program, args: &command.args, env: &env, root: &root, folders: &outermost, workspace: lsp::Workspace::Folders, init_options: &command.init_options };
+        let python = self.toolchains.get(&Toolchain::Python).and_then(|s| s.python()).and_then(|t| t.path.clone());
+        let settings = toolchain::server_settings(kind, outermost.first().unwrap_or(&root), python.as_deref());
+        let launch = LspLaunch { program: &command.program, args: &command.args, env: &env, root: &root, folders: &outermost, workspace: lsp::Workspace::Folders, init_options: &command.init_options, settings: &settings };
         match LspClient::start(launch, move || ctx.request_repaint()) {
             Ok(client) => {
                 let mut server = LangServer::off(String::new());

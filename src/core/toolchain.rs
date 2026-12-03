@@ -1,4 +1,5 @@
-//! Toolchains and language servers for C/C++, Rust, Go and JavaScript/TypeScript.
+//! Toolchains and language servers for C/C++, Rust, Go, JavaScript/TypeScript, Python and
+//! JSON (schemas).
 //!
 //! Each tool is looked up on the machine (PATH and usual install folders) and can also be
 //! installed by NextIDE into the workspace folder next to the executable:
@@ -22,10 +23,11 @@ pub enum Toolchain {
     Rust,
     Go,
     Node,
+    Python,
 }
 
 impl Toolchain {
-    pub const ALL: [Toolchain; 4] = [Self::Cpp, Self::Rust, Self::Go, Self::Node];
+    pub const ALL: [Toolchain; 5] = [Self::Cpp, Self::Rust, Self::Go, Self::Node, Self::Python];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -33,6 +35,7 @@ impl Toolchain {
             Self::Rust => "Rust",
             Self::Go => "Go",
             Self::Node => "JavaScript / TypeScript",
+            Self::Python => "Python",
         }
     }
 
@@ -42,6 +45,7 @@ impl Toolchain {
             Self::Rust => "Rust",
             Self::Go => "Go",
             Self::Node => "Node.js",
+            Self::Python => "Python",
         }
     }
 
@@ -51,6 +55,7 @@ impl Toolchain {
             Language::Rust => Some(Self::Rust),
             Language::Go => Some(Self::Go),
             Language::JavaScript | Language::TypeScript | Language::Tsx => Some(Self::Node),
+            Language::Python => Some(Self::Python),
             _ => None,
         }
     }
@@ -61,6 +66,19 @@ impl Toolchain {
             Self::Rust => ServerKind::RustAnalyzer,
             Self::Go => ServerKind::Gopls,
             Self::Node => ServerKind::TypeScript,
+            Self::Python => ServerKind::Pyright,
+        }
+    }
+
+    /// Every language server of the toolchain: its own, then the ones it runs for other
+    /// languages (Node.js runs the JSON server).
+    pub fn servers(self) -> &'static [ServerKind] {
+        match self {
+            Self::Cpp => &[ServerKind::Clangd],
+            Self::Rust => &[ServerKind::RustAnalyzer],
+            Self::Go => &[ServerKind::Gopls],
+            Self::Node => &[ServerKind::TypeScript, ServerKind::Json],
+            Self::Python => &[ServerKind::Pyright],
         }
     }
 
@@ -72,6 +90,7 @@ impl Toolchain {
             Self::Rust => &[Component::Rust],
             Self::Go => &[Component::Go],
             Self::Node => &[Component::Node],
+            Self::Python => &[Component::Python],
         }
     }
 }
@@ -84,14 +103,15 @@ pub enum ServerKind {
     RustAnalyzer,
     Gopls,
     TypeScript,
+    Pyright,
+    Json,
 }
 
 impl ServerKind {
-    pub const OTHERS: [ServerKind; 4] = [Self::Clangd, Self::RustAnalyzer, Self::Gopls, Self::TypeScript];
-
     pub fn for_language(language: Language) -> Option<Self> {
         match language {
             Language::CSharp => Some(Self::CSharp),
+            Language::Json => Some(Self::Json),
             other => Toolchain::for_language(other).map(Toolchain::server),
         }
     }
@@ -103,6 +123,8 @@ impl ServerKind {
             Self::RustAnalyzer => "rust-analyzer",
             Self::Gopls => "gopls",
             Self::TypeScript => "TypeScript language server",
+            Self::Pyright => "Pyright",
+            Self::Json => "JSON language server",
         }
     }
 
@@ -113,6 +135,8 @@ impl ServerKind {
             Self::RustAnalyzer => "Rust",
             Self::Gopls => "Go",
             Self::TypeScript => "JavaScript/TypeScript",
+            Self::Pyright => "Python",
+            Self::Json => "JSON",
         }
     }
 
@@ -122,8 +146,14 @@ impl ServerKind {
             Self::Clangd => Some(Toolchain::Cpp),
             Self::RustAnalyzer => Some(Toolchain::Rust),
             Self::Gopls => Some(Toolchain::Go),
-            Self::TypeScript => Some(Toolchain::Node),
+            Self::TypeScript | Self::Json => Some(Toolchain::Node),
+            Self::Pyright => Some(Toolchain::Python),
         }
+    }
+
+    /// Runs on Node.js (installed with npm).
+    pub fn is_npm(self) -> bool {
+        matches!(self, Self::TypeScript | Self::Pyright | Self::Json)
     }
 }
 
@@ -133,6 +163,7 @@ pub enum Component {
     Rust,
     Go,
     Node,
+    Python,
     /// LLVM-MinGW: clang, lld and the MinGW headers in one folder (Windows).
     Compiler,
     CMake,
@@ -145,6 +176,7 @@ impl Component {
             Self::Rust => "Rust (rustup, stable toolchain)".into(),
             Self::Go => "Go".into(),
             Self::Node => "Node.js LTS".into(),
+            Self::Python => "Python 3".into(),
             Self::Compiler => "LLVM-MinGW (clang, C/C++ compiler)".into(),
             Self::CMake => "CMake".into(),
             Self::Server(kind) => kind.label().into(),
@@ -156,12 +188,15 @@ impl Component {
             Self::Rust => "rustc, cargo, clippy, rustfmt and rust-analyzer, from static.rust-lang.org.",
             Self::Go => "The latest stable Go release from go.dev.",
             Self::Node => "Node.js and npm (latest LTS) from nodejs.org.",
+            Self::Python => "CPython with pip and venv, from github.com/astral-sh/python-build-standalone (the builds uv uses).",
             Self::Compiler => "A self-contained clang toolchain for Windows, from github.com/mstorsjo/llvm-mingw.",
             Self::CMake => "The latest CMake release from github.com/Kitware/CMake.",
             Self::Server(ServerKind::Clangd) => "The clangd release from github.com/clangd/clangd.",
             Self::Server(ServerKind::RustAnalyzer) => "Installed with rustup when available, else from GitHub.",
             Self::Server(ServerKind::Gopls) => "Built with `go install golang.org/x/tools/gopls@latest`.",
             Self::Server(ServerKind::TypeScript) => "typescript-language-server and typescript, installed with npm.",
+            Self::Server(ServerKind::Pyright) => "Microsoft's Pyright (types, completion, navigation), installed with npm: it needs Node.js (Settings > SDKs > JavaScript).",
+            Self::Server(ServerKind::Json) => "vscode-json-language-server, installed with npm: completion, hover and validation from JSON schemas (package.json, tsconfig, appsettings, launchSettings…).",
             Self::Server(ServerKind::CSharp) => "Microsoft's Roslyn language server from nuget.org.",
         }
     }
@@ -172,12 +207,15 @@ impl Component {
             Self::Rust => rust_home(paths),
             Self::Go => go_root(paths),
             Self::Node => node_root(paths),
+            Self::Python => python_root(paths),
             Self::Compiler => paths.sdks.join("llvm-mingw"),
             Self::CMake => paths.sdks.join("cmake"),
             Self::Server(ServerKind::Clangd) => paths.tools.join("clangd"),
             Self::Server(ServerKind::RustAnalyzer) => paths.tools.join("rust-analyzer"),
             Self::Server(ServerKind::Gopls) => go_bin_dir(paths),
             Self::Server(ServerKind::TypeScript) => paths.tools.join("typescript-language-server"),
+            Self::Server(ServerKind::Pyright) => paths.tools.join("pyright"),
+            Self::Server(ServerKind::Json) => paths.tools.join("json-language-server"),
             Self::Server(ServerKind::CSharp) => sdk::language_server_dir(paths),
         }
     }
@@ -217,6 +255,18 @@ pub fn node_root(paths: &WorkspacePaths) -> PathBuf {
     paths.sdks.join("node")
 }
 
+pub fn python_root(paths: &WorkspacePaths) -> PathBuf {
+    paths.sdks.join("python")
+}
+
+fn pyright_script(paths: &WorkspacePaths) -> PathBuf {
+    paths.tools.join("pyright").join("node_modules").join("pyright").join("langserver.index.js")
+}
+
+fn json_server_script(paths: &WorkspacePaths) -> PathBuf {
+    paths.tools.join("json-language-server").join("node_modules").join("vscode-langservers-extracted").join("bin").join("vscode-json-language-server")
+}
+
 fn go_bin_dir(paths: &WorkspacePaths) -> PathBuf {
     paths.tools.join("go-bin")
 }
@@ -232,6 +282,7 @@ fn ts_server_lib(paths: &WorkspacePaths) -> PathBuf {
 /// Folders holding managed executables, in lookup order.
 pub fn managed_bin_dirs(paths: &WorkspacePaths) -> Vec<PathBuf> {
     let node = if cfg!(windows) { node_root(paths) } else { node_root(paths).join("bin") };
+    let python = python_root(paths);
     let cmake = if cfg!(target_os = "macos") { paths.sdks.join("cmake").join("CMake.app").join("Contents").join("bin") } else { paths.sdks.join("cmake").join("bin") };
     vec![
         cargo_home(paths).join("bin"),
@@ -242,6 +293,8 @@ pub fn managed_bin_dirs(paths: &WorkspacePaths) -> Vec<PathBuf> {
         paths.tools.join("clangd").join("bin"),
         go_bin_dir(paths),
         paths.tools.join("rust-analyzer"),
+        if cfg!(windows) { python.clone() } else { python.join("bin") },
+        python.join("Scripts"),
     ]
 }
 
@@ -329,9 +382,24 @@ pub struct Status {
     pub toolchain: Toolchain,
     pub tools: Vec<Tool>,
     pub server: Tool,
+    /// The other servers it runs (Node.js: the JSON server).
+    pub others: Vec<(ServerKind, Tool)>,
 }
 
 impl Status {
+    /// The executable (or script) of one of the toolchain's servers.
+    pub fn server_tool(&self, kind: ServerKind) -> Option<&Tool> {
+        if self.toolchain.server() == kind {
+            return Some(&self.server);
+        }
+        self.others.iter().find(|(k, _)| *k == kind).map(|(_, t)| t)
+    }
+
+    /// The Python interpreter found.
+    pub fn python(&self) -> Option<&Tool> {
+        self.tools.iter().find(|t| t.found() && t.name.starts_with("py"))
+    }
+
     pub fn tool(&self, name: &str) -> Option<&Tool> {
         self.tools.iter().find(|t| t.name == name && t.found())
     }
@@ -343,6 +411,7 @@ impl Status {
             Toolchain::Rust => self.tool("cargo").is_some(),
             Toolchain::Go => self.tool("go").is_some(),
             Toolchain::Node => self.tool("node").is_some(),
+            Toolchain::Python => self.python().is_some(),
         }
     }
 }
@@ -364,6 +433,7 @@ pub fn detect(paths: &WorkspacePaths, toolchain: Toolchain) -> Status {
     let env = environment(paths);
     let tool = |name: &str, candidates: &[PathBuf], args: &[&str]| probe(paths, &env, name, candidates, args);
     let home = home_dir();
+    let mut others = Vec::new();
     let (tools, server) = match toolchain {
         Toolchain::Cpp => {
             let mut tools = Vec::new();
@@ -424,10 +494,61 @@ pub fn detect(paths: &WorkspacePaths, toolchain: Toolchain) -> Status {
             } else {
                 tool("typescript-language-server", &[], &["--version"])
             };
+            others.push((ServerKind::Json, npm_script_tool("vscode-json-language-server", &json_server_script(paths), "vscode-langservers-extracted", path_var(&env))));
+            (tools, server)
+        }
+        Toolchain::Python => {
+            // The interpreter: python3, python, or the Windows launcher (the Microsoft Store
+            // stub named python.exe does not start, and is reported as such).
+            let managed = if cfg!(windows) { python_root(paths).join("python.exe") } else { python_root(paths).join("bin").join("python3") };
+            let names: &[&str] = if cfg!(windows) { &["python", "python3", "py"] } else { &["python3", "python"] };
+            let (mut interpreter, mut problem) = (None, None);
+            for name in names {
+                let candidates = if *name == "py" { vec![] } else { vec![managed.clone()] };
+                let probe = tool(name, &candidates, &["--version"]);
+                if probe.found() {
+                    interpreter = Some(probe);
+                    break;
+                }
+                if probe.problem.is_some() && problem.is_none() {
+                    problem = Some(probe);
+                }
+            }
+            let mut tools = vec![interpreter.or(problem).unwrap_or(Tool { name: "python".into(), ..Tool::default() })];
+            let pip_candidates = if cfg!(windows) { vec![python_root(paths).join("Scripts").join("pip.exe")] } else { vec![python_root(paths).join("bin").join("pip3")] };
+            let pip = tool(if cfg!(windows) { "pip" } else { "pip3" }, &pip_candidates, &["--version"]);
+            tools.push(Tool { name: "pip".into(), ..pip });
+            let script = pyright_script(paths);
+            let server = if script.is_file() {
+                npm_script_tool("pyright", &script, "pyright", path_var(&env))
+            } else {
+                match which("pyright-langserver", path_var(&env)) {
+                    Some(path) => Tool { name: "pyright".into(), path: Some(path), version: None, managed: false, problem: None },
+                    None => Tool { name: "pyright".into(), ..Tool::default() },
+                }
+            };
             (tools, server)
         }
     };
-    Status { toolchain, tools, server }
+    Status { toolchain, tools, server, others }
+}
+
+fn path_var(env: &HashMap<String, String>) -> Option<&str> {
+    env.get("PATH").map(String::as_str)
+}
+
+/// A language server installed with npm into the workspace: found when its script is there
+/// (its version read from the package.json of `package`).
+fn npm_script_tool(name: &str, script: &Path, package: &str, _path: Option<&str>) -> Tool {
+    if !script.is_file() {
+        return Tool { name: name.into(), ..Tool::default() };
+    }
+    let package_json = script.ancestors().find(|a| a.file_name().map(|n| n == package).unwrap_or(false)).map(|dir| dir.join("package.json"));
+    let version = package_json
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| json.get("version").and_then(|v| v.as_str()).map(str::to_string));
+    Tool { name: name.into(), path: Some(script.to_path_buf()), version, managed: true, problem: None }
 }
 
 fn npm_tool(paths: &WorkspacePaths, env: &HashMap<String, String>) -> Tool {
@@ -501,6 +622,16 @@ pub fn server_command(paths: &WorkspacePaths, kind: ServerKind, executable: &Pat
         ServerKind::CSharp => None,
         ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--background-index".into(), "--header-insertion=never".into()], init_options: Value::Null }),
         ServerKind::RustAnalyzer | ServerKind::Gopls => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: Value::Null }),
+        ServerKind::Pyright | ServerKind::Json => {
+            let init_options = if kind == ServerKind::Json { serde_json::json!({ "provideFormatter": true }) } else { Value::Null };
+            let is_script = executable.extension().map(|e| e == "js").unwrap_or(false) || executable.extension().is_none() && executable.starts_with(&paths.tools);
+            if is_script {
+                let node = which("node", env.get("PATH").map(String::as_str))?;
+                Some(ServerCommand { program: node, args: vec![executable.to_string_lossy().to_string(), "--stdio".into()], init_options })
+            } else {
+                Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--stdio".into()], init_options })
+            }
+        }
         ServerKind::TypeScript => {
             // typescript-language-server drives tsserver.js, which TypeScript 7 (the native
             // compiler) no longer ships: point it at the TypeScript 5 installed beside it, so a
@@ -530,12 +661,23 @@ pub fn language_id(path: &Path) -> &'static str {
         Language::Tsx => "typescriptreact",
         Language::C => "c",
         Language::Cpp => "cpp",
+        // JSON with comments: the server accepts comments there instead of reporting them.
+        Language::Json if extension == "jsonc" || is_jsonc_file(path) => "jsonc",
         Language::Json => "json",
         Language::Yaml => "yaml",
         Language::Toml => "toml",
         Language::Xml => "xml",
+        Language::Python => "python",
+        Language::Sql => "sql",
         Language::Plain => "plaintext",
     }
+}
+
+/// Well-known JSON files that allow comments (tsconfig, VS Code settings, devcontainer…).
+fn is_jsonc_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    name.starts_with("tsconfig") || name.starts_with("jsconfig") || name.starts_with(".eslintrc") || name.ends_with(".code-workspace")
+        || matches!(name.as_str(), "devcontainer.json" | ".devcontainer.json" | "launch.json" | "tasks.json" | "settings.json" | "extensions.json" | "keybindings.json" | "deno.jsonc" | ".babelrc" | "turbo.json")
 }
 
 // --------------------------------------------------------------------- installing
@@ -571,12 +713,15 @@ pub fn install(paths: &WorkspacePaths, component: Component, cancel: &CancelToke
         Component::Rust => install_rust(paths, cancel, progress, log),
         Component::Go => install_go(paths, cancel, progress),
         Component::Node => install_node(paths, cancel, progress),
+        Component::Python => install_python(paths, cancel, progress),
         Component::Compiler => install_github_folder(paths, "mstorsjo/llvm-mingw", &llvm_mingw_asset, &component.folder(paths), cancel, progress),
         Component::CMake => install_github_folder(paths, "Kitware/CMake", &cmake_asset, &component.folder(paths), cancel, progress),
         Component::Server(ServerKind::Clangd) => install_github_folder(paths, "clangd/clangd", &clangd_asset, &component.folder(paths), cancel, progress),
         Component::Server(ServerKind::RustAnalyzer) => install_rust_analyzer(paths, cancel, progress, log),
         Component::Server(ServerKind::Gopls) => install_gopls(paths, cancel, log),
         Component::Server(ServerKind::TypeScript) => install_typescript_server(paths, cancel, log),
+        Component::Server(ServerKind::Pyright) => install_npm_server(paths, ServerKind::Pyright, &["pyright"], &pyright_script(paths), cancel, log),
+        Component::Server(ServerKind::Json) => install_npm_server(paths, ServerKind::Json, &["vscode-langservers-extracted"], &json_server_script(paths), cancel, log),
         Component::Server(ServerKind::CSharp) => sdk::install_language_server(paths, cancel, progress),
     }
 }
@@ -852,6 +997,153 @@ fn install_typescript_server(paths: &WorkspacePaths, cancel: &CancelToken, log: 
     }
     let status = detect(paths, Toolchain::Node);
     Ok(status.server.version.unwrap_or_else(|| "latest".into()))
+}
+
+/// Installs a language server with npm into its folder of the workspace.
+fn install_npm_server(paths: &WorkspacePaths, kind: ServerKind, packages: &[&str], script: &Path, cancel: &CancelToken, log: &(dyn Fn(String) + Send + Sync)) -> Res<String> {
+    let env = environment(paths);
+    let mut npm = npm_command(&env).ok_or_else(|| format!("The {} is installed with npm: install Node.js first (Settings > SDKs > JavaScript).", kind.label()))?;
+    let prefix = Component::Server(kind).folder(paths);
+    std::fs::create_dir_all(&prefix).map_err(err)?;
+    // npm wants a package.json in the prefix it installs into.
+    if !prefix.join("package.json").is_file() {
+        std::fs::write(prefix.join("package.json"), "{ \"private\": true }\n").map_err(err)?;
+    }
+    npm.args.extend(["install", "--prefix", &prefix.to_string_lossy(), "--no-audit", "--no-fund", "--loglevel=error"].map(String::from));
+    npm.args.extend(packages.iter().map(|p| p.to_string()));
+    npm.cwd = Some(prefix.clone());
+    streamed(&npm, cancel, log)?;
+    if !script.is_file() {
+        return Err(format!("npm finished but the {} was not installed.", kind.label()));
+    }
+    let status = detect(paths, kind.toolchain().unwrap_or(Toolchain::Node));
+    Ok(status.server_tool(kind).and_then(|t| t.version.clone()).unwrap_or_else(|| "latest".into()))
+}
+
+/// Settings the server asks for (`workspace/configuration`) or is told about
+/// (`workspace/didChangeConfiguration`), by section.
+pub fn server_settings(kind: ServerKind, root: &Path, python: Option<&Path>) -> Value {
+    match kind {
+        ServerKind::Pyright => {
+            let interpreter = find_virtualenv(root).or_else(|| python.map(Path::to_path_buf));
+            let mut python = serde_json::json!({ "analysis": { "autoSearchPaths": true, "useLibraryCodeForTypes": true, "diagnosticMode": "openFilesOnly", "typeCheckingMode": "standard" } });
+            if let Some(interpreter) = interpreter {
+                python["pythonPath"] = Value::String(interpreter.to_string_lossy().to_string());
+            }
+            serde_json::json!({ "python": python })
+        }
+        ServerKind::Json => {
+            let schemas: Vec<Value> = JSON_SCHEMAS.iter().map(|(files, url)| serde_json::json!({ "fileMatch": files, "url": url })).collect();
+            serde_json::json!({ "json": { "validate": { "enable": true }, "format": { "enable": true }, "schemas": schemas }, "http": { "proxyStrictSSL": true } })
+        }
+        _ => Value::Null,
+    }
+}
+
+/// Schemas of well-known JSON files, from schemastore.org (files with a `$schema` property
+/// use theirs).
+const JSON_SCHEMAS: &[(&[&str], &str)] = &[
+    (&["package.json"], "https://json.schemastore.org/package.json"),
+    (&["tsconfig.json", "tsconfig.*.json", "jsconfig.json"], "https://json.schemastore.org/tsconfig.json"),
+    (&["appsettings.json", "appsettings.*.json"], "https://json.schemastore.org/appsettings.json"),
+    (&["launchSettings.json"], "https://json.schemastore.org/launchsettings.json"),
+    (&["global.json"], "https://json.schemastore.org/global.json"),
+    (&[".eslintrc", ".eslintrc.json"], "https://json.schemastore.org/eslintrc.json"),
+    (&[".prettierrc", ".prettierrc.json"], "https://json.schemastore.org/prettierrc.json"),
+    (&[".babelrc", "babel.config.json"], "https://json.schemastore.org/babelrc.json"),
+    (&["composer.json"], "https://getcomposer.org/schema.json"),
+    (&["*.code-workspace"], "https://json.schemastore.org/code-workspace.json"),
+    (&["renovate.json"], "https://docs.renovatebot.com/renovate-schema.json"),
+    (&[".vscode/settings.json"], "https://json.schemastore.org/vscode-settings.json"),
+    (&["dotnet-tools.json"], "https://json.schemastore.org/dotnet-tools.json"),
+    (&["nuget.json", "project.json"], "https://json.schemastore.org/project.json"),
+    (&["vercel.json"], "https://openapi.vercel.sh/vercel.json"),
+    (&["turbo.json"], "https://turbo.build/schema.json"),
+    (&["deno.json", "deno.jsonc"], "https://raw.githubusercontent.com/denoland/deno/main/cli/schemas/config-file.v1.json"),
+    (&[".swcrc"], "https://json.schemastore.org/swcrc.json"),
+    (&["lerna.json"], "https://json.schemastore.org/lerna.json"),
+    (&["nest-cli.json"], "https://json.schemastore.org/nest-cli.json"),
+    (&["angular.json"], "https://raw.githubusercontent.com/angular/angular-cli/main/packages/angular/cli/lib/config/workspace-schema.json"),
+];
+
+/// The interpreter of a virtual environment of the project (`.venv`, `venv`, `env`).
+pub fn find_virtualenv(root: &Path) -> Option<PathBuf> {
+    for name in [".venv", "venv", "env", ".env"] {
+        let dir = root.join(name);
+        let python = if cfg!(windows) { dir.join("Scripts").join("python.exe") } else { dir.join("bin").join("python") };
+        if dir.join("pyvenv.cfg").is_file() && python.is_file() {
+            return Some(python);
+        }
+    }
+    None
+}
+
+// Python ----------------------------------------------------------------------------
+
+/// The python-build-standalone target of this machine.
+fn python_triple() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "aarch64") => "aarch64-pc-windows-msvc",
+        ("windows", _) => "x86_64-pc-windows-msvc",
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", _) => "x86_64-apple-darwin",
+        (_, "aarch64") => "aarch64-unknown-linux-gnu",
+        _ => "x86_64-unknown-linux-gnu",
+    }
+}
+
+/// `cpython-3.13.1+20241206-x86_64-pc-windows-msvc-install_only_stripped.tar.gz` → (3, 13, 1).
+pub fn python_asset_version(name: &str, triple: &str) -> Option<(u32, u32, u32)> {
+    let rest = name.strip_prefix("cpython-")?;
+    let (version, tail) = rest.split_once('+')?;
+    if !tail.ends_with(&format!("-{triple}-install_only_stripped.tar.gz")) {
+        return None;
+    }
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// Picks the build to install: the latest 3.13 (well supported by packages), else the newest.
+pub fn pick_python_asset<'a>(names: impl Iterator<Item = &'a str>, triple: &str) -> Option<(&'a str, (u32, u32, u32))> {
+    let all: Vec<(&str, (u32, u32, u32))> = names.filter_map(|n| python_asset_version(n, triple).map(|v| (n, v))).collect();
+    all.iter().filter(|(_, v)| v.0 == 3 && v.1 == 13).max_by_key(|(_, v)| *v).or_else(|| all.iter().max_by_key(|(_, v)| *v)).copied()
+}
+
+fn install_python(paths: &WorkspacePaths, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<String> {
+    let api = std::env::var("NEXTIDE_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into());
+    let repository = "astral-sh/python-build-standalone";
+    let release = sdk::http_get_json(&format!("{api}/repos/{repository}/releases/latest"))?;
+    let triple = python_triple();
+    let mut assets: Vec<Value> = release.get("assets").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+    // The release has hundreds of assets: list them page by page when the release is cut short.
+    if pick_python_asset(assets.iter().filter_map(|a| a.get("name")?.as_str()), triple).is_none() {
+        let id = release.get("id").and_then(|i| i.as_u64()).ok_or("The Python release could not be read.")?;
+        for page in 1..=40 {
+            if cancel.is_cancelled() {
+                return Err("Cancelled".into());
+            }
+            let batch = sdk::http_get_json(&format!("{api}/repos/{repository}/releases/{id}/assets?per_page=100&page={page}"))?;
+            let batch = batch.as_array().cloned().unwrap_or_default();
+            let last = batch.len() < 100;
+            assets.extend(batch);
+            if last {
+                break;
+            }
+        }
+    }
+    let (name, version) = pick_python_asset(assets.iter().filter_map(|a| a.get("name")?.as_str()), triple).ok_or("No Python build is published for this platform.")?;
+    let asset = assets.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name)).ok_or("No Python build is published for this platform.")?;
+    let url = asset.get("browser_download_url").and_then(|u| u.as_str()).ok_or("The Python download address is missing.")?.to_string();
+    let digest = asset.get("digest").and_then(|d| d.as_str()).and_then(|d| d.strip_prefix("sha256:")).map(str::to_string);
+    let file_name = name.to_string();
+    let archive = download_verified(&url, &file_name, digest.as_deref(), paths, cancel, progress)?;
+    progress(InstallProgress::Extracting);
+    let target = python_root(paths);
+    let result = unpack_single_folder(&archive, &target, false, cancel);
+    let _ = std::fs::remove_file(&archive);
+    result?;
+    fix_permissions(&target.join("bin"));
+    Ok(format!("{}.{}.{}", version.0, version.1, version.2))
 }
 
 // GitHub releases -------------------------------------------------------------------

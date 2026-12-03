@@ -1491,6 +1491,7 @@ impl App {
                 "tools" => Tool::Tools,
                 "tests" => Tool::Tests,
                 "cve" | "security" => Tool::Security,
+                "database" | "db" => Tool::Database,
                 _ => Tool::Problems,
             });
         }
@@ -1521,6 +1522,7 @@ impl App {
                             "rust" => super::app::SdkLang::Toolchain(Toolchain::Rust),
                             "go" => super::app::SdkLang::Toolchain(Toolchain::Go),
                             "node" | "js" | "javascript" => super::app::SdkLang::Toolchain(Toolchain::Node),
+                            "python" | "py" => super::app::SdkLang::Toolchain(Toolchain::Python),
                             _ => super::app::SdkLang::Dotnet,
                         };
                     }

@@ -8,6 +8,8 @@
 //! | Rust                | `#[test]`, `#[tokio::test]`…                | `cargo test -- --exact`     | console output      |
 //! | Go                  | `func TestX(t *testing.T)` in `_test.go`    | `go test -json -run`        | JSON events         |
 //! | JavaScript / TS     | `describe` / `it` / `test` in test files    | `vitest run` / `jest`       | JSON report         |
+//! | Python (pytest)     | `test_*` functions, `Test*` classes         | `python -m pytest`          | JUnit XML report    |
+//! | Python (unittest)   | `test*` methods of `TestCase` classes        | `python -m unittest -v`     | console output      |
 
 use super::project::{Project, ProjectKind};
 use super::syntax::{Language, SymbolKind, extract_symbols};
@@ -22,6 +24,8 @@ pub enum Framework {
     Go,
     Vitest,
     Jest,
+    Pytest,
+    Unittest,
 }
 
 impl Framework {
@@ -32,6 +36,8 @@ impl Framework {
             Framework::Go => "go test",
             Framework::Vitest => "Vitest",
             Framework::Jest => "Jest",
+            Framework::Pytest => "pytest",
+            Framework::Unittest => "unittest",
         }
     }
 }
@@ -127,6 +133,7 @@ pub fn framework(project: &Project) -> Option<Framework> {
         ProjectKind::Native(Toolchain::Rust) => Some(Framework::Rust),
         ProjectKind::Native(Toolchain::Go) => Some(Framework::Go),
         ProjectKind::Native(Toolchain::Node) => node_framework(&project.path),
+        ProjectKind::Native(Toolchain::Python) => Some(if super::build::uses_pytest(project) { Framework::Pytest } else { Framework::Unittest }),
         ProjectKind::Native(_) => None,
         ProjectKind::Test => Some(Framework::DotNet),
         _ => {
@@ -167,6 +174,7 @@ pub fn discover(project: &Project) -> Vec<TestCase> {
             Framework::Rust => file.extension().is_some_and(|e| e == "rs"),
             Framework::Go => file.to_string_lossy().ends_with("_test.go"),
             Framework::Vitest | Framework::Jest => is_js_test_file(&file),
+            Framework::Pytest | Framework::Unittest => is_python_test_file(&file, framework),
         };
         if !wanted {
             continue;
@@ -177,6 +185,10 @@ pub fn discover(project: &Project) -> Vec<TestCase> {
             Framework::Rust => rust_tests(&source, &rust_module_path(dir, &file)),
             Framework::Go => go_tests(&source),
             Framework::Vitest | Framework::Jest => js_tests(&source),
+            Framework::Pytest | Framework::Unittest => {
+                let relative = file.strip_prefix(dir).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+                python_tests(&source, &relative, framework)
+            }
         };
         let relative = file.strip_prefix(dir).unwrap_or(&file).to_string_lossy().replace('\\', "/");
         for found in found {
@@ -188,7 +200,7 @@ pub fn discover(project: &Project) -> Vec<TestCase> {
                     groups
                 }
                 Framework::Go => vec![Path::new(&relative).parent().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| ".".into())],
-                Framework::Vitest | Framework::Jest => std::iter::once(relative.clone()).chain(found.groups).collect(),
+                Framework::Vitest | Framework::Jest | Framework::Pytest | Framework::Unittest => std::iter::once(relative.clone()).chain(found.groups).collect(),
             };
             let id = match framework {
                 // Fully qualified names are unique in .NET; a project prefix keeps two
@@ -351,6 +363,57 @@ fn go_tests(source: &str) -> Vec<Found> {
         found.push(Found { name: full.clone(), groups: vec![], runner_name: full, line: index + 1 });
     }
     found
+}
+
+/// pytest collects `test_*.py` and `*_test.py`; unittest discovers `test*.py`.
+fn is_python_test_file(path: &Path, framework: Framework) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(stem) = name.strip_suffix(".py") else { return false };
+    let ignored = path.components().any(|c| matches!(c.as_os_str().to_str(), Some(".venv" | "venv" | "env" | "site-packages" | "node_modules")));
+    !ignored && match framework {
+        Framework::Pytest => stem.starts_with("test_") || stem.ends_with("_test"),
+        _ => stem.starts_with("test"),
+    }
+}
+
+/// `tests/test_calc.py` → `tests.test_calc`.
+fn python_module(relative: &str) -> String {
+    relative.trim_end_matches(".py").replace('/', ".")
+}
+
+/// Test functions and methods of a Python file. pytest: `test*` functions, and `test*`
+/// methods of `Test*` classes or of `TestCase` subclasses; unittest: methods of `TestCase`
+/// subclasses only. Runner names are pytest node ids or unittest dotted names.
+fn python_tests(source: &str, relative: &str, framework: Framework) -> Vec<Found> {
+    let lines: Vec<&str> = source.lines().collect();
+    let symbols = extract_symbols(Language::Python, source);
+    let test_case_class = |name: &str| {
+        symbols.iter().find(|s| s.kind == SymbolKind::Class && s.name == name).and_then(|s| lines.get(s.line - 1)).is_some_and(|line| line.contains("TestCase") || line.contains("unittest."))
+    };
+    let module = python_module(relative);
+    symbols
+        .iter()
+        .filter(|s| s.name.starts_with("test"))
+        .filter_map(|s| {
+            let class = s.container.rsplit('.').next().unwrap_or("").to_string();
+            let wanted = match (s.kind, framework) {
+                (SymbolKind::Function, Framework::Pytest) => s.container.is_empty(),
+                (SymbolKind::Method, Framework::Pytest) => class.starts_with("Test") || test_case_class(&class),
+                (SymbolKind::Method, _) => test_case_class(&class),
+                _ => false,
+            };
+            if !wanted {
+                return None;
+            }
+            let runner_name = match framework {
+                Framework::Pytest if class.is_empty() => format!("{relative}::{}", s.name),
+                Framework::Pytest => format!("{relative}::{}::{}", s.container.replace('.', "::"), s.name),
+                _ => format!("{module}.{}.{}", s.container, s.name),
+            };
+            let groups = if s.container.is_empty() { vec![] } else { vec![s.container.clone()] };
+            Some(Found { name: s.name.clone(), groups, runner_name, line: s.line })
+        })
+        .collect()
 }
 
 fn is_js_test_file(path: &Path) -> bool {
@@ -574,6 +637,16 @@ pub fn command(plan: &RunPlan, report: &Path) -> Command {
             }
             Command { program: "npm".into(), args }
         }
+        Framework::Pytest => {
+            let mut args: Vec<String> = vec!["-m".into(), "pytest".into(), "-v".into(), "--tb=short".into(), "-p".into(), "no:cacheprovider".into(), format!("--junitxml={}", report.to_string_lossy())];
+            args.extend(names.iter().map(|n| n.to_string()));
+            Command { program: super::build::python_program(&plan.dir), args }
+        }
+        Framework::Unittest => {
+            let mut args: Vec<String> = vec!["-m".into(), "unittest".into(), "-v".into()];
+            args.extend(names.iter().map(|n| n.to_string()));
+            Command { program: super::build::python_program(&plan.dir), args }
+        }
     }
 }
 
@@ -601,6 +674,10 @@ pub struct Collector {
     rust_results: Vec<(String, String, Outcome)>,
     /// Go: output per (package, test).
     go_output: HashMap<(String, String), String>,
+    /// unittest: outcomes by dotted name, and the traceback being read (name, text).
+    unittest_results: Vec<(String, Outcome)>,
+    unittest_failure: Option<(String, String)>,
+    unittest_tracebacks: HashMap<String, String>,
 }
 
 impl Collector {
@@ -613,7 +690,60 @@ impl Collector {
             }
             Framework::Go => self.go_line(plan, line),
             Framework::DotNet => dotnet_live_line(plan, line),
-            Framework::Vitest | Framework::Jest => vec![],
+            Framework::Unittest => {
+                self.unittest_line(line);
+                vec![]
+            }
+            Framework::Vitest | Framework::Jest | Framework::Pytest => vec![],
+        }
+    }
+
+    /// `test_add (tests.test_calc.CalcTests.test_add) ... ok`, then the failure blocks
+    /// `FAIL: test_add (tests.test_calc.CalcTests.test_add)` with their traceback.
+    fn unittest_line(&mut self, line: &str) {
+        let trimmed = line.trim_end();
+        let dotted = |text: &str| -> Option<String> {
+            let (method, rest) = text.split_once(" (")?;
+            let inside = rest.split(')').next()?;
+            // Python < 3.11 prints the class only: `test_add (tests.test_calc.CalcTests)`.
+            Some(if inside.ends_with(&format!(".{method}")) { inside.to_string() } else { format!("{inside}.{method}") })
+        };
+        if let Some((head, status)) = trimmed.rsplit_once(" ... ") {
+            let outcome = match status.trim() {
+                "ok" => Some(Outcome::Passed),
+                "FAIL" | "ERROR" => Some(Outcome::Failed),
+                s if s.starts_with("skipped") || s == "expected failure" => Some(Outcome::Skipped),
+                "unexpected success" => Some(Outcome::Failed),
+                _ => None,
+            };
+            if let (Some(outcome), Some(name)) = (outcome, dotted(head)) {
+                self.unittest_results.push((name, outcome));
+            }
+            return;
+        }
+        for prefix in ["FAIL: ", "ERROR: "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                self.flush_unittest_failure();
+                self.unittest_failure = dotted(rest).map(|name| (name, String::new()));
+                return;
+            }
+        }
+        if trimmed.starts_with("======") || trimmed.starts_with("Ran ") {
+            self.flush_unittest_failure();
+            return;
+        }
+        if let Some((_, text)) = &mut self.unittest_failure {
+            if !(text.is_empty() && trimmed.starts_with("------")) {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+    }
+
+    fn flush_unittest_failure(&mut self) {
+        if let Some((name, text)) = self.unittest_failure.take() {
+            let text = text.trim_end().trim_end_matches(|c| c == '-').trim_end().to_string();
+            self.unittest_tracebacks.insert(name, text);
         }
     }
 
@@ -735,6 +865,27 @@ impl Collector {
             }
             Framework::DotNet => std::fs::read_to_string(report).map(|xml| trx_events(plan, &xml)).unwrap_or_default(),
             Framework::Vitest | Framework::Jest => std::fs::read_to_string(report).map(|json| jest_events(plan, &json)).unwrap_or_default(),
+            Framework::Pytest => std::fs::read_to_string(report).map(|xml| junit_events(plan, &xml)).unwrap_or_default(),
+            Framework::Unittest => {
+                self.flush_unittest_failure();
+                let mut events = Vec::new();
+                for (name, outcome) in std::mem::take(&mut self.unittest_results) {
+                    let mut result = TestResult::new(outcome);
+                    if let Some(traceback) = self.unittest_tracebacks.remove(&name) {
+                        result.message = traceback.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                        result.stack = traceback;
+                    }
+                    match plan.known.iter().find(|t| t.runner_name == name) {
+                        Some(case) => events.push(Event::Result { id: case.id.clone(), result }),
+                        None => {
+                            let case = runtime_case(plan, &name, vec![]);
+                            events.push(Event::Discovered(case.clone()));
+                            events.push(Event::Result { id: case.id, result });
+                        }
+                    }
+                }
+                events
+            }
             Framework::Go => vec![],
         }
     }
@@ -874,6 +1025,74 @@ pub fn trx_events(plan: &RunPlan, xml: &str) -> Vec<Event> {
     events
 }
 
+/// Results of a JUnit XML report (pytest `--junitxml`): `<testcase classname="tests.test_calc.
+/// CalcTests" name="test_add[1-2]" time="0.01">` with `<failure>`, `<error>` or `<skipped>`.
+/// Parametrized cases are merged into their test.
+pub fn junit_events(plan: &RunPlan, xml: &str) -> Vec<Event> {
+    let Ok(document) = roxmltree::Document::parse(xml) else { return vec![] };
+    // The pytest node id of each known test, as "module.Class::name" to match classname.
+    let key_of = |t: &TestCase| -> String {
+        let mut parts = t.runner_name.split("::");
+        let file = parts.next().unwrap_or("");
+        let rest: Vec<&str> = parts.collect();
+        let (classes, name) = rest.split_at(rest.len().saturating_sub(1));
+        let mut dotted = python_module(file);
+        for class in classes {
+            dotted.push('.');
+            dotted.push_str(class);
+        }
+        format!("{dotted}::{}", name.first().unwrap_or(&""))
+    };
+    let mut merged: Vec<(String, TestResult)> = Vec::new();
+    for case in document.descendants().filter(|n| n.has_tag_name("testcase")) {
+        let class = case.attribute("classname").unwrap_or("");
+        let full = case.attribute("name").unwrap_or("");
+        let (base, parameters) = match full.split_once('[') {
+            Some((base, rest)) => (base, Some(rest.trim_end_matches(']'))),
+            None => (full, None),
+        };
+        let duration = case.attribute("time").and_then(|t| t.parse::<f64>().ok());
+        let problem = case.children().find(|n| n.has_tag_name("failure") || n.has_tag_name("error"));
+        let skipped = case.children().any(|n| n.has_tag_name("skipped"));
+        let outcome = if problem.is_some() { Outcome::Failed } else if skipped { Outcome::Skipped } else { Outcome::Passed };
+        let message = problem.and_then(|p| p.attribute("message")).unwrap_or("").to_string();
+        let stack = problem.and_then(|p| p.text()).unwrap_or("").trim().to_string();
+        let output = case.children().filter(|n| n.has_tag_name("system-out") || n.has_tag_name("system-err")).filter_map(|n| n.text()).collect::<Vec<_>>().join("\n");
+        let key = format!("{class}::{base}");
+        let index = match merged.iter().position(|(k, _)| *k == key) {
+            Some(index) => index,
+            None => {
+                merged.push((key.clone(), TestResult::new(Outcome::NotRun)));
+                merged.len() - 1
+            }
+        };
+        let entry = &mut merged[index].1;
+        match parameters {
+            Some(parameters) => {
+                if entry.outcome == Outcome::NotRun {
+                    entry.outcome = outcome;
+                }
+                entry.add_case(CaseResult { name: format!("[{parameters}]"), outcome, duration, message, stack });
+            }
+            None => *entry = TestResult { outcome, duration, message, stack, output, cases: vec![] },
+        }
+    }
+    let mut events = Vec::new();
+    for (key, result) in merged {
+        match plan.known.iter().find(|t| key_of(t) == key) {
+            Some(case) => events.push(Event::Result { id: case.id.clone(), result }),
+            None => {
+                let (class, name) = key.split_once("::").unwrap_or(("", &key));
+                let mut case = runtime_case(plan, &key, vec![class.to_string()]);
+                case.name = name.to_string();
+                events.push(Event::Discovered(case.clone()));
+                events.push(Event::Result { id: case.id, result });
+            }
+        }
+    }
+    events
+}
+
 /// Results of a Jest / Vitest JSON report.
 pub fn jest_events(plan: &RunPlan, json: &str) -> Vec<Event> {
     let Ok(report) = serde_json::from_str::<serde_json::Value>(json) else { return vec![] };
@@ -941,6 +1160,7 @@ pub fn run(
     let _ = std::fs::create_dir_all(&run_dir);
     let report = run_dir.join(match plan.framework {
         Framework::DotNet => "results.trx",
+        Framework::Pytest => "results.xml",
         _ => "results.json",
     });
     let _ = std::fs::remove_file(&report);
@@ -1041,6 +1261,46 @@ public class CalculatorTests
         let names: Vec<(&str, usize)> = found.iter().map(|f| (f.runner_name.as_str(), f.line)).collect();
         assert_eq!(names, [("Store adds (a) user", 4), ("top", 9)]);
         assert!(is_js_test_file(Path::new("/w/src/store.test.ts")) && !is_js_test_file(Path::new("/w/src/store.ts")));
+    }
+
+    #[test]
+    fn finds_and_reads_python_tests() {
+        let source = "import unittest\n\ndef test_adds():\n    assert 1 + 1 == 2\n\ndef helper():\n    pass\n\nclass TestStore:\n    def test_finds(self):\n        pass\n\n    def setup_method(self):\n        pass\n\nclass CalcTests(unittest.TestCase):\n    def test_divides(self):\n        pass\n";
+        let pytest: Vec<(String, usize)> = python_tests(source, "tests/test_calc.py", Framework::Pytest).into_iter().map(|f| (f.runner_name, f.line)).collect();
+        assert_eq!(pytest, [("tests/test_calc.py::test_adds".to_string(), 3), ("tests/test_calc.py::TestStore::test_finds".to_string(), 10), ("tests/test_calc.py::CalcTests::test_divides".to_string(), 17)]);
+        let unittest: Vec<String> = python_tests(source, "tests/test_calc.py", Framework::Unittest).into_iter().map(|f| f.runner_name).collect();
+        assert_eq!(unittest, ["tests.test_calc.CalcTests.test_divides"]);
+        assert!(is_python_test_file(Path::new("/p/tests/test_calc.py"), Framework::Pytest));
+        assert!(!is_python_test_file(Path::new("/p/.venv/lib/test_x.py"), Framework::Pytest));
+        assert!(!is_python_test_file(Path::new("/p/testing.py"), Framework::Pytest));
+
+        // pytest's JUnit report, with a parametrized test and a failure.
+        let case = |runner: &str, name: &str| TestCase { id: runner.into(), name: name.into(), groups: vec![], runner_name: runner.into(), file: "/p/tests/test_calc.py".into(), line: 1, project: "/p/pyproject.toml".into(), framework: Framework::Pytest };
+        let known = vec![case("tests/test_calc.py::test_adds", "test_adds"), case("tests/test_calc.py::TestStore::test_finds", "test_finds")];
+        let xml = r#"<?xml version="1.0"?><testsuites><testsuite name="pytest">
+            <testcase classname="tests.test_calc" name="test_adds[1-2]" time="0.001"/>
+            <testcase classname="tests.test_calc" name="test_adds[2-3]" time="0.002"><failure message="assert 5 == 4">tests/test_calc.py:4: AssertionError</failure></testcase>
+            <testcase classname="tests.test_calc.TestStore" name="test_finds" time="0.01"><skipped message="later"/></testcase>
+        </testsuite></testsuites>"#;
+        let events = junit_events(&plan(Framework::Pytest, known), xml);
+        let result = |id: &str| events.iter().find_map(|e| match e { Event::Result { id: i, result } if i == id => Some(result.clone()), _ => None }).unwrap();
+        let adds = result("tests/test_calc.py::test_adds");
+        assert_eq!((adds.outcome, adds.cases.len()), (Outcome::Failed, 2));
+        assert!(adds.message.contains("assert 5 == 4"), "{}", adds.message);
+        assert_eq!(result("tests/test_calc.py::TestStore::test_finds").outcome, Outcome::Skipped);
+
+        // unittest's console.
+        let known = vec![TestCase { framework: Framework::Unittest, ..case("tests.test_calc.CalcTests.test_divides", "test_divides") }];
+        let plan = plan(Framework::Unittest, known);
+        let mut collector = Collector::default();
+        for line in ["test_divides (tests.test_calc.CalcTests.test_divides) ... FAIL", "", "======================================================================", "FAIL: test_divides (tests.test_calc.CalcTests.test_divides)", "----------------------------------------------------------------------", "Traceback (most recent call last):", "  File \"tests/test_calc.py\", line 18, in test_divides", "AssertionError: 1 != 2", "", "----------------------------------------------------------------------", "Ran 1 test in 0.001s"] {
+            collector.line(&plan, line);
+        }
+        let events = collector.finish(&plan, Path::new("/none"));
+        let Event::Result { result, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!(result.outcome, Outcome::Failed);
+        assert_eq!(result.message, "AssertionError: 1 != 2");
+        assert!(result.stack.starts_with("Traceback"));
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub struct NewProjectState {
 pub enum SettingsTab {
     Appearance,
     Editor,
+    Features,
     Keyboard,
     Sdk,
     Ai,
@@ -51,12 +52,13 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 8] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
+    pub const ALL: [SettingsTab; 9] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Features, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
 
     pub fn title(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Editor => "Editor",
+            SettingsTab::Features => "Features",
             SettingsTab::Keyboard => "Keymap",
             SettingsTab::Sdk => "SDKs & tools",
             SettingsTab::Ai => "AI",
@@ -70,6 +72,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Appearance => icons::PALETTE,
             SettingsTab::Editor => icons::CODE,
+            SettingsTab::Features => icons::TUNE,
             SettingsTab::Keyboard => icons::KEYBOARD,
             SettingsTab::Sdk => icons::DEPLOYED_CODE,
             SettingsTab::Ai => icons::AUTO_AWESOME,
@@ -783,6 +786,32 @@ impl App {
         }
 
         ui.add_space(4.0);
+        }
+        if page == SettingsTab::Features {
+            use crate::core::completion::Options;
+            use std::sync::atomic::Ordering;
+            widgets::text(ui, "Completion", egui::FontId::new(14.0, super::theme::medium()), c.primary);
+            ui.add(egui::Label::new(egui::RichText::new("What NextIDE adds after the item you accept with Enter or Tab, as in Rider. Nothing is added in the middle of a line.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add_space(8.0);
+            let before = Options::from_bits(super::editor::COMPLETION_SUFFIX.load(Ordering::Relaxed));
+            let mut options = before;
+            setting_row(ui, "Space after keywords", "public ▸ \"public \", return ▸ \"return \", def ▸ \"def \": keywords that are always followed by something.", &mut |ui| {
+                widgets::switch(ui, th, &mut options.space_after_keywords);
+            });
+            setting_row(ui, "Parentheses after methods", "Greet ▸ \"Greet(|)\" with the caret inside when it takes arguments, after them when it takes none; also new Type().", &mut |ui| {
+                widgets::switch(ui, th, &mut options.method_parentheses);
+            });
+            setting_row(ui, "Parentheses after statements", "if ▸ \"if (|)\", and while, for, foreach, switch, catch, using, lock; nameof ▸ \"nameof(|)\" (C#, JavaScript, TypeScript, C/C++).", &mut |ui| {
+                widgets::switch(ui, th, &mut options.statement_parentheses);
+            });
+            setting_row(ui, "New line after block keywords", "Python: else ▸ \"else:\" and a new indented line (also try, finally); try, finally, do ▸ a block with the caret inside.", &mut |ui| {
+                widgets::switch(ui, th, &mut options.newline_after_blocks);
+            });
+            if options != before {
+                super::editor::COMPLETION_SUFFIX.store(options.to_bits(), Ordering::Relaxed);
+                self.db.set_setting(keys::COMPLETION_SUFFIX, &options.to_bits().to_string());
+            }
+            ui.add_space(4.0);
         }
         if page == SettingsTab::Keyboard {
             let mut keymap = self.keymap.preset;

@@ -262,6 +262,8 @@ fn fence_language(name: &str) -> Option<Language> {
         "yaml" | "yml" => Language::Yaml,
         "toml" => Language::Toml,
         "xml" => Language::Xml,
+        "python" | "py" | "python3" => Language::Python,
+        "sql" | "sqlite" | "postgresql" | "mysql" => Language::Sql,
         _ => return None,
     })
 }
@@ -601,6 +603,7 @@ pub fn keyword_card(language: Language, word: &str) -> Option<DocCard> {
         Language::Go => super::keywords::GO,
         Language::JavaScript | Language::TypeScript | Language::Tsx => super::keywords::SCRIPT,
         Language::C | Language::Cpp => super::keywords::CPP,
+        Language::Python => super::keywords::PYTHON,
         _ => return None,
     };
     let &(_, description, example) = table.iter().find(|(k, _, _)| *k == word)?;
@@ -630,6 +633,7 @@ fn keyword_link(language: Language, word: &str) -> String {
             }
         }
         Language::Rust => format!("https://doc.rust-lang.org/std/keyword.{word}.html"),
+        Language::Python => "https://docs.python.org/3/reference/compound_stmts.html".into(),
         Language::Go => "https://go.dev/ref/spec".into(),
         Language::TypeScript | Language::Tsx if super::keywords::TYPESCRIPT_ONLY.contains(&word) => "https://www.typescriptlang.org/docs/handbook/2/everyday-types.html".into(),
         Language::JavaScript | Language::TypeScript | Language::Tsx => format!("https://developer.mozilla.org/en-US/search?q={word}"),

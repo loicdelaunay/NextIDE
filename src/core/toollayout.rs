@@ -18,6 +18,7 @@ pub enum Tool {
     Tests,
     Security,
     Tools,
+    Database,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,7 +49,7 @@ impl Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 13] = [
         Tool::Explorer,
         Tool::Search,
         Tool::NuGet,
@@ -60,6 +61,7 @@ impl Tool {
         Tool::Tests,
         Tool::Security,
         Tool::Tools,
+        Tool::Database,
         Tool::Chat,
     ];
 
@@ -77,6 +79,7 @@ impl Tool {
             Tool::Tests => "Tests",
             Tool::Security => "CVE",
             Tool::Tools => "Tools",
+            Tool::Database => "Database",
         }
     }
 

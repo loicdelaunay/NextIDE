@@ -65,6 +65,7 @@ pub fn fix_command(dependency: &Dependency, version: &str) -> String {
         Ecosystem::Crates => format!("cargo update -p {}@{} --precise {version}", dependency.name, dependency.version),
         Ecosystem::Go => format!("go get {}@v{}", dependency.name, version.trim_start_matches('v')),
         Ecosystem::Npm => format!("npm install {}@{version}", dependency.name),
+        Ecosystem::PyPI => format!("python -m pip install \"{}=={version}\"", dependency.name),
     }
 }
 
