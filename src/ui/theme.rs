@@ -453,6 +453,16 @@ impl Theme {
         widgets.open.fg_stroke = egui::Stroke::new(1.0, c.on_surface);
         widgets.open.corner_radius = radius;
 
+        // Text rendering: hinting, glyphs on whole pixels, contrast (Settings > Appearance).
+        let rendering = crate::core::textrender::current();
+        visuals.text_options.font_hinting = rendering.hinting != crate::core::textrender::Hinting::None;
+        visuals.text_options.subpixel_binning = rendering.subpixel;
+        let gamma = crate::core::textrender::gamma(rendering.contrast, self.dark);
+        visuals.text_options.color_transfer_function = if rendering.contrast == 50 {
+            if self.dark { egui::epaint::FontColorTransferFunction::DARK_MODE_DEFAULT } else { egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT }
+        } else {
+            egui::epaint::FontColorTransferFunction::Gamma(gamma)
+        };
         ctx.set_visuals(visuals);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -517,6 +527,26 @@ pub fn install_fonts(ctx: &egui::Context, ui_font: Option<Vec<u8>>, code_font: O
     fonts.families.insert(FontFamily::Monospace, chain(code));
     fonts.families.insert(mono_bold(), chain(code_bold));
     fonts.families.insert(icon_family(), vec!["material-symbols".to_string()]);
+
+    // Grid fitting of the text faces (the icons keep egui's default).
+    use crate::core::textrender::Hinting;
+    let rendering = crate::core::textrender::current();
+    // Normal (ClearType-like) also fits horizontally, advances included, as GDI does.
+    let smooth = |light: bool| egui::epaint::text::HintingTarget::Smooth(egui::epaint::text::SmoothHinting { light, symmetric_rendering: light, preserve_linear_metrics: light });
+    let (hinting, target) = match rendering.hinting {
+        Hinting::None => (Some(false), egui::epaint::text::HintingTarget::default()),
+        Hinting::Light => (Some(true), smooth(true)),
+        Hinting::Normal => (Some(true), smooth(false)),
+        Hinting::Mono => (Some(true), egui::epaint::text::HintingTarget::Mono),
+    };
+    for (name, data) in fonts.font_data.iter_mut() {
+        if name != "material-symbols" && !name.starts_with("emoji") && !name.contains("Emoji") {
+            let mut tweaked = (**data).clone();
+            tweaked.tweak.hinting = hinting;
+            tweaked.tweak.hinting_target = target;
+            *data = Arc::new(tweaked);
+        }
+    }
     ctx.set_fonts(fonts);
 }
 

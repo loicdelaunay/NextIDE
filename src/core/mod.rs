@@ -18,6 +18,7 @@ pub mod process;
 pub mod project;
 pub mod sdk;
 pub mod syntax;
+pub mod textrender;
 pub mod templates;
 pub mod toolchain;
 pub mod update;

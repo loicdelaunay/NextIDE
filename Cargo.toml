@@ -46,6 +46,9 @@ crossbeam-channel = "0.5"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [profile.dev]
 opt-level = 1
 

@@ -621,6 +621,57 @@ impl App {
             }
         }
 
+        // Text rendering: hinting, glyphs on whole pixels, contrast.
+        {
+            use crate::core::textrender::{Mode, SystemSmoothing};
+            let mut settings = self.text_rendering_settings();
+            let before = settings;
+            let system = crate::core::textrender::system_smoothing();
+            let system_name = match system {
+                Some(SystemSmoothing::ClearType { contrast }) => format!("Windows: ClearType, contrast {contrast}"),
+                Some(SystemSmoothing::Standard) => "Windows: standard smoothing".to_string(),
+                Some(SystemSmoothing::Off) => "Windows: smoothing off".to_string(),
+                None => "ClearType-like on this system".to_string(),
+            };
+            let detail = if settings.mode == Mode::System { format!("{} ({system_name}).", settings.mode.description().trim_end_matches('.')) } else { settings.mode.description().to_string() };
+            setting_row(ui, "Text rendering", &detail, &mut |ui| {
+                egui::ComboBox::from_id_salt("text-rendering").width(240.0).selected_text(egui::RichText::new(settings.mode.title()).font(widgets::body())).show_ui(ui, |ui| {
+                    for mode in Mode::ALL {
+                        if ui.selectable_label(settings.mode == mode, mode.title()).on_hover_text(mode.description()).clicked() {
+                            settings.mode = mode;
+                        }
+                    }
+                });
+            });
+            let resolved = settings.resolve();
+            setting_row(ui, "Text contrast", "Higher draws thicker, darker strokes; Auto takes the value of the mode (or of Windows).", &mut |ui| {
+                let mut auto = settings.contrast.is_none();
+                if widgets::chip(ui, th, None, "Auto", auto).clicked() {
+                    auto = !auto;
+                    settings.contrast = if auto { None } else { Some(resolved.contrast) };
+                }
+                let mut value = resolved.contrast as f32;
+                let slider = ui.add_enabled(!auto, egui::Slider::new(&mut value, 0.0..=100.0).step_by(5.0).show_value(true));
+                if slider.changed() {
+                    settings.contrast = Some(value as u8);
+                }
+            });
+            // Preview with the editor font, at the editor size.
+            egui::Frame::NONE.fill(c.surface_container_lowest).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (text, font) in [
+                    ("fn main() { let total: u32 = items.iter().sum(); } // 0O 1lI |", widgets::mono(th.editor_font_size)),
+                    ("The quick brown fox jumps over the lazy dog — 0123456789", widgets::body()),
+                ] {
+                    widgets::text(ui, text, font, c.on_surface);
+                }
+            });
+            ui.add_space(6.0);
+            if settings != before {
+                self.set_text_rendering(settings);
+            }
+        }
+
         let mut scale = self.db.setting_f32(keys::UI_SCALE, 1.0);
         setting_row(ui, "Interface scale", "", &mut |ui| {
             let options = [("", "90%"), ("", "100%"), ("", "110%"), ("", "125%"), ("", "150%")];

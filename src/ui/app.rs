@@ -374,6 +374,7 @@ impl App {
         let mut th = Theme::with_preset(preset, theme::parse_hex(&seed).unwrap_or(egui::Color32::from_rgb(0x67, 0x50, 0xA4)), dark);
         th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(9.0, 28.0);
         let load_font = |key: &str| db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
+        crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         theme::install_fonts(ctx, load_font(keys::UI_FONT), load_font(keys::EDITOR_FONT));
         th.apply(ctx);
         ctx.set_zoom_factor(db.setting_f32(keys::UI_SCALE, 1.0).clamp(0.75, 2.0));
@@ -503,6 +504,27 @@ impl App {
         self.db.set_setting(key, &path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
         let load = |key: &str| self.db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
         theme::install_fonts(&self.ctx, load(keys::UI_FONT), load(keys::EDITOR_FONT));
+    }
+
+    fn read_text_rendering(db: &Database) -> crate::core::textrender::Settings {
+        crate::core::textrender::Settings {
+            mode: crate::core::textrender::Mode::from_id(&db.setting_or(keys::TEXT_RENDERING, "system")),
+            contrast: db.setting(keys::TEXT_CONTRAST).and_then(|v| v.parse::<u8>().ok()).map(|v| v.min(100)),
+        }
+    }
+
+    pub(super) fn text_rendering_settings(&self) -> crate::core::textrender::Settings {
+        Self::read_text_rendering(&self.db)
+    }
+
+    /// Saves and applies a text rendering choice: the fonts are rebuilt with the new hinting.
+    pub(super) fn set_text_rendering(&mut self, settings: crate::core::textrender::Settings) {
+        self.db.set_setting(keys::TEXT_RENDERING, settings.mode.id());
+        self.db.set_setting(keys::TEXT_CONTRAST, &settings.contrast.map(|c| c.to_string()).unwrap_or_default());
+        crate::core::textrender::set(settings.resolve());
+        let load = |key: &str| self.db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
+        theme::install_fonts(&self.ctx, load(keys::UI_FONT), load(keys::EDITOR_FONT));
+        self.th.apply(&self.ctx);
     }
 
     pub(super) fn scan_fonts(&mut self) {
