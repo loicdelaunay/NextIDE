@@ -6,6 +6,7 @@ pub mod audit;
 pub mod buffer;
 pub mod build;
 pub mod chat;
+pub mod codevision;
 pub mod codescan;
 pub mod dap;
 pub mod db;

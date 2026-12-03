@@ -103,6 +103,8 @@ pub enum Msg {
     /// A piece of the answer being streamed in the AI chat, then its end.
     ChatDelta { generation: u64, text: String },
     ChatDone { generation: u64, error: Option<String> },
+    /// Code Vision hints of a file, for a version of its buffer.
+    CodeVision { path: PathBuf, version: u64, lenses: Vec<crate::core::codevision::Lens> },
 }
 
 /// Where the self-update stands.
@@ -387,6 +389,7 @@ pub struct App {
     /// Vulnerabilities of the packages and security findings in the code (CVE tool window).
     pub(super) security: super::security::SecurityState,
     pub(super) chat: super::chat::ChatState,
+    pub(super) vision_busy: bool,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
 }
@@ -405,6 +408,7 @@ impl App {
         th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(9.0, 28.0);
         let load_font = |key: &str| db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
+        super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
         super::editor::HOVER_DELAY_MS.store(db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600), std::sync::atomic::Ordering::Relaxed);
         theme::install_fonts(ctx, load_font(keys::UI_FONT), load_font(keys::EDITOR_FONT));
         th.apply(ctx);
@@ -473,6 +477,7 @@ impl App {
             tests: Default::default(),
             security: Default::default(),
             chat: Default::default(),
+            vision_busy: false,
             pending_open: None,
             startup: startup.clone(),
             paths,
@@ -932,6 +937,7 @@ impl App {
                         client.files_changed(&[path.clone()]);
                     }
                 }
+                self.code_vision_outdated();
                 if let Some(solution) = self.solution.clone() {
                     let index = self.index.clone();
                     let file = path.clone();
@@ -1164,6 +1170,7 @@ impl App {
                 EditorAction::Format => self.format_doc(index, false),
                 EditorAction::RunTests { ids } => self.run_tests(ids),
                 EditorAction::AskAi { command } => self.ask_ai(command),
+                EditorAction::ShowLocations { title, targets } => self.show_locations(title, targets),
                 EditorAction::ToggleBreakpoint { line } => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
                         self.toggle_breakpoint(&path, line);
@@ -2123,6 +2130,7 @@ impl App {
                 Msg::SecurityReview { findings, done, total, last } => self.on_security_review(findings, done, total, last),
                 Msg::ChatDelta { generation, text } => self.on_chat_delta(generation, text),
                 Msg::ChatDone { generation, error } => self.on_chat_done(generation, error),
+                Msg::CodeVision { path, version, lenses } => self.on_code_vision(path, version, lenses),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;
@@ -2185,6 +2193,7 @@ impl App {
         self.handle_debug_events();
         self.pump_documents(now);
         self.pump_ai(now);
+        self.pump_code_vision(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;
         }

@@ -110,6 +110,8 @@ pub enum EditorAction {
     /// "AI" entries of the context menu: a chat slash command on the selection or the file,
     /// or (empty) add the selection to the next chat request.
     AskAi { command: &'static str },
+    /// A Code Vision hint was clicked: its usages, implementations… (title, places).
+    ShowLocations { title: String, targets: Arc<Vec<crate::core::codevision::Location>> },
 }
 
 /// The pointer resting on a word, waiting for the documentation delay.
@@ -125,6 +127,9 @@ struct HoverProbe {
 
 /// Documentation on hover (Settings > Editor): delay in milliseconds, 0 = off.
 pub static HOVER_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(600);
+
+/// Code Vision above declarations (Settings > Editor).
+pub static CODE_VISION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 impl Doc {
     /// The pointer still rests on the word starting at `start`, so a late answer of the
@@ -187,6 +192,11 @@ pub struct Doc {
     pub execution_line: Option<usize>,
     /// Tests and test classes of the file, with their last result (run icons in the gutter).
     pub test_marks: Vec<super::unittests::TestMark>,
+    /// Code Vision hints (usages, implementations…) and the buffer version they were
+    /// computed for; `lenses_requested` is the version being computed.
+    pub lenses: Arc<Vec<crate::core::codevision::Lens>>,
+    pub lenses_version: Option<u64>,
+    pub lenses_requested: Option<u64>,
     hover_probe: Option<HoverProbe>,
     /// The word last clicked: no documentation pops up on it until the pointer leaves it
     /// (the user is editing there, not reading).
@@ -246,6 +256,9 @@ impl Doc {
             breakpoints: BTreeSet::new(),
             execution_line: None,
             test_marks: Vec::new(),
+            lenses: Arc::new(Vec::new()),
+            lenses_version: None,
+            lenses_requested: None,
             hover_probe: None,
             hover_suppressed: None,
             last_key_time: 0.0,
@@ -957,11 +970,34 @@ struct Metrics {
     row_height: f32,
     gutter: f32,
     origin: Pos2,
+    /// 0-based lines with Code Vision hints, sorted: each gets a band of `lens_height` above.
+    lens_lines: Vec<usize>,
+    lens_height: f32,
 }
 
 impl Metrics {
+    /// Top of the text of `line`, below its Code Vision band.
     fn line_top(&self, line: usize) -> f32 {
-        self.origin.y + line as f32 * self.row_height
+        self.origin.y + self.line_offset(line)
+    }
+    fn line_offset(&self, line: usize) -> f32 {
+        line as f32 * self.row_height + self.lens_lines.partition_point(|&l| l <= line) as f32 * self.lens_height
+    }
+    /// The line at `y` pixels below the top of the content (a band belongs to the line under it).
+    fn line_at(&self, y: f32, line_count: usize) -> usize {
+        let (mut low, mut high) = (0usize, line_count.max(1));
+        while low + 1 < high {
+            let middle = (low + high) / 2;
+            if self.line_offset(middle) - self.lens_height_of(middle) <= y {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+    fn lens_height_of(&self, line: usize) -> f32 {
+        if self.lens_lines.binary_search(&line).is_ok() { self.lens_height } else { 0.0 }
     }
     fn text_left(&self) -> f32 {
         self.origin.x + self.gutter
@@ -1000,18 +1036,24 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let _ = available; // the editor sits on its card, which is already painted
 
     let scroll = egui::ScrollArea::both().id_salt(editor_id).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+        let lens_height = (row_height * 0.85).round();
+        let lens_lines: Vec<usize> = if CODE_VISION.load(std::sync::atomic::Ordering::Relaxed) {
+            doc.lenses.iter().map(|l| l.line.saturating_sub(1)).filter(|&l| l < line_count).collect()
+        } else {
+            Vec::new()
+        };
         let content = vec2(
             (gutter + widest as f32 * char_width + 120.0).max(viewport.width()),
-            (line_count as f32 * row_height + viewport.height() * 0.5).max(viewport.height()),
+            (line_count as f32 * row_height + lens_lines.len() as f32 * lens_height + viewport.height() * 0.5).max(viewport.height()),
         );
         let (rect, _) = ui.allocate_exact_size(content, Sense::hover());
         let response = ui.interact(rect, editor_id, Sense::click_and_drag());
-        let m = Metrics { font: font.clone(), row_height, gutter, origin: rect.min };
+        let m = Metrics { font: font.clone(), row_height, gutter, origin: rect.min, lens_lines, lens_height };
         let clip = ui.clip_rect();
         let painter = ui.painter().clone();
 
-        let first = ((viewport.min.y / row_height).floor().max(0.0) as usize).min(line_count.saturating_sub(1));
-        let last = ((viewport.max.y / row_height).ceil() as usize).min(line_count.saturating_sub(1));
+        let first = m.line_at(viewport.min.y, line_count).min(line_count.saturating_sub(1));
+        let last = (m.line_at(viewport.max.y, line_count) + 1).min(line_count.saturating_sub(1));
 
         if doc.request_focus {
             ui.memory_mut(|mem| mem.request_focus(editor_id));
@@ -1026,10 +1068,15 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
 
         // ---------------------------------------------------------- pointer
         let hit = |doc: &Doc, pos: Pos2| -> usize {
-            let line = (((pos.y - m.origin.y) / m.row_height).floor().max(0.0) as usize).min(doc.buffer.line_count().saturating_sub(1));
+            let line = m.line_at(pos.y - m.origin.y, doc.buffer.line_count()).min(doc.buffer.line_count().saturating_sub(1));
             let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
             let column = galley.cursor_from_pos(vec2(pos.x - m.text_left(), 0.0)).index.0;
             doc.buffer.char_at(line, column)
+        };
+        // A Code Vision band is above the text of its line: no word under the pointer there.
+        let in_lens = |doc: &Doc, pos: Pos2| -> bool {
+            let line = m.line_at(pos.y - m.origin.y, doc.buffer.line_count());
+            pos.y < m.line_top(line)
         };
         let modifiers = ui.input(|i| i.modifiers);
         if response.hovered() {
@@ -1039,7 +1086,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         // the documentation of a keyword).
         let mut link_word: Option<Range<usize>> = None;
         if modifiers.command && !modifiers.shift && !modifiers.alt {
-            if let Some(pos) = response.hover_pos().filter(|p| p.x >= m.text_left() && !response.dragged()) {
+            if let Some(pos) = response.hover_pos().filter(|p| p.x >= m.text_left() && !response.dragged() && !in_lens(doc, *p)) {
                 let word = doc.buffer.word_range(hit(doc, pos));
                 let navigable = !word.is_empty() && !matches!(doc.token_at(word.start), Some(Token::String | Token::Comment | Token::Number | Token::Punctuation | Token::Operator));
                 if navigable && !doc.buffer.slice(word.clone()).chars().all(|c| c.is_ascii_digit()) {
@@ -1183,7 +1230,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         } else if let Some(pos) = response.hover_pos() {
             let at = hit(doc, pos);
             let word = doc.buffer.word_range(at);
-            let on_text = pos.x >= m.text_left() && !word.is_empty() && {
+            let on_text = pos.x >= m.text_left() && !word.is_empty() && !in_lens(doc, pos) && {
                 // The pointer must be on the word itself, not in the blank after a line's end.
                 let line = doc.buffer.rope.char_to_line(word.start.min(doc.buffer.rope.len_chars()));
                 let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
@@ -1461,6 +1508,37 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             doc.caret_screen = None;
         }
 
+        // Code Vision: usages, implementations… in a band above each declaration.
+        if !m.lens_lines.is_empty() {
+            let lens_font = FontId::new((th.editor_font_size * 0.8).max(10.5), egui::FontFamily::Proportional);
+            for lens in doc.lenses.iter().filter(|l| (first..=last + 1).contains(&l.line.saturating_sub(1))) {
+                let line = lens.line - 1;
+                let band = Rect::from_min_size(pos2(m.text_left(), m.line_top(line) - lens_height), vec2(clip.right() - m.text_left(), lens_height));
+                let mut x = m.text_left() + lens.column as f32 * char_width;
+                for (index, item) in lens.items.iter().enumerate() {
+                    if index > 0 {
+                        painter.text(pos2(x + 6.0, band.center().y), Align2::CENTER_CENTER, "·", lens_font.clone(), Theme::alpha(c.outline, 0.8));
+                        x += 12.0;
+                    }
+                    let label = item.label();
+                    let galley = painter.layout_no_wrap(label.clone(), lens_font.clone(), c.outline);
+                    let item_rect = Rect::from_min_size(pos2(x, band.center().y - galley.size().y / 2.0), galley.size());
+                    let hit = ui.interact(item_rect.expand2(vec2(2.0, 1.0)), editor_id.with(("lens", line, index)), Sense::click());
+                    let hovered = hit.hovered() && !item.targets.is_empty();
+                    let color = if hovered { c.primary } else { Theme::alpha(c.on_surface_variant, 0.75) };
+                    painter.galley_with_override_text_color(item_rect.min, galley, color);
+                    if hovered {
+                        painter.hline(item_rect.x_range(), item_rect.bottom(), Stroke::new(1.0, c.primary));
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if hit.clicked() {
+                        actions.push(EditorAction::ShowLocations { title: format!("{} — {}", lens.name, label), targets: item.targets.clone() });
+                    }
+                    x = item_rect.right();
+                }
+            }
+        }
+
         // Gutter, painted last so it stays put while scrolling horizontally.
         let gutter_rect = Rect::from_min_max(pos2(clip.left(), clip.top()), pos2(clip.left() + gutter - 8.0, clip.bottom()));
         painter.rect_filled(gutter_rect, 0.0, c.surface);
@@ -1512,7 +1590,10 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         }
 
         // Sticky lines: headers of the enclosing blocks stay pinned at the top while scrolling.
-        let top_line = (viewport.min.y / row_height).ceil().max(0.0) as usize;
+        let top_line = {
+            let line = m.line_at(viewport.min.y, line_count);
+            if m.line_offset(line) - m.lens_height_of(line) < viewport.min.y - 0.5 { line + 1 } else { line }
+        };
         let sticky = if top_line > 0 { doc.sticky_lines(top_line, 5) } else { Vec::new() };
         if !sticky.is_empty() {
             let area = Rect::from_min_size(clip.min, vec2(clip.width(), sticky.len() as f32 * row_height));

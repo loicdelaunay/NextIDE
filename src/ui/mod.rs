@@ -19,4 +19,5 @@ pub mod servers;
 pub mod shell;
 pub mod theme;
 pub mod unittests;
+pub mod vision;
 pub mod widgets;

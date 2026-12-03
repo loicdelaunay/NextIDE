@@ -750,6 +750,16 @@ impl App {
         });
         self.db.set_setting_bool(keys::EDITOR_FORMAT_ON_SAVE, format_on_save);
 
+        let mut vision = self.code_vision_enabled();
+        let before = vision;
+        setting_row(ui, "Code Vision", "Shows above each type and member its usages, implementations, overrides, inheritors and extension methods, as in Rider. Click one to go there.", &mut |ui| {
+            widgets::switch(ui, th, &mut vision);
+        });
+        if vision != before {
+            self.db.set_setting_bool(keys::EDITOR_CODE_VISION, vision);
+            super::editor::CODE_VISION.store(vision, std::sync::atomic::Ordering::Relaxed);
+        }
+
         // Documentation on hover, as in Rider: on/off and how long the pointer must rest.
         let saved = self.db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600);
         let mut enabled = saved > 0;

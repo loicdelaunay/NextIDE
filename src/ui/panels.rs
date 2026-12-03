@@ -1160,7 +1160,9 @@ impl App {
         let root = self.solution.as_ref().map(|s| s.root.clone());
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            widgets::text(ui, format!("{} usage(s) of “{}”", self.usages.1.len(), self.usages.0), widgets::small(), c.on_surface_variant);
+            // Code Vision titles say what they list ("Shape — 2 inheritors").
+            let header = if self.usages.0.contains(" — ") { self.usages.0.clone() } else { format!("{} usage(s) of “{}”", self.usages.1.len(), self.usages.0) };
+            widgets::text(ui, header, widgets::small(), c.on_surface_variant);
         });
         let mut open: Option<Usage> = None;
         ui.spacing_mut().item_spacing.y = 0.0;

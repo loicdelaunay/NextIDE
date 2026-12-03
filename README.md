@@ -31,6 +31,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Intelligence C# | Complétion, diagnostics en direct, survol, aide aux paramètres, aller à la définition, usages, renommage, formatage — via le serveur Roslyn officiel (`roslyn-language-server`) |
 | Autres langages | Mêmes fonctions via clangd (C/C++), rust-analyzer, gopls et typescript-language-server, démarrés selon les fichiers ouverts |
 | Documentation | Carte au survol (ou `Ctrl+Q` / `Ctrl+K Ctrl+I`) : référence des mots-clés avec exemple, déclaration et commentaire de doc trouvés dans le code, infos du serveur de langage, problèmes, « Explain with AI » ; `Ctrl+clic` va à la déclaration, même sans serveur |
+| Code Vision | Comme Rider, au-dessus de chaque type et membre (C#, Rust, Go, JavaScript/TypeScript, C/C++) : nombre d'usages, implémentations, overrides, héritiers et méthodes d'extension, calculés en arrière-plan sur toute la solution (modifications non enregistrées comprises) ; un clic va à l'endroit ou liste les résultats dans « Usages » ; désactivable dans Réglages > Editor |
 | YAML / JSON / TOML | Coloration, erreurs de syntaxe en direct et formatage JSON, sans serveur |
 | Recherche | « Search everywhere » (fichiers + symboles) et recherche dans les fichiers, sur un index trigramme FTS5 mis à jour de façon incrémentale |
 | Build / Run | `dotnet build/run/test`, `cargo`, `go build/run/test`, scripts npm, CMake ; sortie cliquable, liste des problèmes |
@@ -81,6 +82,7 @@ src/core/      indépendant de l'interface
   unittest.rs  tests unitaires : découverte dans le code, commandes, résultats (TRX, cargo, go -json, JSON Jest/Vitest)
   buffer.rs    tampon de texte (rope, annuler/rétablir, positions LSP)
   syntax.rs    coloration et symboles (tree-sitter)
+  codevision.rs Code Vision : usages, implémentations, overrides, héritiers, méthodes d'extension
   docs.rs      cartes de documentation (Markdown, commentaires de doc, mots-clés)
   net.rs       réglages réseau : certificats, proxy
   textrender.rs rendu du texte (hinting, contraste, lissage de Windows)
