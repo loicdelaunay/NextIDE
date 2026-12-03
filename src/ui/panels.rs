@@ -29,7 +29,7 @@ fn panel_header(ui: &mut Ui, th: &Theme, title: &str, add: impl FnOnce(&mut Ui))
     });
 }
 
-fn empty_state(ui: &mut Ui, th: &Theme, glyph: &str, title: &str, detail: &str) {
+pub(super) fn empty_state(ui: &mut Ui, th: &Theme, glyph: &str, title: &str, detail: &str) {
     ui.add_space(28.0);
     ui.vertical_centered(|ui| {
         widgets::icon(ui, glyph, 40.0, th.c.outline);
@@ -89,6 +89,15 @@ impl App {
             NewProject => self.dialog = Some(Dialog::new_project(self)),
             CopyPath(path) => self.ctx.copy_text(path.to_string_lossy().to_string()),
             DragOut(path) => self.drag_out(vec![path]),
+            RunTests(None) => self.run_tests(vec![]),
+            RunTests(Some(project)) => {
+                let ids: Vec<String> = self.tests.cases.iter().filter(|c| c.project == project).map(|c| c.id.clone()).collect();
+                if ids.is_empty() {
+                    self.toast("No tests found in this project yet.", None);
+                } else {
+                    self.run_tests(ids);
+                }
+            }
         }
     }
 
@@ -1191,6 +1200,7 @@ impl App {
             Bottom::Tools => self.log_panel(ui, Log::Tools),
             Bottom::Usages => self.usages_panel(ui),
             Bottom::Debug => self.debug_panel(ui),
+            Bottom::Tests => self.tests_panel(ui),
         }
     }
 }

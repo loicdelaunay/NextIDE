@@ -60,6 +60,9 @@ fn symbol_icon(kind: SymbolKind) -> &'static str {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.run_drag_out(frame);
+        if let Some(path) = self.pending_open.take() {
+            self.open_solution(&path);
+        }
         self.handle_dropped_files();
         self.tick();
         self.shortcuts(ui);
@@ -203,13 +206,13 @@ impl App {
 
     pub(super) fn pick_folder(&mut self) {
         if let Some(folder) = rfd::FileDialog::new().set_title("Open a solution folder").pick_folder() {
-            self.open_solution(&folder);
+            self.request_open_solution(&folder);
         }
     }
 
     pub(super) fn pick_solution(&mut self) {
         if let Some(file) = rfd::FileDialog::new().set_title("Open a solution or project").add_filter("Solutions and projects", &["sln", "slnx", "csproj"]).pick_file() {
-            self.open_solution(&file);
+            self.request_open_solution(&file);
         }
     }
 
@@ -230,8 +233,15 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.0;
             // Brand mark.
             let (logo, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-            ui.painter().rect_filled(logo, CornerRadius::same(10), c.primary);
-            ui.painter().text(logo.center(), Align2::CENTER_CENTER, icons::CODE, widgets::icon_font(22.0), c.on_primary);
+            match super::theme::logo_texture(ui.ctx()) {
+                Some(texture) => {
+                    ui.painter().image(texture.id(), logo.shrink(1.0), egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                }
+                None => {
+                    ui.painter().rect_filled(logo, CornerRadius::same(10), c.primary);
+                    ui.painter().text(logo.center(), Align2::CENTER_CENTER, icons::CODE, widgets::icon_font(22.0), c.on_primary);
+                }
+            }
             ui.add_space(6.0);
 
             self.menus(ui, th);
@@ -271,7 +281,7 @@ impl App {
                 }
             });
             if let Some(path) = switch_to {
-                self.open_solution(&path);
+                self.request_open_solution(&path);
             }
             match switch_other {
                 Some("folder") => self.pick_folder(),
@@ -440,7 +450,6 @@ impl App {
                 (BuildAction::Rebuild, icons::REFRESH, "Rebuild solution"),
                 (BuildAction::Clean, icons::CLEANING_SERVICES, "Clean solution"),
                 (BuildAction::Restore, icons::DOWNLOAD, "Restore NuGet packages"),
-                (BuildAction::Test, icons::SCIENCE, "Run tests"),
             ] {
                 if plain(ui, idle, glyph, text) {
                     build = Some(action);
@@ -458,6 +467,20 @@ impl App {
             entry(ui, debugging, "Step into", Command::StepInto);
             entry(ui, debugging, "Step out", Command::StepOut);
             entry(ui, has_doc, "Toggle breakpoint", Command::ToggleBreakpoint);
+            ui.separator();
+            let tests_idle = has_solution && self.tests.running.is_none();
+            let file_has_tests = self.docs.get(self.active).is_some_and(|d| !d.test_marks.is_empty());
+            let any_failed = self.tests.results.values().any(|r| r.outcome == crate::core::unittest::Outcome::Failed);
+            for (id, glyph, text, enabled) in [
+                ("tests-all", icons::SCIENCE, "Run all tests", tests_idle),
+                ("tests-file", icons::PLAY_CIRCLE, "Run the tests of this file", tests_idle && file_has_tests),
+                ("tests-failed", icons::RESTART_ALT, "Run the failed tests", tests_idle && any_failed),
+                ("tests-window", icons::SCIENCE, "Show the tests", has_solution),
+            ] {
+                if plain(ui, enabled, glyph, text) {
+                    other = Some(id);
+                }
+            }
         });
         ui.menu_button(title("Tools"), |ui| {
             ui.set_min_width(270.0);
@@ -497,6 +520,22 @@ impl App {
             Some("reindex") => self.reindex(),
             Some("restart-lsp") => self.restart_language_server(),
             Some("update") => self.check_for_updates(true),
+            Some("tests-all") => self.run_tests(vec![]),
+            Some("tests-file") => {
+                // Every test of the file: the run icons hold them (class marks repeat ids).
+                let mut ids: Vec<String> = self.docs.get(self.active).map(|d| d.test_marks.iter().flat_map(|m| m.ids.clone()).collect()).unwrap_or_default();
+                ids.sort();
+                ids.dedup();
+                self.run_tests(ids);
+            }
+            Some("tests-failed") => {
+                let ids = self.tests.results.iter().filter(|(_, r)| r.outcome == crate::core::unittest::Outcome::Failed).map(|(id, _)| id.clone()).collect();
+                self.run_tests(ids);
+            }
+            Some("tests-window") => {
+                self.bottom = Bottom::Tests;
+                self.bottom_open = true;
+            }
             _ => {}
         }
     }
@@ -677,6 +716,7 @@ impl App {
                 (Bottom::Run, icons::PLAY_ARROW, "Run", None),
                 (Bottom::Debug, icons::BUG_REPORT, "Debug", None),
                 (Bottom::Usages, icons::MANAGE_SEARCH, "Usages", (!self.usages.1.is_empty()).then_some((self.usages.1.len(), th.c.primary))),
+                (Bottom::Tests, icons::SCIENCE, "Tests", self.tests_badge(th)),
                 (Bottom::Tools, icons::TERMINAL, "Tools", None),
             ] {
                 if widgets::tab(ui, th, Some(glyph), text, badge, self.bottom == tab).clicked() {
@@ -945,7 +985,14 @@ impl App {
                 ui.add_space(margin);
                 ui.vertical(|ui| {
                     ui.set_width(width - 48.0);
-                    widgets::text(ui, "NextIDE", widgets::headline(), c.on_surface);
+                    ui.horizontal(|ui| {
+                        if let Some(texture) = super::theme::logo_texture(ui.ctx()) {
+                            ui.add(egui::Image::new((texture.id(), vec2(56.0, 56.0))));
+                            ui.add_space(8.0);
+                        }
+                        widgets::text(ui, "NextIDE", widgets::headline(), c.on_surface);
+                    });
+                    ui.add_space(4.0);
                     widgets::text(ui, "A fast, standalone IDE for C#, ASP.NET Core, Blazor and .NET MAUI — .NET 8 to .NET 11.", widgets::body(), c.on_surface_variant);
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
@@ -1036,7 +1083,7 @@ impl App {
             self.db.set_recent_pinned(&path, pinned);
         }
         if let Some(path) = open {
-            self.open_solution(&path);
+            self.request_open_solution(&path);
         }
     }
 
@@ -1437,6 +1484,7 @@ impl App {
                 "run" => Bottom::Run,
                 "usages" => Bottom::Usages,
                 "tools" => Bottom::Tools,
+                "tests" => Bottom::Tests,
                 _ => Bottom::Problems,
             };
         }
@@ -1459,6 +1507,7 @@ impl App {
                     Some(Dialog::Settings(SettingsTab::from_id(id.split('-').next().unwrap_or(id))))
                 }
                 "resources" => Some(Dialog::resources(&self.missing)),
+                "open-where" => self.startup.files.first().cloned().or_else(|| self.solution.as_ref().map(|s| s.path.clone())).map(|path| Dialog::OpenWhere { path, remember: false }),
                 _ => None,
             };
         }
@@ -1487,6 +1536,10 @@ impl App {
             if let Some(at) = self.docs.get(self.active).map(|d| d.sel.head) {
                 self.hover_at(self.active, at, true);
             }
+        }
+        if self.startup.tests && self.tests.scanning == 0 && !self.tests.cases.is_empty() && now - started > 0.3 {
+            self.startup.tests = false;
+            self.run_tests(vec![]);
         }
         if self.startup.build && now - started > 0.3 {
             self.startup.build = false;

@@ -105,6 +105,8 @@ pub enum EditorAction {
     OpenLocation { path: PathBuf, line: usize },
     /// From the hover card: ask the AI provider to explain the hovered word.
     ExplainHover,
+    /// The run icon of a test or a test class in the gutter.
+    RunTests { ids: Vec<String> },
 }
 
 /// The pointer resting on a word, waiting for the documentation delay.
@@ -180,6 +182,8 @@ pub struct Doc {
     /// 1-based lines with a breakpoint, and the line the debugger is stopped on.
     pub breakpoints: BTreeSet<usize>,
     pub execution_line: Option<usize>,
+    /// Tests and test classes of the file, with their last result (run icons in the gutter).
+    pub test_marks: Vec<super::unittests::TestMark>,
     hover_probe: Option<HoverProbe>,
     /// The word last clicked: no documentation pops up on it until the pointer leaves it
     /// (the user is editing there, not reading).
@@ -238,6 +242,7 @@ impl Doc {
             find: None,
             breakpoints: BTreeSet::new(),
             execution_line: None,
+            test_marks: Vec::new(),
             hover_probe: None,
             hover_suppressed: None,
             last_key_time: 0.0,
@@ -982,7 +987,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let (row_height, char_width) = ui.ctx().fonts_mut(|f| (f.row_height(&font).ceil() + 3.0, f.glyph_width(&font, 'm')));
     let line_count = doc.buffer.line_count();
     let digits = line_count.max(1).ilog10() as usize + 1;
-    let gutter = (digits.max(3) as f32) * char_width + 36.0;
+    // Room for the run icons when the file has tests.
+    let test_column = if doc.test_marks.is_empty() { 0.0 } else { 20.0 };
+    let gutter = (digits.max(3) as f32) * char_width + 36.0 + test_column;
     let editor_id = editor_id(&doc.path);
     let widest = doc.widest_line();
 
@@ -1448,6 +1455,35 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if doc.execution_line == Some(line + 1) {
                 painter.text(marker, Align2::CENTER_CENTER, icons::ARROW_RIGHT, widgets::icon_font(20.0), c.warning);
+            }
+        }
+        // Run icons of the tests, between the breakpoints and the line numbers.
+        if test_column > 0.0 {
+            let mut run: Option<Vec<String>> = None;
+            for mark in doc.test_marks.iter().filter(|m| m.line >= first + 1 && m.line <= last + 1) {
+                let center = pos2(gutter_rect.left() + 28.0, m.line_top(mark.line - 1) + row_height / 2.0);
+                let rect = Rect::from_center_size(center, vec2(18.0, row_height.min(20.0)));
+                let hit = ui.interact(rect, editor_id.with(("test-mark", mark.line)), Sense::click());
+                let (glyph, color) = match mark.outcome {
+                    crate::core::unittest::Outcome::NotRun => (icons::PLAY_ARROW, c.success),
+                    outcome => (super::unittests::outcome_glyph(outcome), super::unittests::outcome_color(th, outcome)),
+                };
+                if hit.hovered() {
+                    painter.rect_filled(rect.expand(1.0), 5.0, Theme::alpha(c.on_surface, 0.10));
+                }
+                let glyph = if hit.hovered() { icons::PLAY_ARROW } else { glyph };
+                let color = if hit.hovered() { c.success } else { color };
+                painter.text(center, Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), color);
+                let tip = match mark.outcome {
+                    crate::core::unittest::Outcome::NotRun => format!("Run '{}'", mark.title),
+                    outcome => format!("Run '{}'  ·  last result: {}", mark.title, outcome.label().to_lowercase()),
+                };
+                if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                    run = Some(mark.ids.clone());
+                }
+            }
+            if let Some(ids) = run {
+                actions.push(EditorAction::RunTests { ids });
             }
         }
 

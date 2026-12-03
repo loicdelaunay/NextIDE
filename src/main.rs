@@ -26,6 +26,7 @@ fn parse_arguments() -> Startup {
             "--search" => startup.search = Some(value()),
             "--type" => startup.type_text = Some(value()),
             "--build" => startup.build = true,
+            "--tests" => startup.tests = true,
             "--debug" => startup.debug = true,
             "--hover" => startup.hover = true,
             "--breakpoint" => startup.breakpoints.push(value().parse().unwrap_or(1)),
@@ -67,7 +68,8 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 560.0])
             // The top bar carries the window buttons and moves the window.
             .with_decorations(false)
-            .with_resizable(true),
+            .with_resizable(true)
+            .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(nextide::ui::theme::LOGO_PNG).unwrap_or_default())),
         ..Default::default()
     };
 

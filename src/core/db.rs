@@ -296,6 +296,8 @@ pub mod keys {
     pub const PREFER_WORKSPACE_SDK: &str = "sdk.preferWorkspace";
     pub const LAST_SOLUTION: &str = "session.lastSolution";
     pub const REOPEN_LAST: &str = "session.reopenLast";
+    /// Opening a solution while one is open: "ask", "this" (window) or "new" (window).
+    pub const OPEN_SOLUTION_IN: &str = "session.openIn";
     pub const BUILD_CONFIGURATION: &str = "build.configuration";
     pub const SIDE_WIDTH: &str = "layout.side.width";
     pub const BOTTOM_HEIGHT: &str = "layout.bottom.height";

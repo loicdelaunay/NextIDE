@@ -635,7 +635,9 @@ impl Collector {
                     _ => None,
                 };
                 if let Some(outcome) = outcome {
-                    self.rust_results.push((self.rust_target.clone(), name.trim().to_string(), outcome));
+                    // "tests::by_zero - should panic ... ok"
+                    let name = name.trim().trim_end_matches(" - should panic").trim_end_matches(" - should panic with message");
+                    self.rust_results.push((self.rust_target.clone(), name.to_string(), outcome));
                 }
                 return;
             }
@@ -756,7 +758,8 @@ fn runtime_case(plan: &RunPlan, runner_name: &str, groups: Vec<String>) -> TestC
 fn rust_panic_message(output: &str) -> String {
     let mut lines = output.lines().skip_while(|l| !l.contains("panicked at"));
     let _location = lines.next();
-    let message: Vec<&str> = lines.take_while(|l| !l.starts_with("note:") && !l.trim().is_empty()).collect();
+    // The message ends at the note, a blank line or the backtrace (RUST_BACKTRACE set).
+    let message: Vec<&str> = lines.take_while(|l| !l.starts_with("note:") && !l.trim().is_empty() && !l.starts_with("stack backtrace:")).collect();
     if message.is_empty() { output.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string() } else { message.join("\n") }
 }
 
@@ -1088,14 +1091,16 @@ public class CalculatorTests
 
     #[test]
     fn reads_cargo_and_go_output() {
-        let known = vec![TestCase { id: "r1".into(), name: "adds".into(), groups: vec!["src".into(), "tests".into()], runner_name: "tests::adds".into(), file: "/p/src/lib.rs".into(), line: 8, project: "/p/Cargo.toml".into(), framework: Framework::Rust }];
-        let plan_rust = plan(Framework::Rust, known);
+        let adds = TestCase { id: "r1".into(), name: "adds".into(), groups: vec!["src".into(), "tests".into()], runner_name: "tests::adds".into(), file: "/p/src/lib.rs".into(), line: 8, project: "/p/Cargo.toml".into(), framework: Framework::Rust };
+        let panics = TestCase { id: "r2".into(), name: "panics".into(), runner_name: "tests::panics".into(), line: 14, ..adds.clone() };
+        let plan_rust = plan(Framework::Rust, vec![adds, panics]);
         let mut collector = Collector::default();
         for line in [
             "     Running unittests src/lib.rs (target/debug/deps/calc-1234)",
             "running 2 tests",
             "test tests::adds ... FAILED",
             "test tests::generated ... ok",
+            "test tests::panics - should panic ... ok",
             "",
             "failures:",
             "",
@@ -1104,6 +1109,8 @@ public class CalculatorTests
             "thread 'tests::adds' panicked at src/lib.rs:9:9:",
             "assertion `left == right` failed",
             "  left: 3",
+            "stack backtrace:",
+            "   0: rust_begin_unwind",
             "",
             "failures:",
             "    tests::adds",
@@ -1117,7 +1124,9 @@ public class CalculatorTests
             _ => None,
         }).unwrap();
         assert_eq!(adds.outcome, Outcome::Failed);
-        assert!(adds.message.contains("assertion `left == right` failed"), "{}", adds.message);
+        assert!(adds.message.contains("assertion `left == right` failed") && !adds.message.contains("backtrace"), "{}", adds.message);
+        assert!(events.iter().any(|e| matches!(e, Event::Result { id, result } if id == "r2" && result.outcome == Outcome::Passed)));
+        assert!(!events.iter().any(|e| matches!(e, Event::Discovered(c) if c.runner_name.contains("should panic"))));
         assert!(events.iter().any(|e| matches!(e, Event::Discovered(c) if c.runner_name == "tests::generated")));
 
         let known = vec![TestCase { id: "g1".into(), name: "TestAdd".into(), groups: vec![".".into()], runner_name: "TestAdd".into(), file: "/p/calc_test.go".into(), line: 3, project: "/p/go.mod".into(), framework: Framework::Go }];

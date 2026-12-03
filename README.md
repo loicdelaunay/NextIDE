@@ -34,6 +34,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | YAML / JSON / TOML | Coloration, erreurs de syntaxe en direct et formatage JSON, sans serveur |
 | Recherche | « Search everywhere » (fichiers + symboles) et recherche dans les fichiers, sur un index trigramme FTS5 mis à jour de façon incrémentale |
 | Build / Run | `dotnet build/run/test`, `cargo`, `go build/run/test`, scripts npm, CMake ; sortie cliquable, liste des problèmes |
+| Tests unitaires | Fenêtre « Tests » comme Rider : tests de chaque projet trouvés dans le code (xUnit, NUnit, MSTest, `#[test]` Rust, `TestX` Go, Vitest, Jest), arbre projet › espace de noms / module / fichier › classe / `describe` › test, lancer tout, une sélection, un projet ou les échecs, résultats en direct, durées, message, pile d'appels cliquable, sortie, cas des tests paramétrés ; icônes ▶ dans la gouttière de l'éditeur |
 | Débogage | Points d'arrêt, pas à pas (over / into / out), pile d'appels, variables — protocole DAP avec `netcoredbg` |
 | Ressources | Détecte ce qui manque à la solution (SDK, runtime, workload MAUI, serveur de langage) et propose de le télécharger dans `workspace/` |
 | SDK | Réglages > SDK : un onglet par langage (.NET, C/C++, Rust, Go, JavaScript) avec les outils trouvés, les téléchargements (rustup, Go, Node.js LTS, CMake, LLVM-MinGW) et le serveur de langage |
@@ -42,7 +43,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Thèmes | Material You (couleur dynamique), VS Code, Visual Studio, Rider — clair et sombre |
 | Clavier | Préréglages VS Code, Visual Studio, Rider, y compris les accords (`Ctrl+K Ctrl+D`) et `Shift Shift` |
 | Réseau | Réglages > Network : certificats de la machine, fichier de certificat (PEM/DER) ou sans vérification, proxy — pour les téléchargements et le fournisseur d'IA |
-| Fenêtre | Barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications |
+| Fenêtre | Logo Material (icône de l'exécutable Windows, barre des tâches), ouvrir une autre solution ici ou dans une nouvelle fenêtre (choix mémorisable), barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications |
 | Mise à jour | Vérifie les releases GitHub, télécharge, contrôle le SHA-256, remplace l'exécutable |
 
 ## Installation
@@ -71,6 +72,7 @@ src/core/      indépendant de l'interface
   sdk.rs       détection / téléchargement des SDK, workloads, outils ; ressources manquantes
   toolchain.rs C/C++, Rust, Go, Node.js : détection, téléchargement, serveurs de langage
   build.rs     build, run, analyse de la sortie MSBuild / rustc / gcc / go / tsc
+  unittest.rs  tests unitaires : découverte dans le code, commandes, résultats (TRX, cargo, go -json, JSON Jest/Vitest)
   buffer.rs    tampon de texte (rope, annuler/rétablir, positions LSP)
   syntax.rs    coloration et symboles (tree-sitter)
   docs.rs      cartes de documentation (Markdown, commentaires de doc, mots-clés)
@@ -80,6 +82,7 @@ src/core/      indépendant de l'interface
   dap.rs       client du débogueur
   update.rs    mise à jour automatique
 src/ui/        interface (egui) : thème M3, composants, éditeur, panneaux, dialogues
+assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécutable Windows par build.rs)
 ```
 
 ## État et limites connues

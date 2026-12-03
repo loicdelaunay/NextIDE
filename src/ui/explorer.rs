@@ -25,6 +25,8 @@ pub enum ExplorerAction {
     CopyPath(PathBuf),
     /// Dragged out, to another application or folder.
     DragOut(PathBuf),
+    /// The unit tests of a project (its file) or, `None`, of the whole solution.
+    RunTests(Option<PathBuf>),
 }
 
 #[derive(Clone)]
@@ -399,11 +401,17 @@ impl Explorer {
                             if item(ui, icons::EDIT, "Edit project file") {
                                 actions.push(ExplorerAction::Open(row.path.clone()));
                             }
+                            if project.is_some_and(|p| crate::core::unittest::framework(p).is_some()) && item(ui, icons::SCIENCE, "Run unit tests") {
+                                actions.push(ExplorerAction::RunTests(Some(row.path.clone())));
+                            }
                         }
                         RowKind::Solution | RowKind::VirtualFolder => {
                             ui.separator();
                             if item(ui, icons::ADD, "Add new project…") {
                                 actions.push(ExplorerAction::NewProject);
+                            }
+                            if matches!(row.kind, RowKind::Solution) && item(ui, icons::SCIENCE, "Run all unit tests") {
+                                actions.push(ExplorerAction::RunTests(None));
                             }
                         }
                         RowKind::Dir | RowKind::File => {

@@ -498,6 +498,25 @@ pub fn mono_bold() -> FontFamily {
 
 /// Registers the fonts: Roboto for the UI and JetBrains Mono for code (or the fonts the user
 /// picked, already validated), plus Material Symbols for icons.
+/// The application logo (also the window icon; the Windows executable embeds the .ico).
+pub const LOGO_PNG: &[u8] = include_bytes!("../../assets/icon/nextide-256.png");
+
+/// The logo as a texture, decoded once.
+pub fn logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique("nextide-logo");
+    if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    let image = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    // Mipmaps: drawn at 34 points from 256 pixels, it must not shimmer.
+    let options = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+    let texture = ctx.load_texture("nextide-logo", color, options);
+    ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+    Some(texture)
+}
+
 pub fn install_fonts(ctx: &egui::Context, ui_font: Option<Vec<u8>>, code_font: Option<Vec<u8>>) {
     let mut fonts = egui::FontDefinitions::default();
     let mut add_static = |name: &str, bytes: &'static [u8]| {

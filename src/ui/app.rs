@@ -41,6 +41,7 @@ pub enum Bottom {
     Usages,
     Debug,
     Tools,
+    Tests,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,11 @@ pub enum Msg {
     NetworkTested(Vec<(String, Result<String, String>)>),
     /// "Explain with AI" on the hover card: (document, start of the word, explanation).
     HoverExplained { path: PathBuf, start: usize, result: Result<String, String> },
+    /// Tests found in the source of a project.
+    TestsDiscovered(PathBuf, Vec<crate::core::unittest::TestCase>),
+    TestEvent(crate::core::unittest::Event),
+    TestOutput(String, bool),
+    TestsFinished { cancelled: bool, error: Option<String> },
 }
 
 /// Where the self-update stands.
@@ -278,6 +284,8 @@ pub struct Startup {
     /// Open the hover card of the word under the caret (scenario of `--hover`).
     pub hover: bool,
     pub breakpoints: Vec<usize>,
+    /// Run every unit test once they are found (scenario of `--tests`).
+    pub tests: bool,
     pub light: bool,
     pub seed: Option<String>,
     pub theme: Option<String>,
@@ -361,6 +369,10 @@ pub struct App {
     pub(super) screenshot_done: Arc<AtomicBool>,
     /// Explorer items to hand to the system's drag and drop (next frame).
     pub(super) drag_out: Option<Vec<PathBuf>>,
+    /// The unit tests of the solution (Tests tool window).
+    pub(super) tests: super::unittests::TestsState,
+    /// A solution to open on the next frame (chosen in a dialog).
+    pub(super) pending_open: Option<PathBuf>,
 }
 
 impl App {
@@ -442,6 +454,8 @@ impl App {
             screenshot_requested: false,
             screenshot_done: Arc::new(AtomicBool::new(false)),
             drag_out: None,
+            tests: Default::default(),
+            pending_open: None,
             startup: startup.clone(),
             paths,
             db,
@@ -624,6 +638,30 @@ impl App {
 
     // ---------------------------------------------------------------- solutions
 
+    /// Opens a solution, asking first, when another one is open, whether to replace it or to
+    /// open a new window (Settings › Workspace remembers the answer).
+    pub(super) fn request_open_solution(&mut self, path: &Path) {
+        let same = self.solution.as_ref().is_some_and(|s| crate::core::paths::same_path(&s.path, path) || crate::core::paths::same_path(&s.root, path));
+        if self.solution.is_none() || same {
+            self.open_solution(path);
+            return;
+        }
+        match self.db.setting_or(keys::OPEN_SOLUTION_IN, "ask").as_str() {
+            "this" => self.open_solution(path),
+            "new" => self.open_in_new_window(path),
+            _ => self.dialog = Some(Dialog::OpenWhere { path: path.to_path_buf(), remember: false }),
+        }
+    }
+
+    /// Starts another NextIDE process on the solution (same workspace and database).
+    pub(super) fn open_in_new_window(&mut self, path: &Path) {
+        let result = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--open").arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
+        match result {
+            Ok(_) => self.toast(format!("Opening {} in a new window…", path.file_name().and_then(|n| n.to_str()).unwrap_or("the solution")), Some(Severity::Info)),
+            Err(error) => self.error(format!("Could not start a new window: {error}")),
+        }
+    }
+
     pub fn open_solution(&mut self, path: &Path) {
         let solution = match Solution::load(path) {
             Ok(solution) => Arc::new(solution),
@@ -666,6 +704,7 @@ impl App {
         self.ensure_language_servers();
         self.nuget.updates.clear();
         self.check_nuget_updates();
+        self.discover_tests(None);
     }
 
     pub(super) fn close_solution(&mut self) {
@@ -693,6 +732,10 @@ impl App {
         self.search.results.clear();
         self.missing.clear();
         self.index_stats = None;
+        if let Some(cancel) = self.tests.running.take() {
+            cancel.cancel();
+        }
+        self.tests = Default::default();
     }
 
     pub(super) fn save_session(&mut self) {
@@ -718,6 +761,7 @@ impl App {
                 }
                 self.solution = Some(solution);
                 self.refresh_resources(false);
+                self.discover_tests(None);
             }
             Err(error) => self.error(error),
         }
@@ -877,6 +921,8 @@ impl App {
                         || crate::core::project::manifest_toolchain(&path).is_some()
                     {
                         self.reload_solution();
+                    } else {
+                        self.tests_file_saved(&path);
                     }
                 }
             }
@@ -1093,6 +1139,7 @@ impl App {
             match action {
                 EditorAction::Save => self.save_doc(index),
                 EditorAction::Format => self.format_doc(index, false),
+                EditorAction::RunTests { ids } => self.run_tests(ids),
                 EditorAction::ToggleBreakpoint { line } => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
                         self.toggle_breakpoint(&path, line);
@@ -2015,7 +2062,7 @@ impl App {
                             self.explorer.refresh();
                             self.restart_language_server();
                         } else {
-                            self.open_solution(&path);
+                            self.request_open_solution(&path);
                         }
                         self.toast("Project created.", Some(Severity::Info));
                     }
@@ -2036,6 +2083,16 @@ impl App {
                 Msg::AiTest(result) => self.handle_ai_test(result),
                 Msg::NetworkTested(results) => self.handle_network_test(results),
                 Msg::HoverExplained { path, start, result } => self.on_hover_explained(path, start, result),
+                Msg::TestsDiscovered(project, cases) => self.on_tests_discovered(project, cases),
+                Msg::TestEvent(event) => self.on_test_event(event),
+                Msg::TestOutput(line, is_error) => {
+                    // Bounded: a chatty suite must not grow the window without limit.
+                    if self.tests.output.len() >= 20_000 {
+                        self.tests.output.drain(..5_000);
+                    }
+                    self.tests.output.push((line, is_error));
+                }
+                Msg::TestsFinished { cancelled, error } => self.on_tests_finished(cancelled, error),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;

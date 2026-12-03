@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8B6FE0"/>
+      <stop offset="0.55" stop-color="#6A4FC4"/>
+      <stop offset="1" stop-color="#3F2C8F"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9FF7DC"/>
+      <stop offset="1" stop-color="#3DD9A4"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.25" cy="0.15" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile"><rect x="8" y="8" width="240" height="240" rx="56"/></clipPath>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <g clip-path="url(#tile)">
+    <circle cx="214" cy="40" r="86" fill="#FFFFFF" opacity="0.07"/>
+    <circle cx="40" cy="236" r="70" fill="#1E1250" opacity="0.18"/>
+    <rect x="8" y="8" width="240" height="240" fill="url(#glow)"/>
+    <!-- soft shadow of the letter -->
+    <path d="M82 184 V82 L174 184 V82" fill="none" stroke="#21134F" stroke-opacity="0.35" stroke-width="36" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 9)"/>
+  </g>
+  <path d="M82 184 V82" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round"/>
+  <path d="M174 184 V82" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round"/>
+  <path d="M82 82 L174 184" fill="none" stroke="url(#accent)" stroke-width="36" stroke-linecap="round"/>
+  <circle cx="82" cy="82" r="18" fill="#FFFFFF"/>
+</svg>

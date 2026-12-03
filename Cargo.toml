@@ -4,6 +4,8 @@ version = "0.3.0"
 edition = "2024"
 description = "NextIDE — a fast, standalone C# / .NET IDE written in Rust"
 
+build = "build.rs"
+
 [[bin]]
 name = "NextIDE"
 path = "src/main.rs"
@@ -62,3 +64,6 @@ lto = "thin"
 codegen-units = 4
 strip = true
 panic = "abort"
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }

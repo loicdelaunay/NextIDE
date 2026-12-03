@@ -93,6 +93,8 @@ pub enum Dialog {
     Settings(SettingsTab),
     /// Shows the state of the self-update (available, downloading, ready to restart).
     Update,
+    /// A solution is open and another one is being opened: here or in a new window?
+    OpenWhere { path: PathBuf, remember: bool },
 }
 
 impl Dialog {
@@ -411,6 +413,45 @@ impl App {
                             keep = false;
                         }
                     });
+                }
+
+                Dialog::OpenWhere { path, remember } => {
+                    ui.set_width(460.0);
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("the solution").to_string();
+                    dialog_title(ui, &th, icons::FOLDER_OPEN, &format!("Open {name}"));
+                    let current = self.solution.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+                    ui.add(egui::Label::new(egui::RichText::new(format!("{current} is open. Open {name} in this window (closing {current}) or in a new window?")).font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        widgets::switch(ui, &th, remember);
+                        ui.add_space(4.0);
+                        widgets::text(ui, "Remember my choice (Settings › Workspace)", widgets::body(), c.on_surface);
+                    });
+                    ui.add_space(8.0);
+                    let mut choice: Option<&str> = None;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(ui, &th, Btn::Filled, Some(icons::OPEN_IN_NEW), "New window").clicked() {
+                            choice = Some("new");
+                        }
+                        if widgets::button(ui, &th, Btn::Tonal, None, "This window").clicked() {
+                            choice = Some("this");
+                        }
+                        if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            keep = false;
+                        }
+                    });
+                    if let Some(choice) = choice {
+                        if *remember {
+                            self.db.set_setting(keys::OPEN_SOLUTION_IN, choice);
+                        }
+                        let path = path.clone();
+                        keep = false;
+                        if choice == "new" {
+                            self.open_in_new_window(&path);
+                        } else {
+                            self.pending_open = Some(path);
+                        }
+                    }
                 }
 
                 Dialog::Settings(tab) => {
@@ -789,6 +830,17 @@ impl App {
                 widgets::switch(ui, th, &mut reopen);
             });
             self.db.set_setting_bool(keys::REOPEN_LAST, reopen);
+            let open_in = self.db.setting_or(keys::OPEN_SOLUTION_IN, "ask");
+            let options = [("ask", "Ask"), ("this", "This window"), ("new", "New window")];
+            let selected = options.iter().position(|(id, _)| *id == open_in).unwrap_or(0);
+            let mut picked = None;
+            setting_row(ui, "Open another solution in", "When a solution is already open.", &mut |ui| {
+                let labels: Vec<(&str, &str)> = options.iter().map(|(_, title)| ("", *title)).collect();
+                picked = widgets::segmented(ui, th, &labels, selected);
+            });
+            if let Some(index) = picked {
+                self.db.set_setting(keys::OPEN_SOLUTION_IN, options[index].0);
+            }
 
             ui.add_space(4.0);
             let database_size = std::fs::metadata(self.db.path()).map(|m| m.len()).unwrap_or(0);
