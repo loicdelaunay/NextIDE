@@ -66,11 +66,17 @@ pub struct Hover {
     /// Asked from the keyboard (quick documentation): anchored to the caret, it stays until
     /// the caret moves, the text changes or Escape, whatever the pointer does.
     pub pinned: bool,
+    /// Screen rectangle of the word, so the card sits under it without covering it.
+    pub word_rect: Option<Rect>,
+    /// The language server was asked: (its name, since when). The card says it is fetching.
+    pub loading: Option<(String, f64)>,
+    /// Shown only while waiting for the server (nothing was found in the code).
+    pub placeholder: bool,
 }
 
 impl Hover {
     pub fn new(word: Range<usize>, card: crate::core::docs::DocCard, explainable: bool) -> Self {
-        Self { word, card, anchor: None, explainable, pinned: false }
+        Self { word, card, anchor: None, explainable, pinned: false, word_rect: None, loading: None, placeholder: false }
     }
 }
 
@@ -102,6 +108,33 @@ pub enum EditorAction {
 }
 
 /// Keyboard-focus id of the editor that shows `path`.
+/// The pointer resting on a word, waiting for the documentation delay.
+#[derive(Clone)]
+struct HoverProbe {
+    word: Range<usize>,
+    /// When the pointer last moved (the delay counts from there).
+    since: f64,
+    pos: Pos2,
+    requested: bool,
+    word_rect: Rect,
+}
+
+/// Documentation on hover (Settings > Editor): delay in milliseconds, 0 = off.
+pub static HOVER_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(600);
+
+impl Doc {
+    /// The pointer still rests on the word starting at `start`, so a late answer of the
+    /// language server may still be shown.
+    pub fn hover_wanted(&self, start: usize) -> bool {
+        self.hover_probe.as_ref().map(|p| p.requested && p.word.start == start).unwrap_or(false)
+    }
+
+    /// Screen rectangle of the word the pointer rests on, when it starts at `start`.
+    pub fn probe_rect(&self, start: usize) -> Option<Rect> {
+        self.hover_probe.as_ref().filter(|p| p.word.start == start).map(|p| p.word_rect)
+    }
+}
+
 pub fn editor_id(path: &Path) -> Id {
     Id::unique(("nextide-editor", path))
 }
@@ -147,7 +180,12 @@ pub struct Doc {
     /// 1-based lines with a breakpoint, and the line the debugger is stopped on.
     pub breakpoints: BTreeSet<usize>,
     pub execution_line: Option<usize>,
-    hover_probe: Option<(usize, f64, bool)>,
+    hover_probe: Option<HoverProbe>,
+    /// The word last clicked: no documentation pops up on it until the pointer leaves it
+    /// (the user is editing there, not reading).
+    hover_suppressed: Option<Range<usize>>,
+    /// Last key typed or caret moved from the keyboard: no popup while typing.
+    last_key_time: f64,
     /// Screen rectangle of the hover card, and when the pointer left the hovered word.
     hover_rect: Option<Rect>,
     hover_left: Option<f64>,
@@ -201,6 +239,8 @@ impl Doc {
             breakpoints: BTreeSet::new(),
             execution_line: None,
             hover_probe: None,
+            hover_suppressed: None,
+            last_key_time: 0.0,
             hover_rect: None,
             hover_left: None,
             caret_moved_at: 0.0,
@@ -1027,6 +1067,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             doc.desired_column = None;
             doc.hover = None;
+            doc.hover_suppressed = Some(doc.buffer.word_range(at));
+            doc.hover_probe = None;
             doc.caret_moved_at = now;
         }
 
@@ -1091,55 +1133,95 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
         });
 
-        // Hover probe: resting on an identifier asks the language server about it.
+        // Documentation on hover, with the manners of Rider: the pointer has to rest on a word
+        // for the delay; nothing pops up while typing, selecting, holding a modifier (Ctrl
+        // makes the word a link), scrolling, with the completion list or a menu open, or on the
+        // word just clicked. The card sits under the word and stays while the pointer travels
+        // to it or rests on it.
+        let delay = HOVER_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
         let pinned = doc.hover.as_ref().map(|h| h.pinned).unwrap_or(false);
+        let (pointer_down, scrolling, window_focused, any_modifier) = ui.input(|i| (i.pointer.any_down(), i.smooth_scroll_delta != Vec2::ZERO || i.raw.events.iter().any(|e| matches!(e, Event::MouseWheel { .. })), i.focused, i.modifiers.command || i.modifiers.alt || i.modifiers.shift || i.modifiers.ctrl));
+        if scrolling && !pinned {
+            doc.hover = None; // the word moved away from its card
+            doc.hover_probe = None;
+        }
+        let typing = now - doc.last_key_time < 1.2 || now - doc.last_edit_time < 1.2;
+        let blocked = delay <= 0.0 || pointer_down || scrolling || !window_focused || any_modifier || typing || response.dragged() || doc.completion.is_some() || egui::Popup::is_any_open(ui.ctx());
         if pinned {
             // A card opened from the keyboard ignores the pointer.
-        } else if let Some(pos) = response.hover_pos().filter(|_| !response.dragged() && doc.completion.is_none()) {
+        } else if let Some(pos) = response.hover_pos() {
             let at = hit(doc, pos);
             let word = doc.buffer.word_range(at);
-            let on_text = pos.x >= m.text_left() && !word.is_empty();
-            if on_text {
-                let inside_current = doc.hover.as_ref().map(|h| h.word == word).unwrap_or(false);
-                if inside_current {
-                    doc.hover_left = None;
+            let on_text = pos.x >= m.text_left() && !word.is_empty() && {
+                // The pointer must be on the word itself, not in the blank after a line's end.
+                let line = doc.buffer.rope.char_to_line(word.start.min(doc.buffer.rope.len_chars()));
+                let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
+                pos.x <= m.text_left() + galley.size().x + 2.0
+            };
+            if doc.hover_suppressed.as_ref().is_some_and(|w| *w != word || !on_text) {
+                doc.hover_suppressed = None;
+            }
+            let inside_current = on_text && doc.hover.as_ref().map(|h| h.word == word).unwrap_or(false);
+            if inside_current {
+                doc.hover_left = None;
+            } else if doc.hover.is_some() && doc.hover_left.is_none() {
+                doc.hover_left = Some(now);
+            }
+            if on_text && doc.hover_suppressed.is_none() {
+                let moved = doc.hover_probe.as_ref().map(|p| p.word != word || p.pos.distance(pos) > 4.0).unwrap_or(true);
+                if moved {
+                    let same_word = doc.hover_probe.as_ref().map(|p| p.word == word).unwrap_or(false);
+                    let requested = same_word && doc.hover_probe.as_ref().map(|p| p.requested).unwrap_or(false);
+                    let line = doc.buffer.rope.char_to_line(word.start.min(doc.buffer.rope.len_chars()));
+                    let line_start = doc.buffer.rope.line_to_char(line);
+                    let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
+                    let left = m.text_left() + column_x(&galley, word.start - line_start);
+                    let right = m.text_left() + column_x(&galley, word.end - line_start);
+                    let word_rect = Rect::from_min_max(pos2(left, m.line_top(line)), pos2(right, m.line_top(line) + m.row_height));
+                    doc.hover_probe = Some(HoverProbe { word: word.clone(), since: now, pos, requested, word_rect });
                 }
-                match doc.hover_probe {
-                    Some((start, since, requested)) if start == word.start => {
-                        if !requested && !inside_current && now - since > 0.45 {
-                            doc.hover_probe = Some((start, since, true));
-                            // The application builds the card: problems, keyword reference,
-                            // declaration found in the code, then the language server's answer.
-                            actions.push(EditorAction::Hover { at: word.start, pinned: false });
-                        } else if !requested {
-                            ui.ctx().request_repaint_after_secs(0.1);
-                        }
+                let probe = doc.hover_probe.clone().expect("set above");
+                if blocked {
+                    // Waiting restarts once the pointer, the keyboard and the menus are quiet.
+                    if let Some(p) = doc.hover_probe.as_mut() {
+                        p.since = now;
                     }
-                    _ => {
-                        doc.hover_probe = Some((word.start, now, false));
-                        if !inside_current && doc.hover.is_some() && doc.hover_left.is_none() {
-                            doc.hover_left = Some(now);
+                    if !doc.hover.is_some() || !inside_current {
+                        ui.ctx().request_repaint_after_secs(0.2);
+                    }
+                } else if !probe.requested && !inside_current {
+                    if now - probe.since >= delay {
+                        if let Some(p) = doc.hover_probe.as_mut() {
+                            p.requested = true;
                         }
-                        ui.ctx().request_repaint_after_secs(0.5);
+                        doc.hover_rect = None;
+                        // The application builds the card: problems, keyword reference,
+                        // declaration found in the code, then the language server's answer.
+                        actions.push(EditorAction::Hover { at: word.start, pinned: false });
+                    } else {
+                        ui.ctx().request_repaint_after_secs((delay - (now - probe.since)).max(0.02) as f32);
                     }
                 }
             } else {
                 doc.hover_probe = None;
-                if doc.hover.is_some() && doc.hover_left.is_none() {
-                    doc.hover_left = Some(now);
-                }
             }
-        } else if !response.hovered() && doc.hover.is_some() && doc.hover_left.is_none() && ui.input(|i| i.pointer.delta().length() > 2.0) {
+        } else if doc.hover.is_some() && doc.hover_left.is_none() {
+            // Out of the editor (maybe on its way to the card).
             doc.hover_left = Some(now);
             doc.hover_probe = None;
+        } else if doc.hover.is_none() {
+            doc.hover_probe = None;
+        }
+        if !window_focused && !pinned {
+            doc.hover = None;
         }
         // The card stays while the pointer travels to it (a short grace) or rests on it.
         if doc.hover.is_some() {
-            let on_card = ui.ctx().pointer_latest_pos().zip(doc.hover_rect).map(|(p, r)| r.expand(6.0).contains(p)).unwrap_or(false);
+            let on_card = ui.ctx().pointer_latest_pos().zip(doc.hover_rect).map(|(p, r)| r.expand(8.0).contains(p)).unwrap_or(false);
             if on_card {
                 doc.hover_left = None;
             } else if let Some(left) = doc.hover_left {
-                if now - left > 0.35 {
+                if now - left > 0.4 {
                     doc.hover = None;
                     doc.hover_rect = None;
                     doc.hover_left = None;
@@ -1151,6 +1233,14 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
 
         // --------------------------------------------------------- keyboard
         if focused {
+            let typed = ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_)) || matches!(e, Event::Key { pressed: true, key, .. } if !matches!(key, Key::Escape))));
+            if typed {
+                doc.last_key_time = now;
+                if !doc.hover.as_ref().map(|h| h.pinned).unwrap_or(false) {
+                    doc.hover = None;
+                }
+                doc.hover_probe = None;
+            }
             let version_before = doc.buffer.version;
             let caret_before = doc.sel;
             handle_keys(ui, doc, &mut actions, lsp_ready, (viewport.height() / row_height) as isize - 2);
@@ -1713,18 +1803,40 @@ fn find_bar(ui: &mut Ui, th: &Theme, doc: &mut Doc) {
 
 /// Completion list, signature help and hover card, anchored to the caret / hovered word.
 fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) -> Vec<EditorAction> {
-    let c = th.c;
     let mut actions = Vec::new();
     // Hover card under the hovered word.
     if let Some(hover) = &mut doc.hover {
-        if hover.anchor.is_none() {
-            // Under the pointer; under the caret when the card was asked from the keyboard.
-            let caret = doc.caret_screen.map(|c| pos2(c.left() - 14.0, c.bottom() + 4.0));
-            let pointer = ui.ctx().pointer_latest_pos().map(|p| pos2(p.x - 14.0, p.y + row_height * 0.75));
-            hover.anchor = if hover.pinned { caret.or(pointer) } else { pointer.or(caret) };
+        // The language server did not answer in time: stop waiting.
+        let now = ui.input(|i| i.time);
+        if hover.loading.as_ref().is_some_and(|(_, since)| now - since > 6.0) {
+            hover.loading = None;
         }
-        if let Some(anchor) = hover.anchor {
-            let (rect, action) = super::hovercard::show(ui, th, &hover.card, anchor, None, hover.explainable);
+        if hover.placeholder && hover.loading.is_none() {
+            doc.hover = None;
+            doc.hover_rect = None;
+            return popups_rest(ui, th, doc, actions);
+        }
+        let Some(hover) = doc.hover.as_mut() else { return popups_rest(ui, th, doc, actions) };
+        if hover.anchor.is_none() {
+            // Under the word (Rider does not cover what is being read); under the caret when
+            // the card was asked from the keyboard.
+            let caret = doc.caret_screen.map(|c| Rect::from_min_max(pos2(c.left(), c.top()), pos2(c.left() + 1.0, c.bottom())));
+            let pointer = ui.ctx().pointer_latest_pos().map(|p| Rect::from_center_size(p, vec2(1.0, row_height)));
+            let word = if hover.pinned { caret.or(hover.word_rect).or(pointer) } else { hover.word_rect.or(pointer).or(caret) };
+            hover.anchor = word.map(|r| r.left_bottom());
+            hover.word_rect = word;
+        }
+        if let (Some(anchor), Some(word)) = (hover.anchor, hover.word_rect.or(hover.anchor.map(|a| Rect::from_min_size(a, Vec2::ZERO)))) {
+            // Below the line; above it when the card would not fit under it.
+            let screen = ui.ctx().content_rect();
+            let height = doc.hover_rect.map(|r| r.height()).unwrap_or(180.0);
+            let below = word.bottom() + 3.0 + height <= screen.bottom() - 4.0 || word.top() - height < screen.top() + 60.0;
+            let (at, pivot) = if below { (pos2(anchor.x - 12.0, word.bottom() + 3.0), Align2::LEFT_TOP) } else { (pos2(anchor.x - 12.0, word.top() - 3.0), Align2::LEFT_BOTTOM) };
+            let loading = hover.loading.as_ref().map(|(server, _)| server.as_str());
+            let (rect, action) = super::hovercard::show(ui, th, &hover.card, at, pivot, loading, None, hover.explainable);
+            if loading.is_some() {
+                ui.ctx().request_repaint_after_secs(0.1);
+            }
             doc.hover_rect = Some(rect);
             match action {
                 Some(super::hovercard::CardAction::GoTo(path, line)) => actions.push(EditorAction::OpenLocation { path, line }),
@@ -1733,6 +1845,12 @@ fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) -> Vec<Editor
             }
         }
     }
+    popups_rest(ui, th, doc, actions)
+}
+
+/// Signature help and completion list.
+fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction>) -> Vec<EditorAction> {
+    let c = th.c;
     let Some(caret) = doc.caret_screen else {
         return actions;
     };

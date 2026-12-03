@@ -140,11 +140,13 @@ fn pill_button(ui: &mut Ui, th: &Theme, glyph: &str, text: &str) -> egui::Respon
 
 /// Draws the card with its top-left corner at `at`. Returns its screen rectangle and the
 /// action chosen by the user, if any.
-pub fn show(ui: &Ui, th: &Theme, card: &DocCard, at: Pos2, root: Option<&Path>, can_explain: bool) -> (Rect, Option<CardAction>) {
+/// `loading`: the language server being asked, while its answer is awaited.
+#[allow(clippy::too_many_arguments)]
+pub fn show(ui: &Ui, th: &Theme, card: &DocCard, at: Pos2, pivot: egui::Align2, loading: Option<&str>, root: Option<&Path>, can_explain: bool) -> (Rect, Option<CardAction>) {
     let c = th.c;
     let mut action = None;
     let inner = WIDTH - 32.0;
-    let response = egui::Area::new(Id::unique("nextide-hover-card")).order(egui::Order::Tooltip).fixed_pos(at).constrain(true).show(ui.ctx(), |ui| {
+    let response = egui::Area::new(Id::unique("nextide-hover-card")).order(egui::Order::Tooltip).fixed_pos(at).pivot(pivot).constrain(true).show(ui.ctx(), |ui| {
         widgets::popup_frame(th).inner_margin(egui::Margin::same(0)).corner_radius(CornerRadius::same(14)).show(ui, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
@@ -238,6 +240,14 @@ pub fn show(ui: &Ui, th: &Theme, card: &DocCard, at: Pos2, root: Option<&Path>, 
                         ui.add_space(8.0);
                     }
                 });
+
+                if let Some(server) = loading {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0).color(c.primary));
+                        widgets::text(ui, &format!("Fetching from {server}…"), widgets::small(), c.on_surface_variant);
+                    });
+                    ui.add_space(8.0);
+                }
 
                 // Actions.
                 let has_link = card.link.is_some();

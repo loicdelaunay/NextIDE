@@ -709,6 +709,28 @@ impl App {
         });
         self.db.set_setting_bool(keys::EDITOR_FORMAT_ON_SAVE, format_on_save);
 
+        // Documentation on hover, as in Rider: on/off and how long the pointer must rest.
+        let saved = self.db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600);
+        let mut enabled = saved > 0;
+        let mut delay = if saved > 0 { saved } else { self.db.setting(keys::EDITOR_HOVER_DELAY_LAST).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600) } as f32;
+        let quick = self.keymap.label(Command::QuickDocumentation);
+        setting_row(ui, "Documentation on hover", &format!("Shows the documentation card when the pointer rests on a word. Always available with {quick}."), &mut |ui| {
+            widgets::switch(ui, th, &mut enabled);
+        });
+        if enabled {
+            setting_row(ui, "Hover delay", "How long the pointer must rest still on a word, in milliseconds.", &mut |ui| {
+                ui.add(egui::Slider::new(&mut delay, 200.0..=2000.0).step_by(50.0).suffix(" ms"));
+            });
+        }
+        let value = if enabled { delay.round() as u32 } else { 0 };
+        if value != saved {
+            self.db.set_setting(keys::EDITOR_HOVER_DELAY, &value.to_string());
+            if value > 0 {
+                self.db.set_setting(keys::EDITOR_HOVER_DELAY_LAST, &value.to_string());
+            }
+            super::editor::HOVER_DELAY_MS.store(value, std::sync::atomic::Ordering::Relaxed);
+        }
+
         ui.add_space(4.0);
         }
         if page == SettingsTab::Keyboard {

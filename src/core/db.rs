@@ -305,6 +305,8 @@ pub mod keys {
     pub const UI_FONT: &str = "ui.font";
     pub const EDITOR_FONT: &str = "editor.font";
     pub const TEXT_RENDERING: &str = "text.rendering";
+    pub const EDITOR_HOVER_DELAY: &str = "editor.hover.delayMs";
+    pub const EDITOR_HOVER_DELAY_LAST: &str = "editor.hover.lastDelayMs";
     pub const TEXT_CONTRAST: &str = "text.contrast";
     pub const AI_ENABLED: &str = "ai.enabled";
     pub const AI_PROVIDER: &str = "ai.provider";

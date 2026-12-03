@@ -54,15 +54,29 @@ impl App {
         }
         let mut card = card.unwrap_or_else(|| DocCard::problems(vec![]));
         card.diagnostics = diagnostics;
+        let is_keyword = card.kind == CardKind::Keyword;
+        // The language server knows more (types, external libraries): it is asked below.
+        let server = self.server_kind(index).filter(|_| self.doc_server_usable(index) && !in_text);
+        let now = self.ctx.input(|i| i.time);
         let Some(doc) = self.docs.get_mut(index) else { return };
-        if !card.is_empty() {
+        let word_rect = doc.probe_rect(word_range.start);
+        if !card.is_empty() || server.is_some() {
+            let placeholder = card.is_empty();
+            if placeholder {
+                // Nothing in the code: a small card says the server is being asked.
+                card.title = word.clone();
+                card.kind = CardKind::Info;
+            }
             let mut hover = Hover::new(word_range.clone(), card, explainable);
             hover.pinned = pinned;
+            hover.word_rect = word_rect;
+            hover.placeholder = placeholder;
+            // A keyword's reference is complete: the server's answer only adds to it quietly.
+            hover.loading = server.filter(|_| !is_keyword).map(|kind| (kind.label().to_string(), now));
             doc.hover = Some(hover);
         }
 
-        // The language server knows more (types, external libraries): ask it.
-        let Some(kind) = self.server_kind(index).filter(|_| self.doc_server_usable(index)) else { return };
+        let Some(kind) = server else { return };
         self.sync_doc(index);
         let client = match kind {
             ServerKind::CSharp => self.lsp.as_ref(),
@@ -88,12 +102,21 @@ impl App {
         let explainable = self.ai_config().is_some();
         let Some(index) = self.doc_index(path) else { return };
         let doc = &mut self.docs[index];
-        let Some(markdown) = lsp::hover_markdown(value) else { return };
-        let Some(server) = docs::card_from_server(&markdown, doc.language, kind.label()) else { return };
         let word = doc.buffer.word_range(at);
+        let server = lsp::hover_markdown(value).and_then(|markdown| docs::card_from_server(&markdown, doc.language, kind.label()));
+        let Some(server) = server else {
+            // Nothing more to say: stop the spinner, drop a card that only waited for it.
+            if let Some(hover) = doc.hover.as_mut().filter(|h| h.word == word) {
+                hover.loading = None;
+                if hover.placeholder {
+                    doc.hover = None;
+                }
+            }
+            return;
+        };
         let current = doc.hover.as_ref().filter(|h| h.word == word);
-        // Quick documentation closed meanwhile (the caret left the word): nothing to show.
-        if pinned && current.is_none() && !(word.start..=word.end).contains(&doc.sel.head) {
+        // Closed meanwhile (the pointer or the caret left the word): a late answer stays unseen.
+        if current.is_none() && (if pinned { !(word.start..=word.end).contains(&doc.sel.head) } else { !doc.hover_wanted(word.start) }) {
             return;
         }
         let merged = match current.map(|h| h.card.clone()) {
@@ -132,9 +155,10 @@ impl App {
             }
         };
         let previous = doc.hover.as_ref().filter(|h| h.word == word);
-        let anchor = previous.and_then(|h| h.anchor);
+        let (anchor, word_rect) = (previous.and_then(|h| h.anchor), previous.and_then(|h| h.word_rect).or_else(|| doc.probe_rect(word.start)));
         let mut hover = Hover::new(word, merged, explainable);
         hover.anchor = anchor;
+        hover.word_rect = word_rect;
         hover.pinned = pinned;
         doc.hover = Some(hover);
     }

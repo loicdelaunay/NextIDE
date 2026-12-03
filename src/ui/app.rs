@@ -377,6 +377,7 @@ impl App {
         th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(9.0, 28.0);
         let load_font = |key: &str| db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
+        super::editor::HOVER_DELAY_MS.store(db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600), std::sync::atomic::Ordering::Relaxed);
         theme::install_fonts(ctx, load_font(keys::UI_FONT), load_font(keys::EDITOR_FONT));
         th.apply(ctx);
         ctx.set_zoom_factor(db.setting_f32(keys::UI_SCALE, 1.0).clamp(0.75, 2.0));
