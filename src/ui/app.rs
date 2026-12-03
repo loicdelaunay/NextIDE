@@ -409,6 +409,8 @@ impl App {
         let db = Database::open(&paths.database)?;
         let mut env = DotnetEnv::new(paths.clone());
         env.prefer_workspace = db.setting_bool(keys::PREFER_WORKSPACE_SDK, true);
+        // Documentation of the framework types (hover, Ctrl+click), read in the background.
+        crate::core::dotnetdocs::load_in_background([env.active().map(|i| i.root), env.system_installation().map(|i| i.root), Some(env.workspace_installation().root)].into_iter().flatten().collect());
 
         let seed = startup.seed.clone().unwrap_or_else(|| db.setting_or(keys::THEME_SEED, theme::DEFAULT_SEED));
         let dark = if startup.light { false } else { db.setting_bool(keys::THEME_DARK, true) };

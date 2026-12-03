@@ -52,6 +52,12 @@ impl App {
                 }
             }
         }
+        // Framework types and members (DateTime, DateTime.UtcNow): the .NET reference docs.
+        if card.is_none() && !in_text && language == crate::core::syntax::Language::CSharp {
+            if let Some(doc) = self.docs.get(index) {
+                card = framework_card(doc, word_range.clone(), &word);
+            }
+        }
         let mut card = card.unwrap_or_else(|| DocCard::problems(vec![]));
         card.diagnostics = diagnostics;
         let is_keyword = card.kind == CardKind::Keyword;
@@ -104,6 +110,19 @@ impl App {
         let doc = &mut self.docs[index];
         let word = doc.buffer.word_range(at);
         let server = lsp::hover_markdown(value).and_then(|markdown| docs::card_from_server(&markdown, doc.language, kind.label()));
+        // A server answer with a signature but no text (framework symbols when the docs are
+        // not found by the server): the .NET reference completes it, with its Learn page.
+        let server = server.map(|mut card| {
+            if let (Some(index), Some(signature)) = (crate::core::dotnetdocs::index(), card.signature.clone()) {
+                if let Some((text, link)) = index.for_signature(&signature.text) {
+                    if card.body.is_empty() {
+                        card.body = docs::parse_markdown(&text, doc.language);
+                    }
+                    card.link.get_or_insert(link);
+                }
+            }
+            card
+        });
         let Some(server) = server else {
             // Nothing more to say: stop the spinner, drop a card that only waited for it.
             if let Some(hover) = doc.hover.as_mut().filter(|h| h.word == word) {
@@ -250,12 +269,26 @@ impl App {
         if let Some(hit) = hit {
             let length = hit.name.chars().count();
             self.open_at(&hit.path, hit.line, hit.column.saturating_sub(1), length);
-        } else if docs::keyword_card(language, &word).is_some() {
-            self.hover_at(index, word_range.start, true); // a built-in type: its documentation
+        } else if docs::keyword_card(language, &word).is_some() || framework_card(&self.docs[index], word_range.clone(), &word).is_some() {
+            // A built-in or framework type without its source: its documentation.
+            self.hover_at(index, word_range.start, true);
         } else if symbols.iter().any(|s| s.name == word && s.line == line) {
             self.toast(format!("This is the declaration of {word}."), None);
         } else {
             self.toast(format!("No declaration of {word} found."), None);
         }
     }
+}
+
+/// The .NET reference card of `word` (a framework type, or a member after `Type.`).
+fn framework_card(doc: &super::editor::Doc, word_range: std::ops::Range<usize>, word: &str) -> Option<DocCard> {
+    let index = crate::core::dotnetdocs::index()?;
+    if word_range.start > 0 && doc.buffer.char(word_range.start - 1) == Some('.') {
+        let qualifier = doc.buffer.slice(doc.buffer.word_range(word_range.start - 1));
+        if let Some(card) = index.member_card(&qualifier, word) {
+            return Some(card);
+        }
+    }
+    word.chars().next().filter(|c| c.is_uppercase())?;
+    index.type_card(word)
 }

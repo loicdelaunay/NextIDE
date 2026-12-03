@@ -20,7 +20,8 @@ impl App {
         let root = self.solution.as_ref().map(|s| s.root.clone());
         let Some(doc) = self.docs.get(self.active) else { return };
         let version = doc.buffer.version;
-        if !codevision::supported(doc.language) || doc.lenses_version == Some(version) || doc.lenses_requested == Some(version) || now - doc.last_edit_time < 0.7 {
+        // Not in decompiled / metadata sources (read-only files outside the solution).
+        if doc.read_only || !codevision::supported(doc.language) || doc.lenses_version == Some(version) || doc.lenses_requested == Some(version) || now - doc.last_edit_time < 0.7 {
             return;
         }
         let path = doc.path.clone();
