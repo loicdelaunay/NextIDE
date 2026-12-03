@@ -30,6 +30,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Éditeur | Rendu virtualisé (seules les lignes visibles), rope, annuler/rétablir, coloration incrémentale tree-sitter (C#, Rust, Go, JavaScript, TypeScript/TSX, C, C++, JSON, YAML, TOML, XML/csproj/XAML) |
 | Intelligence C# | Complétion, diagnostics en direct, survol, aide aux paramètres, aller à la définition, usages, renommage, formatage — via le serveur Roslyn officiel (`roslyn-language-server`) |
 | Autres langages | Mêmes fonctions via clangd (C/C++), rust-analyzer, gopls et typescript-language-server, démarrés selon les fichiers ouverts |
+| Documentation | Carte au survol (ou `Ctrl+Q` / `Ctrl+K Ctrl+I`) : référence des mots-clés avec exemple, déclaration et commentaire de doc trouvés dans le code, infos du serveur de langage, problèmes, « Explain with AI » ; `Ctrl+clic` va à la déclaration, même sans serveur |
 | YAML / JSON / TOML | Coloration, erreurs de syntaxe en direct et formatage JSON, sans serveur |
 | Recherche | « Search everywhere » (fichiers + symboles) et recherche dans les fichiers, sur un index trigramme FTS5 mis à jour de façon incrémentale |
 | Build / Run | `dotnet build/run/test`, `cargo`, `go build/run/test`, scripts npm, CMake ; sortie cliquable, liste des problèmes |
@@ -40,6 +41,8 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | NuGet | Recherche nuget.org, ajout / suppression de paquets |
 | Thèmes | Material You (couleur dynamique), VS Code, Visual Studio, Rider — clair et sombre |
 | Clavier | Préréglages VS Code, Visual Studio, Rider, y compris les accords (`Ctrl+K Ctrl+D`) et `Shift Shift` |
+| Réseau | Réglages > Network : certificats de la machine, fichier de certificat (PEM/DER) ou sans vérification, proxy — pour les téléchargements et le fournisseur d'IA |
+| Fenêtre | Barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications |
 | Mise à jour | Vérifie les releases GitHub, télécharge, contrôle le SHA-256, remplace l'exécutable |
 
 ## Installation
@@ -70,6 +73,9 @@ src/core/      indépendant de l'interface
   build.rs     build, run, analyse de la sortie MSBuild / rustc / gcc / go / tsc
   buffer.rs    tampon de texte (rope, annuler/rétablir, positions LSP)
   syntax.rs    coloration et symboles (tree-sitter)
+  docs.rs      cartes de documentation (Markdown, commentaires de doc, mots-clés)
+  net.rs       réglages réseau : certificats, proxy
+  textrender.rs rendu du texte (hinting, contraste, lissage de Windows)
   lsp.rs       client du serveur de langage
   dap.rs       client du débogueur
   update.rs    mise à jour automatique
