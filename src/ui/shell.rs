@@ -1467,7 +1467,7 @@ impl App {
             self.startup.debug = false;
             self.debug_or_continue();
         }
-        if self.startup.hover && now - started > 0.5 {
+        if self.startup.hover && now - started > (self.startup.wait - 1.5).max(0.5) {
             self.startup.hover = false;
             if let Some(at) = self.docs.get(self.active).map(|d| d.sel.head) {
                 self.hover_at(self.active, at, true);
