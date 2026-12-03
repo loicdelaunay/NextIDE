@@ -207,6 +207,27 @@ pub fn parse_completion(result: &Value) -> Vec<CompletionItem> {
 }
 
 /// Hover text with Markdown reduced to plain text (code fences removed).
+/// The Markdown of a hover answer (MarkupContent, MarkedString or a list of them).
+pub fn hover_markdown(result: &Value) -> Option<String> {
+    fn text_of(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            Value::Object(map) => {
+                let text = map.get("value").and_then(Value::as_str).unwrap_or("");
+                match map.get("language").and_then(Value::as_str) {
+                    // MarkedString { language, value } is code.
+                    Some(language) if !text.trim().is_empty() => format!("```{language}\n{text}\n```"),
+                    _ => text.to_string(),
+                }
+            }
+            Value::Array(items) => items.iter().map(text_of).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n"),
+            _ => String::new(),
+        }
+    }
+    let text = text_of(result.get("contents")?);
+    (!text.trim().is_empty()).then_some(text)
+}
+
 pub fn parse_hover(result: &Value) -> Option<String> {
     fn text_of(value: &Value) -> String {
         match value {

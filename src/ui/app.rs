@@ -4,7 +4,7 @@
 use super::debug::{DebugSession, Step};
 use super::dialogs::Dialog;
 use super::keymap::{Command, Keymap, Preset};
-use super::editor::{Doc, EditorAction, Hover};
+use super::editor::{Doc, EditorAction};
 use super::explorer::Explorer;
 use super::theme::{self, Theme, ThemePreset};
 use crate::core::buffer::Buffer;
@@ -86,6 +86,8 @@ pub enum Msg {
     ToolchainInstalled(toolchain::Component, Result<String, String>),
     /// Settings > Network > Test the connection: (address, result) per server tried.
     NetworkTested(Vec<(String, Result<String, String>)>),
+    /// "Explain with AI" on the hover card: (document, start of the word, explanation).
+    HoverExplained { path: PathBuf, start: usize, result: Result<String, String> },
 }
 
 /// Where the self-update stands.
@@ -124,7 +126,7 @@ pub enum LspState {
 
 pub(super) enum Pending {
     Completion { path: PathBuf, version: u64 },
-    Hover { path: PathBuf, at: usize },
+    Hover { kind: ServerKind, path: PathBuf, at: usize, pinned: bool },
     Signature { path: PathBuf },
     Definition,
     References,
@@ -273,6 +275,8 @@ pub struct Startup {
     pub type_text: Option<String>,
     pub build: bool,
     pub debug: bool,
+    /// Open the hover card of the word under the caret (scenario of `--hover`).
+    pub hover: bool,
     pub breakpoints: Vec<usize>,
     pub light: bool,
     pub seed: Option<String>,
@@ -986,13 +990,13 @@ impl App {
         self.prepare_language_server();
     }
 
-    fn lsp_position(doc: &Doc, at: usize) -> LspPosition {
+    pub(super) fn lsp_position(doc: &Doc, at: usize) -> LspPosition {
         let (line, character) = doc.buffer.to_lsp(at);
         LspPosition { line, character }
     }
 
     /// Pushes the current text of a document to the server if it changed.
-    fn sync_doc(&mut self, index: usize) {
+    pub(super) fn sync_doc(&mut self, index: usize) {
         let Some(kind) = self.server_kind(index) else { return };
         let client = match kind {
             ServerKind::CSharp => self.lsp.as_ref(),
@@ -1080,6 +1084,14 @@ impl App {
                     }
                 }
                 EditorAction::Complete { .. } if !self.server_completes(index) => self.local_completion(index),
+                EditorAction::Hover { at, pinned } => self.hover_at(index, at, pinned),
+                EditorAction::ExplainHover => self.explain_hover(index),
+                EditorAction::OpenLocation { path, line } => {
+                    if let Some(doc) = self.docs.get_mut(index) {
+                        doc.hover = None;
+                    }
+                    self.open_at(&path, line, 0, 0);
+                }
                 other => {
                     let kind = self.server_kind(index);
                     let Some(kind) = kind.filter(|k| self.client(*k).is_some()) else {
@@ -1103,10 +1115,6 @@ impl App {
                         EditorAction::Complete { trigger } => {
                             let id = lsp.completion(&path, Self::lsp_position(doc, doc.sel.head), trigger);
                             self.pending.insert((kind, id), Pending::Completion { path, version: doc.buffer.version });
-                        }
-                        EditorAction::Hover { at } => {
-                            let id = lsp.hover(&path, Self::lsp_position(doc, at));
-                            self.pending.insert((kind, id), Pending::Hover { path, at });
                         }
                         EditorAction::SignatureHelp => {
                             let id = lsp.signature_help(&path, Self::lsp_position(doc, doc.sel.head));
@@ -1245,7 +1253,7 @@ impl App {
         self.pending.insert((kind, id), Pending::Rename);
     }
 
-    fn doc_index(&self, path: &Path) -> Option<usize> {
+    pub(super) fn doc_index(&self, path: &Path) -> Option<usize> {
         self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path))
     }
 
@@ -1337,14 +1345,7 @@ impl App {
                     }
                 }
             }
-            Pending::Hover { path, at } => {
-                if let (Some(text), Some(doc)) = (lsp::parse_hover(&value), self.doc_index(&path).map(|i| &mut self.docs[i])) {
-                    let word = doc.buffer.word_range(at);
-                    let diagnostics: Vec<String> = doc.diagnostics.iter().filter(|d| d.range.start <= word.end && d.range.end >= word.start).map(|d| format!("{}: {}", d.code, d.message)).collect();
-                    let text = if diagnostics.is_empty() { text } else { format!("{text}\n\n{}", diagnostics.join("\n")) };
-                    doc.hover = Some(Hover { word, text });
-                }
-            }
+            Pending::Hover { kind, path, at, pinned } => self.merge_server_hover(kind, &path, at, pinned, &value),
             Pending::Signature { path } => {
                 if let Some(doc) = self.doc_index(&path).map(|i| &mut self.docs[i]) {
                     doc.signature = lsp::parse_signature_help(&value);
@@ -2010,6 +2011,7 @@ impl App {
                 Msg::AiModels(result) => self.handle_ai_models(result),
                 Msg::AiTest(result) => self.handle_ai_test(result),
                 Msg::NetworkTested(results) => self.handle_network_test(results),
+                Msg::HoverExplained { path, start, result } => self.on_hover_explained(path, start, result),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;

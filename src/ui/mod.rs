@@ -6,6 +6,8 @@ pub mod debug;
 pub mod dialogs;
 pub mod editor;
 pub mod explorer;
+pub mod hover;
+pub mod hovercard;
 pub mod icons;
 pub mod keymap;
 pub mod network;

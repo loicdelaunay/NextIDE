@@ -191,6 +191,33 @@ impl AiConfig {
     }
 }
 
+impl AiConfig {
+    /// A short explanation of `symbol` for the hover card, from the code around it.
+    pub fn explain(&self, symbol: &str, language: &str, context: &str, known: &str) -> Res<String> {
+        let known = if known.trim().is_empty() { String::new() } else { format!("\n\nWhat the IDE already knows about it:\n{known}") };
+        let body = json!({
+            "model": self.model,
+            "messages": [
+                { "role": "system", "content": EXPLAIN_INSTRUCTIONS },
+                { "role": "user", "content": format!("Language: {language}\nExplain `{symbol}` as used here:\n\n{context}{known}") },
+            ],
+            "max_tokens": 350,
+            "temperature": 0.2,
+            "stream": false,
+        });
+        let value = self.send("chat/completions", Some(body), Duration::from_secs(60))?;
+        let text = value.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            return Err("The model returned no explanation.".into());
+        }
+        Ok(text)
+    }
+}
+
+const EXPLAIN_INSTRUCTIONS: &str = "You explain code inside an IDE documentation popup. Explain what the requested symbol or keyword is and does \
+in this code, its parameters and return value when relevant, and one pitfall or tip if useful. At most 6 short sentences or bullets of Markdown, \
+inline code in backticks, no headings, no introduction, no repetition of the whole code.";
+
 const CHAT_INSTRUCTIONS: &str = "You are a code completion engine inside an IDE. The user sends a source file in which <CURSOR> marks the caret. \
 Reply with ONLY the code to insert at <CURSOR>: no explanation, no markdown fences, no repetition of the code before or after the cursor. \
 Prefer completing the current statement or line; never more than a few lines. If nothing sensible can be inserted, reply with nothing.";

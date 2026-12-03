@@ -27,6 +27,7 @@ fn parse_arguments() -> Startup {
             "--type" => startup.type_text = Some(value()),
             "--build" => startup.build = true,
             "--debug" => startup.debug = true,
+            "--hover" => startup.hover = true,
             "--breakpoint" => startup.breakpoints.push(value().parse().unwrap_or(1)),
             "--light" => startup.light = true,
             "--seed" => startup.seed = Some(value()),

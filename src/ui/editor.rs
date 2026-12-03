@@ -58,7 +58,20 @@ pub struct Ghost {
 
 pub struct Hover {
     pub word: Range<usize>,
-    pub text: String,
+    pub card: crate::core::docs::DocCard,
+    /// Where the card sits on screen, fixed when it first appears.
+    pub anchor: Option<egui::Pos2>,
+    /// An AI provider is configured: the card offers "Explain with AI".
+    pub explainable: bool,
+    /// Asked from the keyboard (quick documentation): anchored to the caret, it stays until
+    /// the caret moves, the text changes or Escape, whatever the pointer does.
+    pub pinned: bool,
+}
+
+impl Hover {
+    pub fn new(word: Range<usize>, card: crate::core::docs::DocCard, explainable: bool) -> Self {
+        Self { word, card, anchor: None, explainable, pinned: false }
+    }
 }
 
 #[derive(Default)]
@@ -74,7 +87,7 @@ pub struct Find {
 pub enum EditorAction {
     Save,
     Complete { trigger: Option<char> },
-    Hover { at: usize },
+    Hover { at: usize, pinned: bool },
     SignatureHelp,
     GotoDefinition { at: usize },
     FindReferences { at: usize },
@@ -82,6 +95,10 @@ pub enum EditorAction {
     Format,
     /// 1-based line whose breakpoint is toggled.
     ToggleBreakpoint { line: usize },
+    /// From the hover card: open a declaration (1-based line).
+    OpenLocation { path: PathBuf, line: usize },
+    /// From the hover card: ask the AI provider to explain the hovered word.
+    ExplainHover,
 }
 
 /// Keyboard-focus id of the editor that shows `path`.
@@ -131,6 +148,9 @@ pub struct Doc {
     pub breakpoints: BTreeSet<usize>,
     pub execution_line: Option<usize>,
     hover_probe: Option<(usize, f64, bool)>,
+    /// Screen rectangle of the hover card, and when the pointer left the hovered word.
+    hover_rect: Option<Rect>,
+    hover_left: Option<f64>,
     caret_moved_at: f64,
     caret_screen: Option<Rect>,
 }
@@ -181,6 +201,8 @@ impl Doc {
             breakpoints: BTreeSet::new(),
             execution_line: None,
             hover_probe: None,
+            hover_rect: None,
+            hover_left: None,
             caret_moved_at: 0.0,
             caret_screen: None,
         }
@@ -358,6 +380,16 @@ impl Doc {
             rows = found;
         }
         rows
+    }
+
+    /// The highlight class of the character at `at` (the innermost span), if any.
+    pub fn token_at(&mut self, at: usize) -> Option<Token> {
+        let rope = &self.buffer.rope;
+        if at >= rope.len_chars() {
+            return None;
+        }
+        let (line, byte) = (rope.char_to_line(at), rope.char_to_byte(at));
+        self.line_highlights(line).into_iter().filter(|(range, _)| range.start <= byte && byte < range.end).min_by_key(|(range, _)| range.len()).map(|(_, token)| token)
     }
 
     /// Highlight spans of one line (byte ranges into the rope).
@@ -675,6 +707,7 @@ impl Doc {
             Command::FindPrevious => find_step(self, false),
             Command::Complete => return Some(EditorAction::Complete { trigger: None }),
             Command::ParameterInfo => return Some(EditorAction::SignatureHelp),
+            Command::QuickDocumentation => return Some(EditorAction::Hover { at: head, pinned: true }),
             Command::Format => return Some(EditorAction::Format),
             Command::GoToDefinition => return Some(EditorAction::GotoDefinition { at: head }),
             Command::FindUsages => return Some(EditorAction::FindReferences { at: head }),
@@ -1046,42 +1079,61 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         });
 
         // Hover probe: resting on an identifier asks the language server about it.
-        if let Some(pos) = response.hover_pos().filter(|_| !response.dragged() && doc.completion.is_none()) {
+        let pinned = doc.hover.as_ref().map(|h| h.pinned).unwrap_or(false);
+        if pinned {
+            // A card opened from the keyboard ignores the pointer.
+        } else if let Some(pos) = response.hover_pos().filter(|_| !response.dragged() && doc.completion.is_none()) {
             let at = hit(doc, pos);
             let word = doc.buffer.word_range(at);
             let on_text = pos.x >= m.text_left() && !word.is_empty();
             if on_text {
                 let inside_current = doc.hover.as_ref().map(|h| h.word == word).unwrap_or(false);
+                if inside_current {
+                    doc.hover_left = None;
+                }
                 match doc.hover_probe {
                     Some((start, since, requested)) if start == word.start => {
                         if !requested && !inside_current && now - since > 0.45 {
                             doc.hover_probe = Some((start, since, true));
-                            let diagnostic = doc.diagnostics.iter().filter(|d| d.range.start <= at && at <= d.range.end).map(|d| format!("{}: {}", d.code, d.message)).collect::<Vec<_>>();
-                            if !diagnostic.is_empty() {
-                                doc.hover = Some(Hover { word: word.clone(), text: diagnostic.join("\n") });
-                            }
-                            if lsp_ready {
-                                actions.push(EditorAction::Hover { at: word.start });
-                            }
+                            // The application builds the card: problems, keyword reference,
+                            // declaration found in the code, then the language server's answer.
+                            actions.push(EditorAction::Hover { at: word.start, pinned: false });
                         } else if !requested {
                             ui.ctx().request_repaint_after_secs(0.1);
                         }
                     }
                     _ => {
                         doc.hover_probe = Some((word.start, now, false));
-                        if !inside_current {
-                            doc.hover = None;
+                        if !inside_current && doc.hover.is_some() && doc.hover_left.is_none() {
+                            doc.hover_left = Some(now);
                         }
                         ui.ctx().request_repaint_after_secs(0.5);
                     }
                 }
             } else {
                 doc.hover_probe = None;
-                doc.hover = None;
+                if doc.hover.is_some() && doc.hover_left.is_none() {
+                    doc.hover_left = Some(now);
+                }
             }
-        } else if !response.hovered() && doc.hover.is_some() && ui.input(|i| i.pointer.delta().length() > 2.0) {
-            doc.hover = None;
+        } else if !response.hovered() && doc.hover.is_some() && doc.hover_left.is_none() && ui.input(|i| i.pointer.delta().length() > 2.0) {
+            doc.hover_left = Some(now);
             doc.hover_probe = None;
+        }
+        // The card stays while the pointer travels to it (a short grace) or rests on it.
+        if doc.hover.is_some() {
+            let on_card = ui.ctx().pointer_latest_pos().zip(doc.hover_rect).map(|(p, r)| r.expand(6.0).contains(p)).unwrap_or(false);
+            if on_card {
+                doc.hover_left = None;
+            } else if let Some(left) = doc.hover_left {
+                if now - left > 0.35 {
+                    doc.hover = None;
+                    doc.hover_rect = None;
+                    doc.hover_left = None;
+                } else {
+                    ui.ctx().request_repaint_after_secs(0.1);
+                }
+            }
         }
 
         // --------------------------------------------------------- keyboard
@@ -1095,6 +1147,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if doc.sel != caret_before {
                 doc.caret_moved_at = now;
+                if doc.hover.as_ref().map(|h| h.pinned).unwrap_or(false) {
+                    doc.hover = None; // quick documentation follows the caret's word
+                }
             }
         }
 
@@ -1330,7 +1385,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     });
     let _ = scroll;
 
-    popups(ui, th, doc, row_height);
+    actions.extend(popups(ui, th, doc, row_height));
     actions
 }
 
@@ -1636,10 +1691,29 @@ fn find_bar(ui: &mut Ui, th: &Theme, doc: &mut Doc) {
 }
 
 /// Completion list, signature help and hover card, anchored to the caret / hovered word.
-fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) {
+fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) -> Vec<EditorAction> {
     let c = th.c;
+    let mut actions = Vec::new();
+    // Hover card under the hovered word.
+    if let Some(hover) = &mut doc.hover {
+        if hover.anchor.is_none() {
+            // Under the pointer; under the caret when the card was asked from the keyboard.
+            let caret = doc.caret_screen.map(|c| pos2(c.left() - 14.0, c.bottom() + 4.0));
+            let pointer = ui.ctx().pointer_latest_pos().map(|p| pos2(p.x - 14.0, p.y + row_height * 0.75));
+            hover.anchor = if hover.pinned { caret.or(pointer) } else { pointer.or(caret) };
+        }
+        if let Some(anchor) = hover.anchor {
+            let (rect, action) = super::hovercard::show(ui, th, &hover.card, anchor, None, hover.explainable);
+            doc.hover_rect = Some(rect);
+            match action {
+                Some(super::hovercard::CardAction::GoTo(path, line)) => actions.push(EditorAction::OpenLocation { path, line }),
+                Some(super::hovercard::CardAction::Explain) => actions.push(EditorAction::ExplainHover),
+                None => {}
+            }
+        }
+    }
     let Some(caret) = doc.caret_screen else {
-        return;
+        return actions;
     };
     let screen = ui.ctx().content_rect();
 
@@ -1726,26 +1800,7 @@ fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) {
         doc.request_focus = true;
     }
 
-    // Hover card under the hovered word.
-    if let Some(hover) = &doc.hover {
-        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
-            let pos = pos2(pointer.x - 12.0, pointer.y + row_height * 0.9);
-            egui::Area::new(Id::unique("nextide-hover")).order(egui::Order::Tooltip).fixed_pos(pos).constrain(true).interactable(false).show(ui.ctx(), |ui| {
-                widgets::popup_frame(th).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                    ui.set_max_width(620.0);
-                    let mut first = true;
-                    for paragraph in hover.text.split("\n\n") {
-                        if !first {
-                            ui.add_space(2.0);
-                        }
-                        let (font, color) = if first { (widgets::mono(12.5), c.on_surface) } else { (widgets::body(), c.on_surface_variant) };
-                        ui.add(egui::Label::new(egui::RichText::new(paragraph).font(font).color(color)).wrap());
-                        first = false;
-                    }
-                });
-            });
-        }
-    }
+    actions
 }
 
 #[cfg(test)]

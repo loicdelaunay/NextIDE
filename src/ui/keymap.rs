@@ -41,6 +41,7 @@ pub enum Command {
     FindPrevious,
     Complete,
     ParameterInfo,
+    QuickDocumentation,
     Format,
     GoToDefinition,
     FindUsages,
@@ -49,12 +50,12 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 38] = [
+    pub const ALL: [Command; 39] = [
         Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::FindInFiles, Command::GoToLine, Command::Build, Command::Run,
         Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NewProject, Command::OpenFolder, Command::Settings,
         Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
         Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::FindNext,
-        Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::Format, Command::GoToDefinition, Command::FindUsages,
+        Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
         Command::Rename, Command::ToggleBreakpoint,
     ];
 
@@ -100,6 +101,7 @@ impl Command {
             Command::FindPrevious => ARROW_UPWARD,
             Command::Complete => AUTO_AWESOME,
             Command::ParameterInfo => INFO,
+            Command::QuickDocumentation => ARTICLE,
             Command::Format => FORMAT_PAINT,
             Command::GoToDefinition => OPEN_IN_NEW,
             Command::FindUsages => MANAGE_SEARCH,
@@ -144,6 +146,7 @@ impl Command {
             Command::FindPrevious => "Find previous",
             Command::Complete => "Code completion",
             Command::ParameterInfo => "Parameter info",
+            Command::QuickDocumentation => "Quick documentation",
             Command::Format => "Format document",
             Command::GoToDefinition => "Go to definition",
             Command::FindUsages => "Find usages",
@@ -197,7 +200,7 @@ impl Preset {
                 ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Shift+Alt+Down", DuplicateLine),
                 ("Ctrl+Shift+K", DeleteLine), ("Ctrl+/", ToggleComment), ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown),
                 ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
-                ("Shift+Alt+F", Format), ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("F2", Rename),
+                ("Ctrl+K Ctrl+I", QuickDocumentation), ("Shift+Alt+F", Format), ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("F2", Rename),
             ],
             Preset::VisualStudio => &[
                 ("Ctrl+S", Save), ("Ctrl+Shift+S", SaveAll), ("Ctrl+T", SearchEverywhere), ("Ctrl+,", SearchEverywhere),
@@ -209,7 +212,7 @@ impl Preset {
                 ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine),
                 ("Ctrl+Shift+L", DeleteLine), ("Ctrl+K Ctrl+/", ToggleComment), ("Ctrl+K Ctrl+C", ToggleComment), ("Ctrl+/", ToggleComment),
                 ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown), ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious),
-                ("Ctrl+Space", Complete), ("Ctrl+J", Complete), ("Ctrl+Shift+Space", ParameterInfo), ("Ctrl+K Ctrl+D", Format),
+                ("Ctrl+Space", Complete), ("Ctrl+J", Complete), ("Ctrl+Shift+Space", ParameterInfo), ("Ctrl+K Ctrl+I", QuickDocumentation), ("Ctrl+K Ctrl+D", Format),
                 ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("Ctrl+R Ctrl+R", Rename), ("F2", Rename),
             ],
             Preset::Rider => &[
@@ -222,7 +225,7 @@ impl Preset {
                 ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows),
                 ("Ctrl+Z", Undo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine), ("Ctrl+Y", DeleteLine),
                 ("Ctrl+/", ToggleComment), ("Alt+Shift+Up", MoveLineUp), ("Alt+Shift+Down", MoveLineDown), ("Ctrl+F", Find),
-                ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Alt+L", Format),
+                ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Q", QuickDocumentation), ("Ctrl+Alt+L", Format),
                 ("Ctrl+B", GoToDefinition), ("F12", GoToDefinition), ("Alt+F7", FindUsages), ("Shift+F12", FindUsages), ("Shift+F6", Rename),
                 ("F2", Rename),
             ],

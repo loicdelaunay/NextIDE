@@ -1467,6 +1467,12 @@ impl App {
             self.startup.debug = false;
             self.debug_or_continue();
         }
+        if self.startup.hover && now - started > 0.5 {
+            self.startup.hover = false;
+            if let Some(at) = self.docs.get(self.active).map(|d| d.sel.head) {
+                self.hover_at(self.active, at, true);
+            }
+        }
         if self.startup.build && now - started > 0.3 {
             self.startup.build = false;
             self.build(BuildAction::Build);
