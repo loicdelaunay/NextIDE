@@ -570,9 +570,21 @@ fn collect_errors(node: Node, limit: usize, out: &mut Vec<(usize, usize, usize, 
     if node.is_error() || node.is_missing() {
         let (start, end) = (node.start_position(), node.end_position());
         let message = if node.is_missing() { format!("Missing {}", node.kind()) } else { "Syntax error".to_string() };
-        // An error spanning many lines is reported on its first line only.
-        let (end_row, end_column) = if end.row == start.row { (end.row, end.column.max(start.column + 1)) } else { (start.row, start.column + 1) };
-        out.push((start.row, start.column, end_row, end_column, message));
+        if end.row == start.row {
+            out.push((start.row, start.column, end.row, end.column.max(start.column + 1), message));
+            return;
+        }
+        // An error over several lines is where recovery failed: point at an unclosed bracket
+        // left directly in it, else at its last line, where the parser gave up.
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.children(&mut cursor).collect();
+        if let Some(bracket) = children.iter().rev().find(|c| !c.is_named() && matches!(c.kind(), "[" | "{" | "(")) {
+            let at = bracket.start_position();
+            out.push((at.row, at.column, at.row, at.column + 1, format!("Unclosed '{}'", bracket.kind())));
+            return;
+        }
+        let from = children.iter().map(|c| c.start_position()).find(|p| p.row == end.row).map(|p| p.column).unwrap_or(0);
+        out.push((end.row, from, end.row, end.column.max(from + 1), message));
         return;
     }
     let mut cursor = node.walk();
@@ -1281,6 +1293,14 @@ int helper(int a) { return a * 2; }
         let mut syntax = Syntax::new(Language::Json).unwrap();
         syntax.reparse(&rope);
         assert!(!syntax.syntax_errors(10).is_empty());
+        let errors = |language: Language, text: &str| {
+            let mut syntax = Syntax::new(language).unwrap();
+            syntax.reparse(&Rope::from_str(text));
+            syntax.syntax_errors(10).into_iter().map(|(row, column, _, _, message)| (row, column, message)).collect::<Vec<_>>()
+        };
+        // Errors over several lines point where the problem is, not at the top of the file.
+        assert_eq!(errors(Language::Yaml, "server:\n  port: 8080\n  hosts:\n    - alpha\n  bad: [unclosed\n"), [(4, 7, "Unclosed '['".to_string())]);
+        assert_eq!(errors(Language::Yaml, "a: 1\n b: 2\n"), [(1, 0, "Syntax error".to_string())]);
         let fine = Rope::from_str("{ \"a\": [1, 2] }");
         let mut syntax = Syntax::new(Language::Json).unwrap();
         syntax.reparse(&fine);
@@ -1314,3 +1334,4 @@ int helper(int a) { return a * 2; }
         assert_eq!(headers, [line_of("fn main")]);
     }
 }
+

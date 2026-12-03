@@ -389,9 +389,11 @@ pub fn row(ui: &mut Ui, th: &Theme, id: impl std::hash::Hash + std::fmt::Debug, 
     (rect, response)
 }
 
-/// Text that is cut with an ellipsis when it does not fit `max_width`.
+/// Text that is cut with an ellipsis when it does not fit `max_width`. Line breaks (multi-line
+/// compiler messages) are joined so the text stays on one line.
 pub fn paint_text_clipped(ui: &Ui, pos: Pos2, max_width: f32, text: &str, font: FontId, color: Color32) -> f32 {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    let text = if text.contains('\n') { text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" — ") } else { text.to_string() };
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
     job.wrap = egui::text::TextWrapping { max_width: max_width.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = ui.painter().layout_job(job);
     let width = galley.size().x;

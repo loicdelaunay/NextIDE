@@ -1,6 +1,7 @@
 # NextIDE
 
-IDE autonome pour **C#, ASP.NET Core, Blazor et .NET MAUI** (.NET 8 à .NET 11), écrit en
+IDE autonome pour **C#, ASP.NET Core, Blazor et .NET MAUI** (.NET 8 à .NET 11), qui gère
+aussi **C/C++, Rust, Go et JavaScript/TypeScript**, plus YAML, JSON et TOML. Écrit en
 **Rust**. Un seul exécutable, une base **SQLite** à côté, et un dossier `workspace/` où l'IDE
 télécharge à la demande ce dont il a besoin. Interface **Material Design 3**.
 
@@ -9,25 +10,32 @@ NextIDE.exe
 nextide.db                 réglages, historique, onglets, index du code (SQLite, WAL)
 workspace/
   sdks/dotnet/             SDK et runtimes .NET privés (8 → 11), workloads
+  sdks/rust|go|node|cmake|llvm-mingw/   chaînes d'outils téléchargées à la demande
   packages/nuget/          cache NuGet
-  tools/                   serveur de langage C#, débogueur
+  tools/                   serveurs de langage (Roslyn, clangd, rust-analyzer, gopls,
+                           typescript-language-server), débogueur
   templates/  cache/  logs/  projects/
 ```
 
 Rien n'est installé ailleurs sur la machine : les processus `dotnet` lancés par l'IDE
 reçoivent `DOTNET_ROOT`, `NUGET_PACKAGES`, `DOTNET_CLI_HOME`… pointant dans `workspace/`.
+Les outils déjà présents sur la machine (gcc, clang, cargo, go, node…) sont utilisés tels
+quels ; ceux du `workspace/` passent en tête du `PATH`.
 
 ## Fonctionnalités
 
 | Domaine | Détail |
 | --- | --- |
-| Solutions | `.sln`, `.slnx`, `.csproj` ou simple dossier ; détection Console / ASP.NET / Blazor / MAUI / Tests |
-| Éditeur | Rendu virtualisé (seules les lignes visibles), rope, annuler/rétablir, coloration incrémentale tree-sitter (C#, JSON, XML/csproj/XAML) |
+| Solutions | `.sln`, `.slnx`, `.csproj` ou simple dossier ; détection Console / ASP.NET / Blazor / MAUI / Tests ; dans un dossier, crates Cargo, modules Go, paquets npm et projets CMake |
+| Éditeur | Rendu virtualisé (seules les lignes visibles), rope, annuler/rétablir, coloration incrémentale tree-sitter (C#, Rust, Go, JavaScript, TypeScript/TSX, C, C++, JSON, YAML, TOML, XML/csproj/XAML) |
 | Intelligence C# | Complétion, diagnostics en direct, survol, aide aux paramètres, aller à la définition, usages, renommage, formatage — via le serveur Roslyn officiel (`roslyn-language-server`) |
+| Autres langages | Mêmes fonctions via clangd (C/C++), rust-analyzer, gopls et typescript-language-server, démarrés selon les fichiers ouverts |
+| YAML / JSON / TOML | Coloration, erreurs de syntaxe en direct et formatage JSON, sans serveur |
 | Recherche | « Search everywhere » (fichiers + symboles) et recherche dans les fichiers, sur un index trigramme FTS5 mis à jour de façon incrémentale |
-| Build / Run | `dotnet build/run/test`, sortie cliquable, liste des problèmes |
+| Build / Run | `dotnet build/run/test`, `cargo`, `go build/run/test`, scripts npm, CMake ; sortie cliquable, liste des problèmes |
 | Débogage | Points d'arrêt, pas à pas (over / into / out), pile d'appels, variables — protocole DAP avec `netcoredbg` |
 | Ressources | Détecte ce qui manque à la solution (SDK, runtime, workload MAUI, serveur de langage) et propose de le télécharger dans `workspace/` |
+| SDK | Réglages > SDK : un onglet par langage (.NET, C/C++, Rust, Go, JavaScript) avec les outils trouvés, les téléchargements (rustup, Go, Node.js LTS, CMake, LLVM-MinGW) et le serveur de langage |
 | Nouveaux projets | Console, bibliothèques, Web API, MVC, Razor Pages, gRPC, Blazor, MAUI, tests — net8.0 à net11.0 |
 | NuGet | Recherche nuget.org, ajout / suppression de paquets |
 | Thèmes | Material You (couleur dynamique), VS Code, Visual Studio, Rider — clair et sombre |
@@ -58,7 +66,8 @@ src/core/      indépendant de l'interface
   index.rs     index du code (fichiers, symboles, texte intégral)
   project.rs   lecture des solutions et projets
   sdk.rs       détection / téléchargement des SDK, workloads, outils ; ressources manquantes
-  build.rs     build, run, analyse de la sortie MSBuild
+  toolchain.rs C/C++, Rust, Go, Node.js : détection, téléchargement, serveurs de langage
+  build.rs     build, run, analyse de la sortie MSBuild / rustc / gcc / go / tsc
   buffer.rs    tampon de texte (rope, annuler/rétablir, positions LSP)
   syntax.rs    coloration et symboles (tree-sitter)
   lsp.rs       client du serveur de langage

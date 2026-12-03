@@ -220,7 +220,31 @@ impl Explorer {
         }
         folders.sort();
         self.push_solution_level(&mut rows, &solution, "", &folders, 1);
+        if solution.source == SolutionSource::Folder {
+            self.push_loose_entries(&mut rows, &solution);
+        }
         rows
+    }
+
+    /// In an opened folder, what no project covers: root files (config.yaml, README.md…)
+    /// and folders without projects inside (docs/, scripts/…).
+    fn push_loose_entries(&mut self, rows: &mut Vec<Row>, solution: &Arc<Solution>) {
+        let project_dirs: Vec<PathBuf> = solution.projects.iter().map(|p| p.dir().to_path_buf()).collect();
+        if project_dirs.iter().any(|d| d == &solution.root) {
+            return; // a project at the root already lists everything
+        }
+        for entry in self.listing(&solution.root).iter() {
+            let covered = if entry.is_dir { project_dirs.iter().any(|d| d.starts_with(&entry.path)) } else { solution.projects.iter().any(|p| p.path == entry.path) };
+            if covered {
+                continue;
+            }
+            let key = format!("dir:{}", entry.path.display());
+            let expanded = entry.is_dir && self.expanded.contains(&key);
+            rows.push(Row { key, depth: 1, kind: if entry.is_dir { RowKind::Dir } else { RowKind::File }, label: entry.name.clone(), path: entry.path.clone(), expandable: entry.is_dir, expanded });
+            if expanded {
+                self.push_dir(rows, &entry.path, 2, None);
+            }
+        }
     }
 
     fn push_solution_level(&mut self, rows: &mut Vec<Row>, solution: &Arc<Solution>, parent: &str, folders: &[String], depth: usize) {
@@ -436,5 +460,20 @@ mod tests {
 
         assert_eq!(class_template(Some(&solution), &dir.0.join("src/App/Services"), "Clock"), "namespace App.Services;\n\npublic class Clock\n{\n}\n");
         assert_eq!(file_icon(Path::new("a.cs")), icons::CODE);
+    }
+
+    #[test]
+    fn opened_folder_also_lists_what_no_project_covers() {
+        let dir = TempDir::new();
+        dir.file("api/Cargo.toml", "[package]\nname = \"api\"\nversion = \"0.1.0\"\n");
+        dir.file("api/src/main.rs", "fn main() {}");
+        dir.file("tools/web/package.json", r#"{"name":"web"}"#);
+        dir.file("docs/guide.md", "");
+        dir.file("config.yaml", "a: 1");
+        let solution = Arc::new(Solution::load(&dir.0).unwrap());
+        let mut explorer = Explorer::for_solution(&solution);
+        let labels: Vec<String> = explorer.rows().iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.label)).collect();
+        // tools/ holds a project, so it is not repeated as a loose folder.
+        assert_eq!(&labels[1..], ["  api", "    src", "  web", "  docs", "  config.yaml"]);
     }
 }
