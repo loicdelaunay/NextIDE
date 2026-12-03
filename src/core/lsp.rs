@@ -97,6 +97,99 @@ pub struct LspDiagnostic {
     pub message: String,
 }
 
+impl LspDiagnostic {
+    /// Back to the protocol's shape (the context of a code action request).
+    pub fn to_json(&self) -> Value {
+        let severity = match self.severity {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Info => 3,
+            _ => 4,
+        };
+        let mut value = json!({
+            "range": { "start": { "line": self.range.start.line, "character": self.range.start.character }, "end": { "line": self.range.end.line, "character": self.range.end.character } },
+            "severity": severity,
+            "message": self.message,
+        });
+        if !self.code.is_empty() {
+            value["code"] = json!(self.code);
+        }
+        value
+    }
+}
+
+/// A fix or refactoring offered by the server for a place in the code.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeAction {
+    pub title: String,
+    /// "quickfix", "refactor.extract"… (empty when the server does not say).
+    pub kind: String,
+    /// The server's favourite fix for the problem.
+    pub preferred: bool,
+    /// Fixes one of the diagnostics sent with the request.
+    pub fixes_problem: bool,
+    /// The item as received: its `edit`, `command`, or `data` to resolve it.
+    pub raw: Value,
+}
+
+impl CodeAction {
+    pub fn is_fix(&self) -> bool {
+        self.kind.starts_with("quickfix") || self.fixes_problem
+    }
+}
+
+/// The actions of a `textDocument/codeAction` answer, fixes first (the preferred ones on
+/// top), then the refactorings, in the server's order otherwise. Disabled ones are left out;
+/// Roslyn's nested actions (a fix offered for several scopes) are flattened.
+pub fn parse_code_actions(result: &Value) -> Vec<CodeAction> {
+    fn collect(item: &Value, out: &mut Vec<CodeAction>) {
+        if item.get("disabled").is_some() {
+            return;
+        }
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+        if title.is_empty() {
+            return;
+        }
+        // Roslyn: a parent whose children are the real actions (fix in document / project…).
+        if let Some(children) = item.pointer("/data/NestedCodeActions").and_then(Value::as_array).filter(|c| !c.is_empty()) {
+            for child in children.iter().take(1) {
+                let mut child = child.clone();
+                if child.get("kind").is_none() {
+                    if let Some(kind) = item.get("kind") {
+                        child["kind"] = kind.clone();
+                    }
+                }
+                if child.get("diagnostics").is_none() {
+                    if let Some(diagnostics) = item.get("diagnostics") {
+                        child["diagnostics"] = diagnostics.clone();
+                    }
+                }
+                if let Some(child_title) = child.get("title").and_then(Value::as_str) {
+                    if !title.contains(child_title) {
+                        child["title"] = json!(format!("{title} — {child_title}"));
+                    }
+                }
+                collect(&child, out);
+            }
+            return;
+        }
+        out.push(CodeAction {
+            title,
+            kind: item.get("kind").and_then(Value::as_str).unwrap_or("").to_string(),
+            preferred: item.get("isPreferred").and_then(Value::as_bool).unwrap_or(false),
+            fixes_problem: item.get("diagnostics").and_then(Value::as_array).is_some_and(|d| !d.is_empty()),
+            raw: item.clone(),
+        });
+    }
+    let mut actions = Vec::new();
+    for item in result.as_array().into_iter().flatten() {
+        collect(item, &mut actions);
+    }
+    // Stable sort: fixes first, the preferred fix first among them.
+    actions.sort_by_key(|a| (!a.is_fix(), !a.preferred));
+    actions
+}
+
 pub fn parse_diagnostics(items: &Value) -> Vec<LspDiagnostic> {
     items
         .as_array()
@@ -405,6 +498,8 @@ pub enum LspEvent {
     Status(String),
     Log(String),
     Exited,
+    /// The server asks the client to apply a `WorkspaceEdit` (after a command).
+    ApplyEdit(Value),
 }
 
 struct Shared {
@@ -513,6 +608,8 @@ impl LspClient {
                     "workspace": {
                         "configuration": true,
                         "workspaceFolders": true,
+                        "applyEdit": true,
+                        "workspaceEdit": { "documentChanges": true },
                         "diagnostics": { "refreshSupport": true },
                     },
                     "textDocument": {
@@ -533,6 +630,13 @@ impl LspClient {
                         "references": {},
                         "rename": { "prepareSupport": false },
                         "formatting": {},
+                        "codeAction": {
+                            "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"] } },
+                            "isPreferredSupport": true,
+                            "disabledSupport": true,
+                            "dataSupport": true,
+                            "resolveSupport": { "properties": ["edit"] },
+                        },
                         "diagnostic": { "dynamicRegistration": true, "relatedDocumentSupport": false },
                         "publishDiagnostics": { "relatedInformation": false },
                     },
@@ -684,6 +788,25 @@ impl LspClient {
         self.request("textDocument/rename", params)
     }
 
+    /// Fixes and refactorings for `range`, with the problems found there.
+    pub fn code_actions(&self, path: &Path, range: LspRange, diagnostics: &[LspDiagnostic]) -> i64 {
+        let params = json!({
+            "textDocument": { "uri": path_to_uri(path) },
+            "range": { "start": { "line": range.start.line, "character": range.start.character }, "end": { "line": range.end.line, "character": range.end.character } },
+            "context": { "diagnostics": diagnostics.iter().map(LspDiagnostic::to_json).collect::<Vec<_>>(), "triggerKind": 1 },
+        });
+        self.request("textDocument/codeAction", params)
+    }
+
+    pub fn resolve_code_action(&self, action: &Value) -> i64 {
+        self.request("codeAction/resolve", action.clone())
+    }
+
+    pub fn execute_command(&self, command: &Value) -> i64 {
+        let params = json!({ "command": command.get("command").cloned().unwrap_or(Value::Null), "arguments": command.get("arguments").cloned().unwrap_or(json!([])) });
+        self.request("workspace/executeCommand", params)
+    }
+
     pub fn formatting(&self, path: &Path) -> i64 {
         self.request("textDocument/formatting", json!({ "textDocument": { "uri": path_to_uri(path) }, "options": { "tabSize": 4, "insertSpaces": true } }))
     }
@@ -766,6 +889,12 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                 "workspace/configuration" => {
                     let items = params.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
                     Value::Array(items.iter().map(|item| setting_section(&shared.settings, item.get("section").and_then(Value::as_str).unwrap_or(""))).collect())
+                }
+                "workspace/applyEdit" => {
+                    if let Some(edit) = params.get("edit") {
+                        events.push(LspEvent::ApplyEdit(edit.clone()));
+                    }
+                    json!({ "applied": true })
                 }
                 "workspace/diagnostic/refresh" => {
                     events.push(LspEvent::RefreshDiagnostics);

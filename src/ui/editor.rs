@@ -114,6 +114,19 @@ pub enum EditorAction {
     ShowLocations { title: String, targets: Arc<Vec<crate::core::codevision::Location>> },
     /// SQL file: run the selection (or the file) in the Database console.
     RunSql { sql: String },
+    /// Right click: ask the server for the fixes of the place (shown atop the menu).
+    CodeActions { at: usize },
+    /// One of those fixes was chosen.
+    ApplyCodeAction { action: crate::core::lsp::CodeAction },
+}
+
+/// Fixes and refactorings offered at a place, for the context menu: `None` while the server
+/// is asked.
+#[derive(Debug, Clone)]
+pub struct CodeActions {
+    pub at: usize,
+    pub version: u64,
+    pub items: Option<Vec<crate::core::lsp::CodeAction>>,
 }
 
 /// The pointer resting on a word, waiting for the documentation delay.
@@ -198,6 +211,8 @@ pub struct Doc {
     pub diagnostics_pulled_version: Option<u64>,
     /// Buffer version the parser last checked for syntax errors (data files).
     pub syntax_checked: Option<u64>,
+    /// Fixes offered where the context menu was opened.
+    pub code_actions: Option<CodeActions>,
 
     pub completion: Option<Completion>,
     /// Start of the word for which completion was last requested while typing, so each
@@ -270,6 +285,7 @@ impl Doc {
             last_edit_time: 0.0,
             diagnostics_pulled_version: None,
             syntax_checked: None,
+            code_actions: None,
             completion: None,
             completion_word: None,
             accepted: None,
@@ -1188,10 +1204,40 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             doc.completion = None;
             doc.hover = None;
             ui.memory_mut(|mem| mem.request_focus(editor_id));
+            if lsp_ready {
+                doc.code_actions = Some(CodeActions { at: doc.sel.head, version: doc.buffer.version, items: None });
+                actions.push(EditorAction::CodeActions { at: doc.sel.head });
+            } else {
+                doc.code_actions = None;
+            }
         }
         response.context_menu(|ui| {
             ui.set_min_width(250.0);
             let has_selection = !doc.sel.is_empty();
+            // Up to three fixes of the problem under the caret, first, as in Rider (Alt+Enter).
+            let (line, _) = doc.buffer.line_col(doc.sel.head);
+            let problem_here = doc.diagnostics.iter().any(|d| d.line == line + 1 || d.range.contains(&doc.sel.head));
+            let offered = doc.code_actions.as_ref().filter(|c| c.version == doc.buffer.version);
+            match offered.and_then(|c| c.items.as_ref()) {
+                None if problem_here && offered.is_some() => {
+                    ui.add_enabled(false, egui::Label::new(egui::RichText::new("  Looking for fixes…").font(widgets::small()).color(th.c.outline)));
+                    ui.separator();
+                }
+                Some(items) if !items.is_empty() => {
+                    let fixes: Vec<&crate::core::lsp::CodeAction> = items.iter().take(3).collect();
+                    let title = if fixes.iter().any(|a| a.is_fix()) { "QUICK FIXES" } else { "SUGGESTIONS" };
+                    ui.label(egui::RichText::new(format!("  {title}")).font(widgets::label_small()).color(th.c.primary));
+                    for action in fixes {
+                        let glyph = if action.is_fix() { icons::LIGHTBULB } else { icons::AUTO_FIX_HIGH };
+                        let label: String = if action.title.chars().count() > 60 { format!("{}…", action.title.chars().take(60).collect::<String>()) } else { action.title.clone() };
+                        if widgets::menu_item(ui, th, glyph, &label, "", !doc.read_only) {
+                            actions.push(EditorAction::ApplyCodeAction { action: action.clone() });
+                        }
+                    }
+                    ui.separator();
+                }
+                _ => {}
+            }
             // Navigation needs a language server (C#, C/C++, Rust, Go, JavaScript/TypeScript).
             let csharp = lsp_ready || doc.is_csharp();
             if widgets::menu_item(ui, th, icons::OPEN_IN_NEW, "Go to definition", "", csharp) {

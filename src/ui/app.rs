@@ -138,6 +138,9 @@ pub(super) enum Pending {
     References,
     Rename,
     Format { path: PathBuf, version: u64, save: bool },
+    CodeActions { path: PathBuf, version: u64, at: usize },
+    ResolveCodeAction { kind: ServerKind, title: String },
+    Command,
 }
 
 #[derive(Default)]
@@ -206,6 +209,11 @@ pub struct QuickOpen {
     pub text_generation: u64,
     pub text_busy: bool,
     pub focus: bool,
+    /// Match the case of the query (the "Aa" toggle).
+    pub match_case: bool,
+    /// The All tab: every type, member and file, best first (kind 0 type, 1 member, 2 file).
+    pub ranked: Vec<(u8, usize)>,
+    pub searched_case: bool,
 }
 
 /// Sub-tab of the SDK settings page.
@@ -1183,6 +1191,8 @@ impl App {
                 EditorAction::RunTests { ids } => self.run_tests(ids),
                 EditorAction::AskAi { command } => self.ask_ai(command),
                 EditorAction::RunSql { sql } => self.run_sql_in_console(sql),
+                EditorAction::CodeActions { at } => self.request_code_actions(index, at),
+                EditorAction::ApplyCodeAction { action } => self.apply_code_action(index, action),
                 EditorAction::ShowLocations { title, targets } => self.show_locations(title, targets),
                 EditorAction::ToggleBreakpoint { line } => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
@@ -1367,6 +1377,25 @@ impl App {
         self.pending.insert((kind, id), Pending::Rename);
     }
 
+    /// Fixes and refactorings at `at` (the problems of its line go with the request).
+    pub(super) fn request_code_actions(&mut self, index: usize, at: usize) {
+        self.sync_doc(index);
+        let Some(kind) = self.server_kind(index) else { return };
+        let (Some(lsp), Some(doc)) = (self.client(kind), self.docs.get(index)) else { return };
+        let position = Self::lsp_position(doc, at);
+        let (line, _) = doc.buffer.line_col(at);
+        let diagnostics: Vec<lsp::LspDiagnostic> = doc.diagnostic_sources.values().flatten().filter(|d| d.range.start.line <= line && line <= d.range.end.line).cloned().collect();
+        // The range of the problem under the caret, else the caret itself (or the selection).
+        let range = if !doc.sel.is_empty() {
+            let (start, end) = (Self::lsp_position(doc, doc.sel.range().start), Self::lsp_position(doc, doc.sel.range().end));
+            lsp::LspRange { start, end }
+        } else {
+            diagnostics.iter().find(|d| (d.range.start.line, d.range.start.character) <= (position.line, position.character) && (position.line, position.character) <= (d.range.end.line, d.range.end.character)).map(|d| d.range).unwrap_or(lsp::LspRange { start: position, end: position })
+        };
+        let id = lsp.code_actions(&doc.path, range, &diagnostics);
+        self.pending.insert((kind, id), Pending::CodeActions { path: doc.path.clone(), version: doc.buffer.version, at });
+    }
+
     pub(super) fn doc_index(&self, path: &Path) -> Option<usize> {
         self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path))
     }
@@ -1412,6 +1441,9 @@ impl App {
                     if line.contains("[Error") || line.to_ascii_lowercase().contains("exception") {
                         self.tools_log.push((line, OutputKind::Error));
                     }
+                }
+                LspEvent::ApplyEdit(edit) => {
+                    self.apply_workspace_edit(&edit);
                 }
                 LspEvent::Exited => {
                     self.lsp = None;
@@ -1507,36 +1539,86 @@ impl App {
                 }
             }
             Pending::Rename => {
-                let files = lsp::parse_workspace_edit(&value);
-                if files.is_empty() {
+                let (count, files) = self.apply_workspace_edit(&value);
+                if count == 0 {
                     self.toast("Nothing was renamed.", None);
                     return;
                 }
-                let mut changed = Vec::new();
-                let mut count = 0;
-                for (path, edits) in &files {
-                    count += edits.len();
-                    if let Some(index) = self.doc_index(path) {
-                        let doc = &mut self.docs[index];
-                        let before = doc.sel;
-                        doc.buffer.begin(before);
-                        lsp::apply_text_edits(&mut doc.buffer, edits);
-                        let caret = before.head.min(doc.buffer.len_chars());
-                        doc.buffer.commit(crate::core::buffer::Selection::caret(caret), false);
-                        doc.sel = crate::core::buffer::Selection::caret(caret);
-                    } else if let Ok(text) = std::fs::read_to_string(path) {
-                        let mut buffer = crate::core::buffer::Buffer::from_text(&text);
-                        lsp::apply_text_edits(&mut buffer, edits);
-                        if std::fs::write(path, buffer.text_for_save()).is_ok() {
-                            changed.push(path.clone());
-                        }
+                self.toast(format!("Renamed {count} occurrence(s) in {files} file(s)."), None);
+            }
+            Pending::CodeActions { path, version, at } => {
+                if let Some(index) = self.doc_index(&path) {
+                    let doc = &mut self.docs[index];
+                    if doc.code_actions.as_ref().is_some_and(|c| c.at == at && c.version == version) {
+                        doc.code_actions = Some(super::editor::CodeActions { at, version, items: Some(lsp::parse_code_actions(&value)) });
                     }
                 }
-                if !changed.is_empty() {
-                    self.files_changed(&changed);
-                }
-                self.toast(format!("Renamed {count} occurrence(s) in {} file(s).", files.len()), None);
             }
+            Pending::ResolveCodeAction { kind, title } => self.run_code_action(kind, &value, &title),
+            Pending::Command => {}
+        }
+    }
+
+    /// Applies a `WorkspaceEdit` to the open documents (undoable) and to the files that are
+    /// not open. Returns (edits, files).
+    pub(super) fn apply_workspace_edit(&mut self, value: &serde_json::Value) -> (usize, usize) {
+        let files = lsp::parse_workspace_edit(value);
+        let mut changed = Vec::new();
+        let mut count = 0;
+        for (path, edits) in &files {
+            count += edits.len();
+            if let Some(index) = self.doc_index(path) {
+                let doc = &mut self.docs[index];
+                let before = doc.sel;
+                doc.buffer.begin(before);
+                lsp::apply_text_edits(&mut doc.buffer, edits);
+                let caret = before.head.min(doc.buffer.len_chars());
+                doc.buffer.commit(crate::core::buffer::Selection::caret(caret), false);
+                doc.sel = crate::core::buffer::Selection::caret(caret);
+            } else if let Ok(text) = std::fs::read_to_string(path) {
+                let mut buffer = crate::core::buffer::Buffer::from_text(&text);
+                lsp::apply_text_edits(&mut buffer, edits);
+                if std::fs::write(path, buffer.text_for_save()).is_ok() {
+                    changed.push(path.clone());
+                }
+            }
+        }
+        if !changed.is_empty() {
+            self.files_changed(&changed);
+        }
+        (count, files.len())
+    }
+
+    /// A code action chosen in the context menu: its edit, else resolved first (Roslyn), and
+    /// its command if it has one.
+    pub(super) fn apply_code_action(&mut self, index: usize, action: lsp::CodeAction) {
+        let Some(kind) = self.server_kind(index) else { return };
+        let raw = &action.raw;
+        if raw.get("edit").is_none() && raw.get("data").is_some() {
+            if let Some(client) = self.client(kind) {
+                let id = client.resolve_code_action(raw);
+                self.pending.insert((kind, id), Pending::ResolveCodeAction { kind, title: action.title.clone() });
+            }
+            return;
+        }
+        let raw = raw.clone();
+        self.run_code_action(kind, &raw, &action.title);
+    }
+
+    fn run_code_action(&mut self, kind: ServerKind, action: &serde_json::Value, title: &str) {
+        let mut applied = 0;
+        if let Some(edit) = action.get("edit") {
+            applied = self.apply_workspace_edit(edit).0;
+        }
+        // A bare Command, or a CodeAction with a command: the server applies the change itself.
+        let command = if action.get("command").is_some_and(|c| c.is_string()) { Some(action.clone()) } else { action.get("command").cloned() };
+        if let Some(command) = command {
+            if let Some(client) = self.client(kind) {
+                let id = client.execute_command(&command);
+                self.pending.insert((kind, id), Pending::Command);
+            }
+        } else if applied == 0 {
+            self.toast(format!("“{title}” changed nothing."), None);
         }
     }
 

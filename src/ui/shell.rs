@@ -1347,7 +1347,9 @@ impl App {
 
         // ------------------------------------------------------------ results
         let query = quick.query.trim().to_string();
-        if quick.searched.as_deref() != Some(query.as_str()) {
+        if quick.searched.as_deref() != Some(query.as_str()) || quick.searched_case != quick.match_case {
+            quick.searched_case = quick.match_case;
+            quick.text_searched = None;
             quick.types.clear();
             quick.members.clear();
             quick.files.clear();
@@ -1378,7 +1380,38 @@ impl App {
                 if quick.types.is_empty() && quick.members.is_empty() && quick.files.is_empty() {
                     quick.near = None;
                 }
+                if quick.match_case {
+                    let wanted = quick.near.clone().unwrap_or_else(|| query.clone());
+                    quick.types.retain(|s| case_match(&wanted, &s.name));
+                    quick.members.retain(|s| case_match(&wanted, &s.name));
+                    quick.files.retain(|f| case_match(&wanted, &f.name));
+                }
             }
+            // All: one list, the best matches first, and among them the ones closest to the file
+            // being edited (same file, folder, project).
+            let used = quick.near.clone().unwrap_or_else(|| query.clone());
+            let here = self.docs.get(self.active).map(|d| d.path.clone());
+            let project = here.as_ref().and_then(|h| self.solution.as_ref()?.project_for_file(h)).map(|p| p.dir().to_path_buf());
+            let closeness = |path: &std::path::Path| -> i32 {
+                match &here {
+                    Some(h) if h == path => 3_000,
+                    Some(h) if h.parent() == path.parent() => 1_800,
+                    _ if project.as_ref().is_some_and(|p| path.starts_with(p)) => 900,
+                    Some(h) => {
+                        // Folders in common with the current file.
+                        let common = h.components().zip(path.components()).take_while(|(a, b)| a == b).count() as i32;
+                        (common * 60).min(600)
+                    }
+                    None => 0,
+                }
+            };
+            let score = |name: &str| crate::core::index::match_score(&used, name).unwrap_or(0);
+            let mut ranked: Vec<(i32, u8, usize)> = Vec::new();
+            ranked.extend(quick.types.iter().enumerate().map(|(i, s)| (score(&s.name) + closeness(&s.path) + 400, 0u8, i)));
+            ranked.extend(quick.members.iter().enumerate().map(|(i, s)| (score(&s.name) + closeness(&s.path), 1u8, i)));
+            ranked.extend(quick.files.iter().enumerate().map(|(i, f)| (score(f.name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&f.name)) + closeness(&f.path) + 200, 2u8, i)));
+            ranked.sort_by(|a, b| b.0.cmp(&a.0));
+            quick.ranked = ranked.into_iter().map(|(_, kind, index)| (kind, index)).collect();
             let mut actions: Vec<(i32, Command)> = Command::ALL.iter().filter_map(|command| Some((crate::core::index::match_score(&query, command.title())?, *command))).collect();
             actions.sort_by(|a, b| b.0.cmp(&a.0));
             quick.actions = if query.is_empty() { Vec::new() } else { actions.into_iter().map(|(_, command)| command).collect() };
@@ -1391,9 +1424,9 @@ impl App {
                 quick.text_generation += 1;
                 quick.text_busy = true;
                 quick.text_searched = Some(query.clone());
-                let (generation, index, text) = (quick.text_generation, self.index.clone(), query.clone());
+                let (generation, index, text, match_case) = (quick.text_generation, self.index.clone(), query.clone(), quick.match_case);
                 self.spawn(move |tx, _| {
-                    let _ = tx.send(Msg::QuickText(generation, index.search_text(&root, &text, Default::default(), 300)));
+                    let _ = tx.send(Msg::QuickText(generation, index.search_text(&root, &text, crate::core::index::TextSearchOptions { match_case, ..Default::default() }, 300)));
                 });
             }
         }
@@ -1416,20 +1449,16 @@ impl App {
         let mut rows: Vec<QuickRow> = Vec::new();
         match quick.tab {
             QuickTab::All => {
-                for (tab, count, make) in [
-                    (QuickTab::Types, quick.types.len(), QuickRow::Type as fn(usize) -> QuickRow),
-                    (QuickTab::Members, quick.members.len(), QuickRow::Member),
-                    (QuickTab::Files, quick.files.len(), QuickRow::File),
-                    (QuickTab::Actions, quick.actions.len(), QuickRow::Action),
-                ] {
-                    if count == 0 {
-                        continue;
-                    }
-                    let shown = if tab == QuickTab::Actions { 3 } else { 6 };
-                    rows.push(QuickRow::Header(tab, count));
-                    rows.extend((0..count.min(shown)).map(make));
-                    if count > shown {
-                        rows.push(QuickRow::More(tab, count));
+                rows.extend(quick.ranked.iter().map(|(kind, index)| match kind {
+                    0 => QuickRow::Type(*index),
+                    1 => QuickRow::Member(*index),
+                    _ => QuickRow::File(*index),
+                }));
+                if !quick.actions.is_empty() {
+                    rows.push(QuickRow::Header(QuickTab::Actions, quick.actions.len()));
+                    rows.extend((0..quick.actions.len().min(3)).map(QuickRow::Action));
+                    if quick.actions.len() > 3 {
+                        rows.push(QuickRow::More(QuickTab::Actions, quick.actions.len()));
                     }
                 }
                 if self.solution.is_some() && query.chars().count() >= 2 {
@@ -1450,6 +1479,9 @@ impl App {
         let mut moved = false;
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             keep = false;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::C)) {
+            quick.match_case = !quick.match_case;
         }
         let switch = if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
             -1
@@ -1522,7 +1554,13 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        widgets::paint_badge(ui, pos2(ui.max_rect().right() - 4.0, ui.max_rect().center().y), "Tab / Shift+Tab", c.surface_container_highest, c.on_surface_variant);
+                        // Match case (Alt+C).
+                        let (container, content) = if quick.match_case { (c.primary_container, c.on_primary_container) } else { (c.surface_container_highest, c.on_surface_variant) };
+                        let toggle = widgets::icon_button_tonal(ui, th, icons::MATCH_CASE, "Match case (Alt+C)", container, content);
+                        if toggle.clicked() {
+                            quick.match_case = !quick.match_case;
+                            quick.focus = true;
+                        }
                     });
                 });
                 widgets::divider(ui, th);
@@ -1557,7 +1595,9 @@ impl App {
 
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let selected_row = selectable.get(quick.selected).copied();
-                egui::ScrollArea::vertical().max_height((screen.height() - 260.0).clamp(200.0, 560.0)).auto_shrink([false, true]).show(ui, |ui| {
+                let list_height = (screen.height() - 230.0).clamp(160.0, 620.0);
+                let content_height: f32 = rows.iter().map(|r| match r { QuickRow::Header(..) => 26.0, QuickRow::Text(_) => 40.0, _ => 34.0 }).sum();
+                egui::ScrollArea::vertical().id_salt(("quick-list", quick.tab as u8)).min_scrolled_height(content_height.min(list_height)).max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
                     for (index, row) in rows.iter().enumerate() {
                         if let QuickRow::Header(tab, count) = row {
                             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
@@ -1929,4 +1969,16 @@ pub(super) fn resize_edges(ctx: &egui::Context) {
     if ctx.input(|i| i.pointer.primary_pressed()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
     }
+}
+
+/// With "match case": the name contains the query as typed, or its capitals spell it ("US" →
+/// UserService).
+fn case_match(query: &str, name: &str) -> bool {
+    let query: String = query.chars().filter(|c| !c.is_whitespace()).collect();
+    let query = query.rsplit(['.', '/']).next().unwrap_or(&query).to_string();
+    if query.is_empty() || name.contains(&query) {
+        return true;
+    }
+    let capitals: String = name.chars().filter(|c| c.is_uppercase()).collect();
+    query.chars().all(char::is_uppercase) && capitals.contains(&query)
 }
