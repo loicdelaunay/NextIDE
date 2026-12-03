@@ -8,6 +8,7 @@ pub mod editor;
 pub mod explorer;
 pub mod icons;
 pub mod keymap;
+pub mod network;
 pub mod panels;
 pub mod servers;
 pub mod shell;

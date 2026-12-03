@@ -32,7 +32,8 @@ tree-sitter-c = "0.24"
 tree-sitter-cpp = "0.23"
 tree-sitter-yaml = "0.7"
 tree-sitter-toml-ng = "0.7"
-ureq = "3"
+ureq = { version = "3", features = ["platform-verifier", "win-system-proxy"] }
+webpki-root-certs = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"

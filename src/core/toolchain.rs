@@ -259,6 +259,7 @@ pub fn environment(paths: &WorkspacePaths) -> HashMap<String, String> {
         env.insert("RUSTUP_HOME".into(), rustup_home(paths).to_string_lossy().to_string());
         env.insert("CARGO_HOME".into(), cargo_home(paths).to_string_lossy().to_string());
     }
+    super::net::child_environment(&mut env);
     env
 }
 

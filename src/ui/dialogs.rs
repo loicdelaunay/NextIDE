@@ -45,12 +45,13 @@ pub enum SettingsTab {
     Keyboard,
     Sdk,
     Ai,
+    Network,
     Updates,
     Workspace,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 7] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Updates, SettingsTab::Workspace];
+    pub const ALL: [SettingsTab; 8] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -59,6 +60,7 @@ impl SettingsTab {
             SettingsTab::Keyboard => "Keymap",
             SettingsTab::Sdk => "SDKs & tools",
             SettingsTab::Ai => "AI",
+            SettingsTab::Network => "Network",
             SettingsTab::Updates => "Updates",
             SettingsTab::Workspace => "Workspace",
         }
@@ -71,6 +73,7 @@ impl SettingsTab {
             SettingsTab::Keyboard => icons::KEYBOARD,
             SettingsTab::Sdk => icons::DEPLOYED_CODE,
             SettingsTab::Ai => icons::AUTO_AWESOME,
+            SettingsTab::Network => icons::PUBLIC,
             SettingsTab::Updates => icons::SYSTEM_UPDATE_ALT,
             SettingsTab::Workspace => icons::STORAGE,
         }
@@ -446,6 +449,7 @@ impl App {
                                 match *tab {
                                     SettingsTab::Sdk => self.sdk_settings(ui),
                                     SettingsTab::Ai => self.ai_settings_page(ui, &th),
+                                    SettingsTab::Network => self.network_settings_page(ui, &th),
                                     page => self.settings_content(ui, &th, page),
                                 }
                                 ui.add_space(12.0);

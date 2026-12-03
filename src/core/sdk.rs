@@ -168,6 +168,7 @@ impl DotnetEnv {
         .map(|(k, v)| (k.to_string(), v))
         .collect();
 
+        super::net::child_environment(&mut env);
         if let Some(installation) = installation {
             env.insert("DOTNET_ROOT".into(), text(&installation.root));
             env.insert("DOTNET_MULTILEVEL_LOOKUP".into(), "0".into());
@@ -292,8 +293,8 @@ pub fn feed() -> String {
     std::env::var(FEED_OVERRIDE).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_FEED.to_string()).trim_end_matches('/').to_string()
 }
 
-fn http_agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_connect(Some(std::time::Duration::from_secs(20))).user_agent("NextIDE").build().into()
+fn http_agent() -> Res<ureq::Agent> {
+    super::net::agent()
 }
 
 pub fn http_get_json(url: &str) -> Res<serde_json::Value> {
@@ -302,7 +303,7 @@ pub fn http_get_json(url: &str) -> Res<serde_json::Value> {
 }
 
 pub fn http_get_text(url: &str) -> Res<String> {
-    let mut response = http_agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    let mut response = http_agent()?.get(url).call().map_err(|e| super::net::describe(url, &e))?;
     response.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(err)
 }
 
@@ -396,7 +397,7 @@ pub enum InstallProgress {
 pub fn download_file(url: &str, target: &Path, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<(String, String)> {
     let mut sha512 = sha2::Sha512::new();
     let mut sha256 = sha2::Sha256::new();
-    let mut response = http_agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    let mut response = http_agent()?.get(url).call().map_err(|e| super::net::describe(url, &e))?;
     let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let mut reader = response.body_mut().with_config().limit(4 * 1024 * 1024 * 1024).reader();
     if let Some(parent) = target.parent() {

@@ -9,6 +9,7 @@ pub mod db;
 pub mod fonts;
 pub mod index;
 pub mod lsp;
+pub mod net;
 pub mod nuget;
 pub mod paths;
 pub mod process;

@@ -84,6 +84,8 @@ pub enum Msg {
     /// What was found of the C/C++, Rust, Go and Node.js toolchains.
     Toolchains(Vec<toolchain::Status>),
     ToolchainInstalled(toolchain::Component, Result<String, String>),
+    /// Settings > Network > Test the connection: (address, result) per server tried.
+    NetworkTested(Vec<(String, Result<String, String>)>),
 }
 
 /// Where the self-update stands.
@@ -336,6 +338,7 @@ pub struct App {
     pub(super) settings_tab: super::dialogs::SettingsTab,
     pub(super) quick_text: Option<(u64, Vec<TextHit>)>,
     pub(super) ai: super::ai::AiState,
+    pub(super) network: super::network::NetworkState,
     /// Size of the side panel and of the tool windows, dragged with the separators.
     pub(super) side_width: f32,
     pub(super) bottom_height: f32,
@@ -416,6 +419,7 @@ impl App {
             index_cancel: Arc::new(AtomicBool::new(false)),
             quick_text: None,
             ai: Default::default(),
+            network: Default::default(),
             side_width: db.setting_f32(keys::SIDE_WIDTH, 300.0).clamp(200.0, 700.0),
             bottom_height: db.setting_f32(keys::BOTTOM_HEIGHT, 240.0).clamp(90.0, 900.0),
             tab_drag: None,
@@ -437,6 +441,7 @@ impl App {
         if let Ok(executable) = std::env::current_exe() {
             update::cleanup(&executable);
         }
+        app.apply_network_settings();
         app.check_for_updates(false);
 
         let to_open = startup.open.clone().or_else(|| {
@@ -2004,6 +2009,7 @@ impl App {
                 Msg::AiSuggestion { generation, path, version, at, result } => self.handle_ai_suggestion(generation, path, version, at, result),
                 Msg::AiModels(result) => self.handle_ai_models(result),
                 Msg::AiTest(result) => self.handle_ai_test(result),
+                Msg::NetworkTested(results) => self.handle_network_test(results),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;

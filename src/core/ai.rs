@@ -108,17 +108,19 @@ impl AiConfig {
         matches!(host, "127.0.0.1" | "localhost" | "[::1]")
     }
 
-    fn agent(&self, timeout: Duration) -> ureq::Agent {
-        let mut config = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).user_agent("NextIDE");
+    /// Certificates and proxy follow Settings > Network (a self-signed or company-signed
+    /// AI server is accepted the same way as a download).
+    fn agent(&self, timeout: Duration) -> Res<ureq::Agent> {
+        let mut config = super::net::config_builder()?.timeout_global(Some(timeout)).http_status_as_error(false);
         if self.is_local() {
             // Never send local traffic through a corporate proxy.
             config = config.proxy(None);
         }
-        config.build().into()
+        Ok(config.build().into())
     }
 
     fn send(&self, path: &str, body: Option<Value>, timeout: Duration) -> Res<Value> {
-        let agent = self.agent(timeout);
+        let agent = self.agent(timeout)?;
         let url = self.url(path);
         let result = match body {
             Some(body) => {
@@ -136,7 +138,7 @@ impl AiConfig {
                 request.call()
             }
         };
-        let mut response = result.map_err(|e| format!("{url}: {e}"))?;
+        let mut response = result.map_err(|e| super::net::describe(&url, &e))?;
         let status = response.status().as_u16();
         let text = response.body_mut().with_config().limit(16 * 1024 * 1024).read_to_string().map_err(err)?;
         let value: Value = serde_json::from_str(&text).unwrap_or(Value::String(text.clone()));
@@ -419,7 +421,7 @@ impl LocalServer {
 
         let config = AiConfig { base_url: server.base_url(), api_key: String::new(), model: String::new(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 1 };
         let health = format!("http://127.0.0.1:{port}/health");
-        let agent = config.agent(Duration::from_secs(2));
+        let agent = config.agent(Duration::from_secs(2))?;
         let started = std::time::Instant::now();
         loop {
             if let Ok(Some(status)) = server.child.try_wait() {

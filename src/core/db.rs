@@ -318,6 +318,9 @@ pub mod keys {
     pub const UPDATE_AUTO_CHECK: &str = "update.autoCheck";
     pub const UPDATE_LAST_CHECK: &str = "update.lastCheck";
     pub const UPDATE_SKIPPED: &str = "update.skippedVersion";
+    pub const NET_CERTS: &str = "network.certificates";
+    pub const NET_CERT_FILE: &str = "network.certificateFile";
+    pub const NET_PROXY: &str = "network.proxy";
 }
 
 #[cfg(test)]
