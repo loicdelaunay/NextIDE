@@ -3,7 +3,7 @@
 //! Up/Down choose, Enter or a click opens, Escape or a click elsewhere closes; the pin button
 //! moves the list to the Usages tool window.
 
-use super::app::{App, Bottom, Usage};
+use super::app::{App, Tool, Usage};
 use super::icons;
 use super::theme::Theme;
 use super::widgets;
@@ -165,8 +165,7 @@ impl App {
             Some(PopupAction::Pin) => {
                 if let Some(popup) = self.usages_popup.take() {
                     self.usages = (popup.title, popup.items);
-                    self.bottom = Bottom::Usages;
-                    self.bottom_open = true;
+                    self.show_tool(Tool::Usages);
                 }
             }
             None => {}

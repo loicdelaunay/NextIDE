@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MIN_WIDTH: f32 = 300.0;
-const MAX_WIDTH: f32 = 900.0;
+pub(super) const MIN_WIDTH: f32 = 300.0;
+pub(super) const MAX_WIDTH: f32 = 900.0;
 /// Conversations kept per solution.
 const KEEP: usize = 50;
 
@@ -58,7 +58,6 @@ struct Suggestion {
 }
 
 pub struct ChatState {
-    pub open: bool,
     pub width: f32,
     loaded: bool,
     /// The solution whose conversations are shown ("" without one).
@@ -84,7 +83,6 @@ pub struct ChatState {
 impl Default for ChatState {
     fn default() -> Self {
         Self {
-            open: false,
             width: 400.0,
             loaded: false,
             solution_key: None,
@@ -147,7 +145,6 @@ impl App {
     pub(super) fn chat_sync(&mut self) {
         if !self.chat.loaded {
             self.chat.loaded = true;
-            self.chat.open = self.db.setting_bool(keys::CHAT_OPEN, false);
             self.chat.width = self.db.setting_f32(keys::CHAT_WIDTH, 400.0).clamp(MIN_WIDTH, MAX_WIDTH);
             self.chat.editor_context = self.db.setting_bool(keys::CHAT_EDITOR_CONTEXT, true);
         }
@@ -176,9 +173,8 @@ impl App {
 
     pub(super) fn toggle_chat(&mut self) {
         self.chat_sync();
-        self.chat.open = !self.chat.open;
-        self.db.set_setting_bool(keys::CHAT_OPEN, self.chat.open);
-        self.chat.focus_input = self.chat.open;
+        self.toggle_tool(super::app::Tool::Chat);
+        self.chat.focus_input = self.layout.visible(super::app::Tool::Chat);
     }
 
     pub(super) fn chat_cursor_to_end(&self) {
@@ -187,10 +183,7 @@ impl App {
 
     pub(super) fn show_chat(&mut self) {
         self.chat_sync();
-        if !self.chat.open {
-            self.chat.open = true;
-            self.db.set_setting_bool(keys::CHAT_OPEN, true);
-        }
+        self.show_tool(super::app::Tool::Chat);
         self.chat.focus_input = true;
     }
 
@@ -625,21 +618,7 @@ impl App {
     // --------------------------------------------------------------------- UI
 
     /// The chat panel, on the right of the editor. `GAP` is the space kept for the sash.
-    pub(super) fn chat_side(&mut self, ui: &mut Ui, gap: f32) {
-        let th = self.th.clone();
-        let full = ui.max_rect();
-        let card = Rect::from_min_max(pos2(full.left() + gap, full.top()), pos2(full.right() - 8.0, full.bottom() - gap));
-        let (delta, released) = widgets::sash(ui, &th, "chat", Rect::from_min_max(full.min, pos2(card.left(), card.bottom())), true);
-        if delta != 0.0 {
-            self.chat.width = (self.chat.width - delta).clamp(MIN_WIDTH, MAX_WIDTH);
-        }
-        if released {
-            self.db.set_setting(keys::CHAT_WIDTH, &self.chat.width.to_string());
-        }
-        widgets::card_area(ui, card, th.c.surface_container_low, |ui| self.chat_panel(ui, &th));
-    }
-
-    fn chat_panel(&mut self, ui: &mut Ui, th: &Theme) {
+    pub(super) fn chat_panel(&mut self, ui: &mut Ui, th: &Theme) {
         let c = th.c;
         let full = ui.max_rect();
         let mut actions: Vec<Action> = Vec::new();

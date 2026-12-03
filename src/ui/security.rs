@@ -2,7 +2,7 @@
 //! GitHub advisories, RustSec, Go) and security findings in the code, from rules and from
 //! a review by the AI provider.
 
-use super::app::{App, Bottom, Msg};
+use super::app::{App, Msg, Tool};
 use super::icons;
 use super::theme::Theme;
 use super::widgets;
@@ -169,8 +169,7 @@ impl App {
         self.security.review_progress = (0, chunks.len());
         self.security.review_errors.clear();
         self.security.view = View::Code;
-        self.bottom = Bottom::Security;
-        self.bottom_open = true;
+        self.show_tool(Tool::Security);
         self.spawn(move |tx, ctx| {
             let total = chunks.len();
             for (index, chunk) in chunks.iter().enumerate() {

@@ -1,0 +1,314 @@
+//! Layout of the tool windows, as in Rider: each one is docked on the left, on the right or at
+//! the bottom, or floats in a window of its own. Every docked side shows one of its tool
+//! windows at a time. Saved as JSON in the settings.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Tool {
+    Explorer,
+    Search,
+    NuGet,
+    Chat,
+    Problems,
+    Build,
+    Run,
+    Debug,
+    Usages,
+    Tests,
+    Security,
+    Tools,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Anchor {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl Anchor {
+    pub const ALL: [Anchor; 3] = [Anchor::Left, Anchor::Right, Anchor::Bottom];
+
+    fn index(self) -> usize {
+        match self {
+            Anchor::Left => 0,
+            Anchor::Right => 1,
+            Anchor::Bottom => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Anchor::Left => "Left",
+            Anchor::Right => "Right",
+            Anchor::Bottom => "Bottom",
+        }
+    }
+}
+
+impl Tool {
+    pub const ALL: [Tool; 12] = [
+        Tool::Explorer,
+        Tool::Search,
+        Tool::NuGet,
+        Tool::Problems,
+        Tool::Build,
+        Tool::Run,
+        Tool::Debug,
+        Tool::Usages,
+        Tool::Tests,
+        Tool::Security,
+        Tool::Tools,
+        Tool::Chat,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tool::Explorer => "Explorer",
+            Tool::Search => "Search",
+            Tool::NuGet => "NuGet",
+            Tool::Chat => "AI chat",
+            Tool::Problems => "Problems",
+            Tool::Build => "Build",
+            Tool::Run => "Run",
+            Tool::Debug => "Debug",
+            Tool::Usages => "Usages",
+            Tool::Tests => "Tests",
+            Tool::Security => "CVE",
+            Tool::Tools => "Tools",
+        }
+    }
+
+    pub fn default_anchor(self) -> Anchor {
+        match self {
+            Tool::Explorer | Tool::Search | Tool::NuGet => Anchor::Left,
+            Tool::Chat => Anchor::Right,
+            _ => Anchor::Bottom,
+        }
+    }
+}
+
+/// Position and size of a floating tool window, in points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Geometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolLayout {
+    /// Every tool window and its side, in the order of the buttons of that side.
+    placements: Vec<(Tool, Anchor)>,
+    /// Tool windows in a window of their own (they keep their side for when they are docked).
+    floating: Vec<Tool>,
+    /// The tool window each side shows, and whether the side is open.
+    active: [Option<Tool>; 3],
+    open: [bool; 3],
+    /// Last place of the floating windows.
+    #[serde(default)]
+    geometry: Vec<(Tool, Geometry)>,
+}
+
+impl Default for ToolLayout {
+    fn default() -> Self {
+        Self {
+            placements: Tool::ALL.iter().map(|t| (*t, t.default_anchor())).collect(),
+            floating: Vec::new(),
+            active: [Some(Tool::Explorer), Some(Tool::Chat), Some(Tool::Problems)],
+            open: [true, false, false],
+            geometry: Vec::new(),
+        }
+    }
+}
+
+impl ToolLayout {
+    /// Reads a saved layout; tool windows added since (or unknown) get their default side.
+    pub fn from_json(text: &str) -> Self {
+        let mut layout: ToolLayout = serde_json::from_str(text).unwrap_or_default();
+        for tool in Tool::ALL {
+            if !layout.placements.iter().any(|(t, _)| *t == tool) {
+                layout.placements.push((tool, tool.default_anchor()));
+            }
+        }
+        layout.placements.dedup_by_key(|(t, _)| *t);
+        layout
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn anchor(&self, tool: Tool) -> Anchor {
+        self.placements.iter().find(|(t, _)| *t == tool).map(|(_, a)| *a).unwrap_or(tool.default_anchor())
+    }
+
+    pub fn is_floating(&self, tool: Tool) -> bool {
+        self.floating.contains(&tool)
+    }
+
+    pub fn floating(&self) -> Vec<Tool> {
+        self.floating.clone()
+    }
+
+    /// The tool windows docked on `anchor`, in button order.
+    pub fn docked(&self, anchor: Anchor) -> Vec<Tool> {
+        self.placements.iter().filter(|(t, a)| *a == anchor && !self.is_floating(*t)).map(|(t, _)| *t).collect()
+    }
+
+    /// The tool window `anchor` shows (when open).
+    pub fn active(&self, anchor: Anchor) -> Option<Tool> {
+        let docked = self.docked(anchor);
+        self.active[anchor.index()].filter(|t| docked.contains(t)).or_else(|| docked.first().copied())
+    }
+
+    pub fn is_open(&self, anchor: Anchor) -> bool {
+        self.open[anchor.index()] && self.active(anchor).is_some()
+    }
+
+    pub fn set_open(&mut self, anchor: Anchor, open: bool) {
+        self.open[anchor.index()] = open;
+    }
+
+    /// On screen: floating, or the open tool window of its side.
+    pub fn visible(&self, tool: Tool) -> bool {
+        if self.is_floating(tool) {
+            return true;
+        }
+        let anchor = self.anchor(tool);
+        self.is_open(anchor) && self.active(anchor) == Some(tool)
+    }
+
+    /// Brings `tool` on screen (a floating one is already).
+    pub fn show(&mut self, tool: Tool) {
+        if self.is_floating(tool) {
+            return;
+        }
+        let anchor = self.anchor(tool);
+        self.active[anchor.index()] = Some(tool);
+        self.open[anchor.index()] = true;
+    }
+
+    /// The button of a tool window: shows it, or hides its side when it is the one shown.
+    /// A floating tool window goes back to its side, hidden.
+    pub fn toggle(&mut self, tool: Tool) {
+        if self.is_floating(tool) {
+            self.floating.retain(|t| *t != tool);
+            self.active[self.anchor(tool).index()] = Some(tool);
+            self.open[self.anchor(tool).index()] = false;
+        } else if self.visible(tool) {
+            self.open[self.anchor(tool).index()] = false;
+        } else {
+            self.show(tool);
+        }
+    }
+
+    /// Docks `tool` on `anchor` (at the end of its buttons, or before `before`) and shows it.
+    pub fn move_to(&mut self, tool: Tool, anchor: Anchor, before: Option<Tool>) {
+        let from = self.anchor(tool);
+        let was_visible = self.visible(tool);
+        self.floating.retain(|t| *t != tool);
+        self.placements.retain(|(t, _)| *t != tool);
+        let index = before.and_then(|b| self.placements.iter().position(|(t, _)| *t == b)).unwrap_or(self.placements.len());
+        self.placements.insert(index, (tool, anchor));
+        if from != anchor && self.active[from.index()] == Some(tool) {
+            // The side it left closes if it was showing it, and will show its first window.
+            self.active[from.index()] = self.docked(from).first().copied();
+            if was_visible {
+                self.open[from.index()] = false;
+            }
+        }
+        self.show(tool);
+    }
+
+    /// Detaches `tool` into a window of its own.
+    pub fn float(&mut self, tool: Tool) {
+        if self.is_floating(tool) {
+            return;
+        }
+        let anchor = self.anchor(tool);
+        self.floating.push(tool);
+        if self.active[anchor.index()] == Some(tool) || self.active[anchor.index()].is_none() {
+            self.active[anchor.index()] = self.docked(anchor).first().copied();
+            if self.active[anchor.index()].is_none() {
+                self.open[anchor.index()] = false;
+            }
+        }
+    }
+
+    /// Docks a floating tool window back on its side and shows it.
+    pub fn dock(&mut self, tool: Tool) {
+        self.floating.retain(|t| *t != tool);
+        self.show(tool);
+    }
+
+    pub fn geometry(&self, tool: Tool) -> Option<Geometry> {
+        self.geometry.iter().find(|(t, _)| *t == tool).map(|(_, g)| *g)
+    }
+
+    /// Remembers where a floating window is; true when it changed.
+    pub fn set_geometry(&mut self, tool: Tool, geometry: Geometry) -> bool {
+        match self.geometry.iter_mut().find(|(t, _)| *t == tool) {
+            Some((_, g)) if *g == geometry => false,
+            Some((_, g)) => {
+                *g = geometry;
+                true
+            }
+            None => {
+                self.geometry.push((tool, geometry));
+                true
+            }
+        }
+    }
+
+    /// Back to the default layout (sides, nothing floating), keeping what is open.
+    pub fn reset(&mut self) {
+        let open = self.open;
+        *self = Self::default();
+        self.open = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_windows_move_float_and_dock() {
+        let mut layout = ToolLayout::default();
+        assert!(layout.visible(Tool::Explorer));
+        assert!(!layout.visible(Tool::Problems));
+        assert_eq!(layout.docked(Anchor::Bottom).first(), Some(&Tool::Problems));
+
+        layout.show(Tool::Build);
+        assert!(layout.visible(Tool::Build) && !layout.visible(Tool::Problems));
+        layout.toggle(Tool::Build);
+        assert!(!layout.is_open(Anchor::Bottom));
+
+        // Problems moves to the right, before the chat; the bottom keeps its other windows.
+        layout.move_to(Tool::Problems, Anchor::Right, Some(Tool::Chat));
+        assert_eq!(layout.docked(Anchor::Right), vec![Tool::Problems, Tool::Chat]);
+        assert!(layout.visible(Tool::Problems));
+        assert!(!layout.docked(Anchor::Bottom).contains(&Tool::Problems));
+
+        // Floating: visible, out of its side; the side shows another tool window.
+        layout.float(Tool::Problems);
+        assert!(layout.is_floating(Tool::Problems) && layout.visible(Tool::Problems));
+        assert_eq!(layout.docked(Anchor::Right), vec![Tool::Chat]);
+        assert_eq!(layout.active(Anchor::Right), Some(Tool::Chat));
+        layout.dock(Tool::Problems);
+        assert!(!layout.is_floating(Tool::Problems) && layout.visible(Tool::Problems));
+        assert_eq!(layout.anchor(Tool::Problems), Anchor::Right);
+
+        // Saved and read back; a layout from an older version gets the new tool windows.
+        assert!(layout.set_geometry(Tool::Problems, Geometry { x: 10.0, y: 20.0, width: 500.0, height: 300.0 }));
+        let back = ToolLayout::from_json(&layout.to_json());
+        assert_eq!(back, layout);
+        let old = ToolLayout::from_json(r#"{"placements":[["Explorer","Bottom"]],"floating":[],"active":[null,null,null],"open":[false,false,true]}"#);
+        assert_eq!(old.anchor(Tool::Explorer), Anchor::Bottom);
+        assert_eq!(old.anchor(Tool::Chat), Anchor::Right);
+        assert_eq!(ToolLayout::from_json("not json"), ToolLayout::default());
+    }
+}

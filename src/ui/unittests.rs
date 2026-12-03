@@ -3,7 +3,7 @@
 //! test or the failed ones, live status, durations, failure message, stack trace with links,
 //! output; run icons in the editor gutter.
 
-use super::app::{App, Bottom, Msg};
+use super::app::{App, Msg, Tool};
 use super::icons;
 use super::theme::Theme;
 use super::widgets;
@@ -229,8 +229,7 @@ impl App {
         self.tests.links.borrow_mut().clear();
         self.tests.files = Default::default();
         self.tests.started = self.ctx.input(|i| i.time);
-        self.bottom = Bottom::Tests;
-        self.bottom_open = true;
+        self.show_tool(Tool::Tests);
         self.refresh_test_marks();
         let (paths, env) = (self.paths.clone(), self.env.clone());
         self.spawn(move |tx, ctx| {

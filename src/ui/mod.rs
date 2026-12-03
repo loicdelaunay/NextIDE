@@ -22,4 +22,5 @@ pub mod unittests;
 pub mod vision;
 pub mod fileicons;
 pub mod usagespopup;
+pub mod toolwin;
 pub mod widgets;

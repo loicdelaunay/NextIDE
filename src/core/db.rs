@@ -375,6 +375,8 @@ pub mod keys {
     pub const AI_LOCAL_MODEL: &str = "ai.localModel";
     pub const CHAT_OPEN: &str = "chat.open";
     pub const CHAT_WIDTH: &str = "layout.chat.width";
+    /// Sides and floating windows of the tool windows (JSON, see `toollayout`).
+    pub const TOOL_LAYOUT: &str = "layout.toolWindows";
     /// The active file is sent with chat requests.
     pub const CHAT_EDITOR_CONTEXT: &str = "chat.editorContext";
     pub const KEYMAP: &str = "ui.keymap";

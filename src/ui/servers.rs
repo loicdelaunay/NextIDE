@@ -2,7 +2,7 @@
 //! gopls and the TypeScript language server, started on demand when a file of their language
 //! is opened or the solution contains one of their projects.
 
-use super::app::{App, Bottom, Log, LspState, Msg};
+use super::app::{App, Log, LspState, Msg, Tool};
 use crate::core::build::{OutputKind, Severity};
 use crate::core::lsp::{self, LspClient, LspEvent, LspLaunch};
 use crate::core::process::CancelToken;
@@ -291,8 +291,7 @@ impl App {
             Err(error) => {
                 self.tools_log.push((format!("{title}: {error}"), OutputKind::Error));
                 self.error(format!("{title}: {error}"));
-                self.bottom = Bottom::Tools;
-                self.bottom_open = true;
+                self.show_tool(Tool::Tools);
             }
         }
         self.toolchains.clear();

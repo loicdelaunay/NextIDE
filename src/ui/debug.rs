@@ -1,7 +1,7 @@
 //! Debugging: sessions driven through the Debug Adapter Protocol (netcoredbg), breakpoints,
 //! stepping, the call stack and the variables tree.
 
-use super::app::{App, Bottom, Log, Msg};
+use super::app::{App, Log, Msg, Tool};
 use super::icons;
 use super::theme::Theme;
 use super::widgets;
@@ -115,8 +115,7 @@ impl App {
         self.build_log.clear();
         self.build_diagnostics.clear();
         self.run_log.clear();
-        self.bottom = Bottom::Build;
-        self.bottom_open = true;
+        self.show_tool(Tool::Build);
         let cancel = CancelToken::new();
         self.build_cancel = Some(cancel.clone());
         let env = self.env.clone();
@@ -163,8 +162,7 @@ impl App {
                     pending,
                     stop_reason: String::new(),
                 });
-                self.bottom = Bottom::Run;
-                self.bottom_open = true;
+                self.show_tool(Tool::Run);
             }
             Err(error) => self.error(error),
         }
@@ -271,8 +269,7 @@ impl App {
                     session.expanded.clear();
                     let id = session.client.stack_trace(thread_id);
                     session.pending.insert(id, Pending::Stack);
-                    self.bottom = Bottom::Debug;
-                    self.bottom_open = true;
+                    self.show_tool(Tool::Debug);
                     if reason == "exception" {
                         self.toast(format!("Exception — {text}"), Some(Severity::Error));
                     }
@@ -298,8 +295,8 @@ impl App {
         }
         if ended {
             self.clear_execution_marker();
-            if self.bottom == Bottom::Debug {
-                self.bottom = Bottom::Run;
+            if self.layout.visible(Tool::Debug) && !self.layout.is_floating(Tool::Debug) && self.layout.anchor(Tool::Debug) == self.layout.anchor(Tool::Run) {
+                self.show_tool(Tool::Run);
             }
         } else {
             self.debug = Some(session);

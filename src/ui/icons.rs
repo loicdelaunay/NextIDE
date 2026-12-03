@@ -268,3 +268,4 @@ pub const COMMIT: &str = "\u{eaf5}";
 pub const LICENSE: &str = "\u{eb04}";
 pub const PICTURE_AS_PDF: &str = "\u{e415}";
 pub const TABLE: &str = "\u{f191}";
+pub const LEFT_PANEL_OPEN: &str = "\u{f716}";

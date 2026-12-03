@@ -26,24 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    Explorer,
-    Search,
-    NuGet,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bottom {
-    Problems,
-    Build,
-    Run,
-    Usages,
-    Debug,
-    Tools,
-    Tests,
-    Security,
-}
+pub use crate::core::toollayout::{Anchor, Tool};
+use crate::core::toollayout::ToolLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Log {
@@ -286,6 +270,8 @@ pub struct Startup {
     pub goto: Option<(usize, usize)>,
     pub side: Option<String>,
     pub bottom: Option<String>,
+    /// Tool windows to move or detach at start-up ("Problems:right,Tests:float").
+    pub layout: Option<String>,
     pub dialog: Option<String>,
     pub quick: Option<String>,
     pub search: Option<String>,
@@ -324,10 +310,10 @@ pub struct App {
     pub(super) docs: Vec<Doc>,
     pub(super) active: usize,
 
-    pub(super) side: Side,
-    pub(super) side_open: bool,
-    pub(super) bottom: Bottom,
-    pub(super) bottom_open: bool,
+    /// Where the tool windows are (left, right, bottom, own window) and which are shown.
+    pub(super) layout: ToolLayout,
+    /// A floating window moved: when, so the layout is saved once it settles.
+    pub(super) layout_saved_at: Option<f64>,
 
     pub(super) build_log: Vec<(String, OutputKind)>,
     pub(super) run_log: Vec<(String, OutputKind)>,
@@ -430,10 +416,18 @@ impl App {
             explorer: Explorer::default(),
             docs: vec![],
             active: 0,
-            side: Side::Explorer,
-            side_open: true,
-            bottom: Bottom::Problems,
-            bottom_open: false,
+            layout: {
+                let saved = db.setting_or(keys::TOOL_LAYOUT, "");
+                if saved.is_empty() {
+                    // First start with tool windows: the chat keeps its earlier open state.
+                    let mut layout = ToolLayout::default();
+                    layout.set_open(Anchor::Right, db.setting_bool(keys::CHAT_OPEN, false));
+                    layout
+                } else {
+                    ToolLayout::from_json(&saved)
+                }
+            },
+            layout_saved_at: None,
             build_log: vec![],
             run_log: vec![],
             tools_log: vec![],
@@ -594,8 +588,7 @@ impl App {
             Command::SaveAll => self.save_all(),
             Command::SearchEverywhere => self.quick = Some(QuickOpen { focus: true, ..Default::default() }),
             Command::FindInFiles => {
-                self.side = Side::Search;
-                self.side_open = true;
+                self.show_tool(Tool::Search);
                 self.search.focus = true;
                 if let Some(doc) = self.docs.get(self.active).filter(|d| !d.sel.is_empty()) {
                     let selected = doc.buffer.slice(doc.sel.range());
@@ -631,11 +624,8 @@ impl App {
             Command::NewProject => self.dialog = Some(Dialog::new_project(self)),
             Command::OpenFolder => self.pick_folder(),
             Command::Settings => self.open_settings(self.settings_tab),
-            Command::ToggleExplorer => {
-                self.side_open = !(self.side_open && self.side == Side::Explorer);
-                self.side = Side::Explorer;
-            }
-            Command::ToggleToolWindows => self.bottom_open = !self.bottom_open,
+            Command::ToggleExplorer => self.toggle_tool(Tool::Explorer),
+            Command::ToggleToolWindows => self.toggle_anchor(Anchor::Bottom),
             Command::ToggleChat => self.toggle_chat(),
             editor_command => {
                 let action = self.docs.get_mut(self.active).and_then(|doc| doc.command(editor_command));
@@ -703,8 +693,7 @@ impl App {
         self.db.set_setting(keys::LAST_SOLUTION, &solution.path.to_string_lossy());
         self.explorer = Explorer::for_solution(&solution);
         self.startup_project = solution.projects.iter().find(|p| p.is_runnable()).map(|p| p.path.clone());
-        self.side = Side::Explorer;
-        self.side_open = true;
+        self.show_tool(Tool::Explorer);
         self.solution = Some(solution.clone());
 
         // Restore the tabs that were open last time.
@@ -1587,8 +1576,7 @@ impl App {
         self.save_all();
         self.build_log.clear();
         self.build_diagnostics.clear();
-        self.bottom = Bottom::Build;
-        self.bottom_open = true;
+        self.show_tool(Tool::Build);
         let cancel = CancelToken::new();
         self.build_cancel = Some(cancel.clone());
         let env = self.env.clone();
@@ -1647,8 +1635,7 @@ impl App {
         }
         self.save_all();
         self.run_log.clear();
-        self.bottom = Bottom::Run;
-        self.bottom_open = true;
+        self.show_tool(Tool::Run);
         let cancel = CancelToken::new();
         self.run_cancel = Some(cancel.clone());
         let env = self.env.clone();
@@ -1959,8 +1946,7 @@ impl App {
             return;
         }
         self.tools_log.push((format!("— New project {} —", request.name), OutputKind::Command));
-        self.bottom = Bottom::Tools;
-        self.bottom_open = true;
+        self.show_tool(Tool::Tools);
         let env = self.env.clone();
         self.spawn(move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
@@ -1994,13 +1980,12 @@ impl App {
                                 self.toast("Build cancelled.", None);
                             } else if result.success {
                                 self.toast(format!("{} succeeded in {:.1}s", result.action.label(), result.seconds), Some(Severity::Info));
-                                if warnings == 0 && self.bottom == Bottom::Build && self.startup.screenshot.is_none() {
+                                if warnings == 0 && self.layout.visible(Tool::Build) && self.startup.screenshot.is_none() {
                                     // Leave the log visible; nothing to fix.
                                 }
                             } else {
                                 self.toast(format!("{} failed: {errors} error(s), {warnings} warning(s)", result.action.label()), Some(Severity::Error));
-                                self.bottom = Bottom::Problems;
-                                self.bottom_open = true;
+                                self.show_tool(Tool::Problems);
                             }
                             self.explorer.refresh();
                         }
@@ -2085,8 +2070,7 @@ impl App {
                         }
                         Err(error) => {
                             self.error(format!("{title}: {error}"));
-                            self.bottom = Bottom::Tools;
-                            self.bottom_open = true;
+                            self.show_tool(Tool::Tools);
                         }
                     }
                 }

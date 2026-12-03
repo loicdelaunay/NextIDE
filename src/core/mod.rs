@@ -7,6 +7,7 @@ pub mod buffer;
 pub mod build;
 pub mod chat;
 pub mod codevision;
+pub mod toollayout;
 pub mod codescan;
 pub mod dap;
 pub mod db;

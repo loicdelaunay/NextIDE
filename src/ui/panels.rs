@@ -1,7 +1,7 @@
 //! Tool windows: the side panels (search, NuGet, SDK manager) and the bottom panels
 //! (problems, build / run / tools output, usages).
 
-use super::app::{App, Bottom, Log, LspState, NuGetView, SdkLang, Usage};
+use super::app::{App, Log, LspState, NuGetView, SdkLang, Usage};
 use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
@@ -83,7 +83,7 @@ impl App {
                 if let Some(solution) = &self.solution {
                     self.nuget.project = solution.projects.iter().position(|p| p.path == path).unwrap_or(0);
                 }
-                self.side = super::app::Side::NuGet;
+                self.show_tool(super::app::Tool::NuGet);
             }
             NewProject => self.dialog = Some(Dialog::new_project(self)),
             CopyPath(path) => self.ctx.copy_text(path.to_string_lossy().to_string()),
@@ -1190,19 +1190,6 @@ impl App {
         });
         if let Some(usage) = open {
             self.open_at(&usage.path, usage.line, usage.column, usage.length);
-        }
-    }
-
-    pub(super) fn bottom_panel(&mut self, ui: &mut Ui) {
-        match self.bottom {
-            Bottom::Problems => self.problems_panel(ui),
-            Bottom::Build => self.log_panel(ui, Log::Build),
-            Bottom::Run => self.log_panel(ui, Log::Run),
-            Bottom::Tools => self.log_panel(ui, Log::Tools),
-            Bottom::Usages => self.usages_panel(ui),
-            Bottom::Debug => self.debug_panel(ui),
-            Bottom::Tests => self.tests_panel(ui),
-            Bottom::Security => self.security_panel(ui),
         }
     }
 }

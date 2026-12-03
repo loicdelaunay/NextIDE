@@ -21,6 +21,7 @@ fn parse_arguments() -> Startup {
             }
             "--side" => startup.side = Some(value()),
             "--bottom" => startup.bottom = Some(value()),
+            "--layout" => startup.layout = Some(value()),
             "--dialog" => startup.dialog = Some(value()),
             "--quick" => startup.quick = Some(value()),
             "--search" => startup.search = Some(value()),

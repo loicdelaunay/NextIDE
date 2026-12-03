@@ -1,7 +1,7 @@
 //! The application shell: top app bar, navigation rail, side and bottom panels, editor tabs,
 //! status bar, welcome screen and the "search everywhere" overlay.
 
-use super::app::{App, Bottom, LspState, Msg, QuickOpen, QuickTab, Side};
+use super::app::{App, Anchor, LspState, Msg, QuickOpen, QuickTab, Tool};
 use crate::core::toolchain::{ServerKind, Toolchain};
 use super::dialogs::{Dialog, SettingsTab};
 use super::editor;
@@ -101,10 +101,16 @@ impl App {
         egui::Panel::top("top-bar").exact_size(52.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 })).show(ui, |ui| self.top_bar(ui, &th));
         egui::Panel::bottom("status-bar").exact_size(26.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| self.status_bar(ui, &th));
         egui::Panel::left("rail").exact_size(72.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.rail(ui, &th));
+        let right_stripe = !self.layout.docked(Anchor::Right).is_empty();
+        if right_stripe {
+            egui::Panel::right("right-rail").exact_size(super::toolwin::STRIPE_WIDTH).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.right_rail(ui, &th));
+        }
+        // Everything between the stripes, where tool windows can be dropped.
+        let content = ui.available_rect_before_wrap();
 
         // Panels are rounded cards on the chrome colour, separated by gaps that can be dragged.
         const GAP: f32 = 6.0;
-        if self.side_open {
+        if self.layout.is_open(Anchor::Left) {
             egui::Panel::left("side").exact_size(self.side_width + GAP).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| {
                 let full = ui.max_rect();
                 let card = Rect::from_min_max(full.min, pos2(full.right() - GAP, full.bottom() - GAP));
@@ -115,24 +121,33 @@ impl App {
                 if released {
                     self.db.set_setting(keys::SIDE_WIDTH, &self.side_width.to_string());
                 }
-                widgets::card_area(ui, card, c.surface_container_low, |ui| match self.side {
-                    Side::Explorer => self.explorer_panel(ui),
-                    Side::Search => self.search_panel(ui),
-                    Side::NuGet => self.nuget_panel(ui),
-                });
+                self.side_dock(ui, &th, Anchor::Left, card);
             });
         }
 
-        if self.chat.open {
-            egui::Panel::right("chat").exact_size(self.chat.width + GAP + 8.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.chat_side(ui, GAP));
+        let right_open = self.layout.is_open(Anchor::Right);
+        if right_open {
+            let edge = if right_stripe { 0.0 } else { 8.0 };
+            egui::Panel::right("right").exact_size(self.chat.width + GAP + edge).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| {
+                let full = ui.max_rect();
+                let card = Rect::from_min_max(pos2(full.left() + GAP, full.top()), pos2(full.right() - edge, full.bottom() - GAP));
+                let (delta, released) = widgets::sash(ui, &th, "right", Rect::from_min_max(full.min, pos2(card.left(), card.bottom())), true);
+                if delta != 0.0 {
+                    self.chat.width = (self.chat.width - delta).clamp(super::chat::MIN_WIDTH, super::chat::MAX_WIDTH);
+                }
+                if released {
+                    self.db.set_setting(keys::CHAT_WIDTH, &self.chat.width.to_string());
+                }
+                self.side_dock(ui, &th, Anchor::Right, card);
+            });
         }
 
         egui::CentralPanel::default().frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| {
             let full = ui.max_rect();
-            let right = full.right() - if self.chat.open { 0.0 } else { 8.0 };
+            let right = full.right() - if right_open || right_stripe { 0.0 } else { 8.0 };
             let bottom = full.bottom() - GAP;
             let mut editor_rect = Rect::from_min_max(full.min, pos2(right, bottom));
-            if self.bottom_open {
+            if self.layout.is_open(Anchor::Bottom) {
                 let height = self.bottom_height.clamp(90.0, (full.height() - 140.0).max(90.0));
                 let tools = Rect::from_min_max(pos2(full.left(), bottom - height), pos2(right, bottom));
                 editor_rect.max.y = tools.top() - GAP;
@@ -145,7 +160,9 @@ impl App {
                 }
                 widgets::card_area(ui, tools, c.surface_container_low, |ui| {
                     self.bottom_tabs(ui, &th);
-                    self.bottom_panel(ui);
+                    if let Some(tool) = self.layout.active(Anchor::Bottom) {
+                        self.tool_body(ui, tool);
+                    }
                 });
             }
             widgets::card_area(ui, editor_rect, c.surface, |ui| {
@@ -157,6 +174,8 @@ impl App {
             });
         });
 
+        self.floating_tools(&ui.ctx().clone());
+        self.tool_drop_zones(ui, &th, content);
         self.quick_open(ui, &th);
         self.show_dialog(ui);
         self.usages_popup_ui(ui, &th);
@@ -251,8 +270,7 @@ impl App {
             TabAction::Save => self.save_doc(index),
             TabAction::Reveal => {
                 self.explorer.reveal(&path);
-                self.side = Side::Explorer;
-                self.side_open = true;
+                self.show_tool(Tool::Explorer);
             }
             TabAction::CopyPath => self.ctx.copy_text(path.to_string_lossy().to_string()),
         }
@@ -357,7 +375,7 @@ impl App {
                     self.open_settings(self.settings_tab);
                 }
                 let chat_tip = tip("AI chat", self.keymap.label(Command::ToggleChat));
-                let chat = if self.chat.open {
+                let chat = if self.layout.visible(Tool::Chat) {
                     widgets::icon_button_tonal(ui, th, icons::SMART_TOY, &chat_tip, c.secondary_container, c.on_secondary_container)
                 } else {
                     widgets::icon_button(ui, th, icons::SMART_TOY, &chat_tip)
@@ -584,12 +602,10 @@ impl App {
             Some("ai") => self.open_settings(SettingsTab::Ai),
             Some("chat") => self.show_chat(),
             Some("nuget") => {
-                self.side = Side::NuGet;
-                self.side_open = true;
+                self.show_tool(Tool::NuGet);
             }
             Some("security") => {
-                self.bottom = Bottom::Security;
-                self.bottom_open = true;
+                self.show_tool(Tool::Security);
                 self.check_security();
             }
             Some("security-ai") => self.review_security(None),
@@ -609,58 +625,13 @@ impl App {
                 self.run_tests(ids);
             }
             Some("tests-window") => {
-                self.bottom = Bottom::Tests;
-                self.bottom_open = true;
+                self.show_tool(Tool::Tests);
             }
             _ => {}
         }
     }
 
     // --------------------------------------------------------------------- rail
-
-    fn rail(&mut self, ui: &mut Ui, th: &Theme) {
-        ui.add_space(8.0);
-        ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            let nuget_updates: usize = self.nuget.updates.values().map(Vec::len).sum();
-            for (side, glyph, text) in [(Side::Explorer, icons::FOLDER, "Explorer"), (Side::Search, icons::SEARCH, "Search"), (Side::NuGet, icons::PACKAGE_2, "NuGet")] {
-                let response = widgets::rail_item(ui, th, glyph, text, self.side_open && self.side == side);
-                if side == Side::NuGet && nuget_updates > 0 {
-                    // Small badge with the number of available updates (M3 "small badge").
-                    let center = pos2(response.rect.center().x + 14.0, response.rect.top() + 7.0);
-                    let label = if nuget_updates > 99 { "99+".to_string() } else { nuget_updates.to_string() };
-                    let width = (label.len() as f32 * 6.5 + 8.0).max(16.0);
-                    ui.painter().rect_filled(Rect::from_center_size(center, vec2(width, 16.0)), CornerRadius::same(8), th.c.error);
-                    ui.painter().text(center, Align2::CENTER_CENTER, label, widgets::label_small(), th.c.on_error);
-                }
-                let response = if side == Side::NuGet && nuget_updates > 0 { response.on_hover_text(format!("{nuget_updates} package update(s) available")) } else { response };
-                if response.clicked() {
-                    if self.side_open && self.side == side {
-                        self.side_open = false;
-                    } else {
-                        self.side = side;
-                        self.side_open = true;
-                        if side == Side::Search {
-                            self.search.focus = true;
-                        }
-                    }
-                }
-            }
-            if !self.missing.is_empty() {
-                ui.add_space(8.0);
-                if widgets::icon_button_tonal(ui, th, icons::CLOUD_DOWNLOAD, &format!("{} resource(s) needed by this solution", self.missing.len()), th.c.tertiary_container, th.c.on_tertiary_container).clicked() {
-                    self.dialog = Some(Dialog::resources(&self.missing));
-                }
-            }
-        });
-        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            ui.add_space(10.0);
-            let glyph = if self.bottom_open { icons::KEYBOARD_ARROW_DOWN } else { icons::DOCK_TO_BOTTOM };
-            if widgets::icon_button(ui, th, glyph, "Toggle the tool windows").clicked() {
-                self.bottom_open = !self.bottom_open;
-            }
-        });
-    }
 
     // --------------------------------------------------------------- status bar
 
@@ -679,8 +650,7 @@ impl App {
                 .response
                 .interact(Sense::click());
             if problems.on_hover_text("Open the problems list").clicked() {
-                self.bottom_open = !(self.bottom_open && self.bottom == Bottom::Problems);
-                self.bottom = Bottom::Problems;
+                self.toggle_tool(Tool::Problems);
             }
             ui.add_space(8.0);
 
@@ -779,51 +749,6 @@ impl App {
     }
 
     // ------------------------------------------------------------- bottom tabs
-
-    fn bottom_tabs(&mut self, ui: &mut Ui, th: &Theme) {
-        let (errors, warnings) = self.problem_counts();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(6.0);
-            let badge = if errors > 0 { Some((errors, th.c.error)) } else if warnings > 0 { Some((warnings, th.c.warning)) } else { None };
-            for (tab, glyph, text, badge) in [
-                (Bottom::Problems, icons::ERROR, "Problems", badge),
-                (Bottom::Build, icons::CONSTRUCTION, "Build", None),
-                (Bottom::Run, icons::PLAY_ARROW, "Run", None),
-                (Bottom::Debug, icons::BUG_REPORT, "Debug", None),
-                (Bottom::Usages, icons::MANAGE_SEARCH, "Usages", (!self.usages.1.is_empty()).then_some((self.usages.1.len(), th.c.primary))),
-                (Bottom::Tests, icons::SCIENCE, "Tests", self.tests_badge(th)),
-                (Bottom::Security, icons::SHIELD, "CVE", self.security_badge(th)),
-                (Bottom::Tools, icons::TERMINAL, "Tools", None),
-            ] {
-                if widgets::tab(ui, th, Some(glyph), text, badge, self.bottom == tab).clicked() {
-                    self.bottom = tab;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
-                if widgets::icon_button(ui, th, icons::CLOSE, "Hide").clicked() {
-                    self.bottom_open = false;
-                }
-                let log = match self.bottom {
-                    Bottom::Build => Some(super::app::Log::Build),
-                    Bottom::Run => Some(super::app::Log::Run),
-                    Bottom::Tools => Some(super::app::Log::Tools),
-                    _ => None,
-                };
-                if let Some(log) = log {
-                    if widgets::icon_button(ui, th, icons::DELETE_SWEEP, "Clear").clicked() {
-                        self.log(log).clear();
-                    }
-                    if widgets::icon_button(ui, th, icons::CONTENT_COPY, "Copy all").clicked() {
-                        let text = self.log(log).iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n");
-                        ui.ctx().copy_text(text);
-                    }
-                }
-            });
-        });
-        widgets::divider(ui, th);
-    }
 
     // -------------------------------------------------------------- editor area
 
@@ -1551,28 +1476,37 @@ impl App {
         let started = *self.started_at.get_or_insert(now);
 
         if let Some(side) = self.startup.side.take() {
-            self.side_open = true;
-            self.side = match side.as_str() {
-                "search" => Side::Search,
-                "nuget" => Side::NuGet,
-                "none" => {
-                    self.side_open = false;
-                    Side::Explorer
-                }
-                _ => Side::Explorer,
-            };
+            match side.as_str() {
+                "search" => self.layout.show(Tool::Search),
+                "nuget" => self.layout.show(Tool::NuGet),
+                "none" => self.layout.set_open(Anchor::Left, false),
+                _ => self.layout.show(Tool::Explorer),
+            }
         }
         if let Some(bottom) = self.startup.bottom.take() {
-            self.bottom_open = true;
-            self.bottom = match bottom.as_str() {
-                "build" => Bottom::Build,
-                "run" => Bottom::Run,
-                "usages" => Bottom::Usages,
-                "tools" => Bottom::Tools,
-                "tests" => Bottom::Tests,
-                "cve" | "security" => Bottom::Security,
-                _ => Bottom::Problems,
-            };
+            self.layout.show(match bottom.as_str() {
+                "build" => Tool::Build,
+                "run" => Tool::Run,
+                "usages" => Tool::Usages,
+                "tools" => Tool::Tools,
+                "tests" => Tool::Tests,
+                "cve" | "security" => Tool::Security,
+                _ => Tool::Problems,
+            });
+        }
+        // "Problems:right,Tests:float": tool windows moved or detached (layout smoke tests).
+        if let Some(spec) = self.startup.layout.take() {
+            for item in spec.split(',') {
+                let Some((name, place)) = item.split_once(':') else { continue };
+                let Some(tool) = Tool::ALL.into_iter().find(|t| t.title().eq_ignore_ascii_case(name.trim()) || format!("{t:?}").eq_ignore_ascii_case(name.trim())) else { continue };
+                match place.trim() {
+                    "left" => self.layout.move_to(tool, Anchor::Left, None),
+                    "right" => self.layout.move_to(tool, Anchor::Right, None),
+                    "bottom" => self.layout.move_to(tool, Anchor::Bottom, None),
+                    "float" => self.layout.float(tool),
+                    _ => {}
+                }
+            }
         }
         if let Some(dialog) = self.startup.dialog.take() {
             self.dialog = match dialog.as_str() {
@@ -1601,8 +1535,7 @@ impl App {
             self.quick = Some(QuickOpen { query, focus: true, ..Default::default() });
         }
         if let Some(query) = self.startup.search.take() {
-            self.side = Side::Search;
-            self.side_open = true;
+            self.show_tool(Tool::Search);
             self.search.query = query;
             self.search_in_files();
         }
