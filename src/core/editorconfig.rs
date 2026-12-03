@@ -287,6 +287,6 @@ mod tests {
         let nothing = for_file(&dir.0.join("loose.txt"));
         assert_eq!(nothing.indent_size, Some(8));
 
-        assert_eq!(trailing_whitespace("a  \nb\t\nc\n  \n"), vec![7..9, 3..4, 1..3]);
+        assert_eq!(trailing_whitespace("a  \nb\t\nc\n  \n"), vec![9..11, 5..6, 1..3]);
     }
 }
