@@ -107,7 +107,6 @@ pub enum EditorAction {
     ExplainHover,
 }
 
-/// Keyboard-focus id of the editor that shows `path`.
 /// The pointer resting on a word, waiting for the documentation delay.
 #[derive(Clone)]
 struct HoverProbe {
@@ -135,6 +134,7 @@ impl Doc {
     }
 }
 
+/// Keyboard-focus id of the editor that shows `path`.
 pub fn editor_id(path: &Path) -> Id {
     Id::unique(("nextide-editor", path))
 }
@@ -1217,7 +1217,24 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         }
         // The card stays while the pointer travels to it (a short grace) or rests on it.
         if doc.hover.is_some() {
-            let on_card = ui.ctx().pointer_latest_pos().zip(doc.hover_rect).map(|(p, r)| r.expand(8.0).contains(p)).unwrap_or(false);
+            let pointer = ui.ctx().pointer_latest_pos();
+            let on_card = pointer.zip(doc.hover_rect).map(|(p, r)| r.expand(8.0).contains(p)).unwrap_or(false);
+            // On the way from the word to the card (the band between them, as wide as the
+            // card): the card waits instead of closing after the short grace.
+            let word_rect = doc.hover.as_ref().and_then(|h| h.word_rect);
+            let travelling = match (pointer, doc.hover_rect, word_rect) {
+                (Some(p), Some(card), Some(word)) => {
+                    let (top, bottom) = if card.top() >= word.center().y { (word.top(), card.top() + 8.0) } else { (card.bottom() - 8.0, word.bottom()) };
+                    let band = Rect::from_min_max(pos2(card.left().min(word.left()) - 8.0, top), pos2(card.right().max(word.right()) + 8.0, bottom));
+                    band.contains(p) && ui.input(|i| i.pointer.velocity().length() > 20.0)
+                }
+                _ => false,
+            };
+            if travelling {
+                if let Some(left) = doc.hover_left.as_mut() {
+                    *left = (*left).max(now - 0.2); // keeps half of the grace while moving
+                }
+            }
             if on_card {
                 doc.hover_left = None;
             } else if let Some(left) = doc.hover_left {
