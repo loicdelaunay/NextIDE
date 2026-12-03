@@ -171,4 +171,67 @@ impl App {
             hover.card.ai = Some(result);
         }
     }
+
+    /// Ctrl+click / Go to definition. A keyword shows its documentation; a name goes to its
+    /// declaration: the language server's answer when it runs, else what the code declares
+    /// (this file, then the code index), so navigation works without any server.
+    pub(super) fn go_to_definition(&mut self, index: usize, at: usize) {
+        let Some(doc) = self.docs.get_mut(index) else { return };
+        let word = doc.buffer.word_range(at);
+        if word.is_empty() {
+            return;
+        }
+        if doc.token_at(word.start) == Some(Token::Keyword) {
+            self.hover_at(index, word.start, true);
+            return;
+        }
+        let path = doc.path.clone();
+        if let Some(kind) = self.server_kind(index).filter(|_| self.doc_server_usable(index)) {
+            self.sync_doc(index);
+            let client = match kind {
+                ServerKind::CSharp => self.lsp.as_ref(),
+                other => self.servers.get(&other).and_then(|s| s.client.as_ref()),
+            };
+            if let (Some(client), Some(doc)) = (client, self.docs.get(index)) {
+                let id = client.definition(&path, Self::lsp_position(doc, word.start));
+                self.pending.insert((kind, id), Pending::Definition { path, at: word.start });
+                return;
+            }
+        }
+        self.local_definition(&path, word.start);
+    }
+
+    /// The declaration of the word at `at`, found in the code without the language server.
+    pub(super) fn local_definition(&mut self, path: &Path, at: usize) {
+        let Some(index) = self.doc_index(path) else { return };
+        let doc = &mut self.docs[index];
+        let word_range = doc.buffer.word_range(at);
+        let word = doc.buffer.slice(word_range.clone());
+        let language = doc.language;
+        let line = doc.buffer.rope.char_to_line(word_range.start.min(doc.buffer.rope.len_chars())) + 1;
+        let column = word_range.start - doc.buffer.rope.line_to_char(line - 1);
+        let symbols = doc.symbols();
+        // Nearest declaration before the word in this file (locals shadow outer names), then
+        // any one after it; the word itself, when it is the declaration, does not count.
+        let here = |s: &&Symbol| s.name == word && !(s.line == line && s.column == column + 1); // 1-based columns
+        let local = symbols.iter().filter(here).min_by_key(|s| if s.line <= line { line - s.line } else { usize::MAX / 2 + s.line }).cloned();
+        if let Some(symbol) = local {
+            self.open_at(path, symbol.line, symbol.column.saturating_sub(1), symbol.name.chars().count());
+            return;
+        }
+        let root = self.solution.as_ref().map(|s| s.root.clone());
+        let hit = root.and_then(|root| {
+            self.index.search_symbols(&root, &word, 40).into_iter().filter(|h| h.name == word && !(h.path == path && h.line == line)).max_by_key(|h| (crate::core::syntax::Language::from_path(&h.path) == language, h.kind.is_type()))
+        });
+        if let Some(hit) = hit {
+            let length = hit.name.chars().count();
+            self.open_at(&hit.path, hit.line, hit.column.saturating_sub(1), length);
+        } else if docs::keyword_card(language, &word).is_some() {
+            self.hover_at(index, word_range.start, true); // a built-in type: its documentation
+        } else if symbols.iter().any(|s| s.name == word && s.line == line) {
+            self.toast(format!("This is the declaration of {word}."), None);
+        } else {
+            self.toast(format!("No declaration of {word} found."), None);
+        }
+    }
 }

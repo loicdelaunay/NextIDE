@@ -128,7 +128,7 @@ pub(super) enum Pending {
     Completion { path: PathBuf, version: u64 },
     Hover { kind: ServerKind, path: PathBuf, at: usize, pinned: bool },
     Signature { path: PathBuf },
-    Definition,
+    Definition { path: PathBuf, at: usize },
     References,
     Rename,
     Format { path: PathBuf, version: u64, save: bool },
@@ -1086,6 +1086,7 @@ impl App {
                 EditorAction::Complete { .. } if !self.server_completes(index) => self.local_completion(index),
                 EditorAction::Hover { at, pinned } => self.hover_at(index, at, pinned),
                 EditorAction::ExplainHover => self.explain_hover(index),
+                EditorAction::GotoDefinition { at } => self.go_to_definition(index, at),
                 EditorAction::OpenLocation { path, line } => {
                     if let Some(doc) = self.docs.get_mut(index) {
                         doc.hover = None;
@@ -1095,7 +1096,7 @@ impl App {
                 other => {
                     let kind = self.server_kind(index);
                     let Some(kind) = kind.filter(|k| self.client(*k).is_some()) else {
-                        if matches!(other, EditorAction::GotoDefinition { .. } | EditorAction::FindReferences { .. }) {
+                        if matches!(other, EditorAction::FindReferences { .. }) {
                             match kind.and_then(ServerKind::toolchain) {
                                 Some(toolchain) => self.toast(format!("Navigation needs {}: install it from Settings > SDKs > {}.", toolchain.server().label(), toolchain.short()), None),
                                 None => self.toast("Navigation needs a language server for this file type.", None),
@@ -1119,10 +1120,6 @@ impl App {
                         EditorAction::SignatureHelp => {
                             let id = lsp.signature_help(&path, Self::lsp_position(doc, doc.sel.head));
                             self.pending.insert((kind, id), Pending::Signature { path });
-                        }
-                        EditorAction::GotoDefinition { at } => {
-                            let id = lsp.definition(&path, Self::lsp_position(doc, at));
-                            self.pending.insert((kind, id), Pending::Definition);
                         }
                         EditorAction::FindReferences { at } => {
                             self.usages.0 = doc.buffer.slice(doc.buffer.word_range(at));
@@ -1351,10 +1348,11 @@ impl App {
                     doc.signature = lsp::parse_signature_help(&value);
                 }
             }
-            Pending::Definition => {
+            Pending::Definition { path, at } => {
                 let locations = lsp::parse_locations(&value);
                 match locations.as_slice() {
-                    [] => self.toast("No definition found.", None),
+                    // The server does not know: what the code itself declares.
+                    [] => self.local_definition(&path, at),
                     [single] => {
                         let single = single.clone();
                         self.open_location(&single);

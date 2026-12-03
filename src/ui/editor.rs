@@ -985,6 +985,19 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
+        // Ctrl held over a word: it becomes a link (Ctrl+click goes to its declaration, or shows
+        // the documentation of a keyword).
+        let mut link_word: Option<Range<usize>> = None;
+        if modifiers.command && !modifiers.shift && !modifiers.alt {
+            if let Some(pos) = response.hover_pos().filter(|p| p.x >= m.text_left() && !response.dragged()) {
+                let word = doc.buffer.word_range(hit(doc, pos));
+                let navigable = !word.is_empty() && !matches!(doc.token_at(word.start), Some(Token::String | Token::Comment | Token::Number | Token::Punctuation | Token::Operator));
+                if navigable && !doc.buffer.slice(word.clone()).chars().all(|c| c.is_ascii_digit()) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    link_word = Some(word);
+                }
+            }
+        }
         if let Some(pos) = response.interact_pointer_pos() {
             if response.drag_started() || response.clicked() || response.double_clicked() || response.triple_clicked() {
                 ui.memory_mut(|mem| mem.request_focus(editor_id));
@@ -1246,6 +1259,14 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 painter.with_clip_rect(row(caret_x + width, clip.right())).galley(pos2(x0 + width, text_y), galley.clone(), c.on_surface);
             } else {
                 painter.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
+            }
+
+            // Ctrl+hover link.
+            if let Some(link) = link_word.as_ref().filter(|r| r.start >= line_range.start && r.end <= line_range.end) {
+                let left = x0 + column_x(&galley, link.start - line_range.start);
+                let right = x0 + column_x(&galley, link.end - line_range.start);
+                let y = text_y + galley.size().y - 1.0;
+                painter.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.2, c.primary));
             }
 
             // Squiggles under diagnostics.
