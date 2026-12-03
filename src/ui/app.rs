@@ -390,6 +390,8 @@ pub struct App {
     pub(super) security: super::security::SecurityState,
     pub(super) chat: super::chat::ChatState,
     pub(super) vision_busy: bool,
+    /// Usages, definitions or Code Vision results listed next to the pointer.
+    pub(super) usages_popup: Option<super::usagespopup::UsagesPopup>,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
 }
@@ -479,6 +481,7 @@ impl App {
             security: Default::default(),
             chat: Default::default(),
             vision_busy: false,
+            usages_popup: None,
             pending_open: None,
             startup: startup.clone(),
             paths,
@@ -1463,17 +1466,18 @@ impl App {
                         self.open_location(&single);
                     }
                     many => {
-                        self.usages = ("Definitions".into(), self.to_usages(many));
-                        self.bottom = Bottom::Usages;
-                        self.bottom_open = true;
+                        let items = self.to_usages(many);
+                        let word = self.doc_index(&path).map(|i| { let d = &self.docs[i]; d.buffer.slice(d.buffer.word_range(at)) }).unwrap_or_default();
+                        self.show_usages(format!("{word} — {} definitions", items.len()), items, None);
                     }
                 }
             }
             Pending::References => {
                 let locations = lsp::parse_locations(&value);
-                self.usages.1 = self.to_usages(&locations);
-                self.bottom = Bottom::Usages;
-                self.bottom_open = true;
+                let items = self.to_usages(&locations);
+                let word = self.usages.0.clone();
+                let title = format!("{word} — {}", match items.len() { 1 => "1 usage".to_string(), n => format!("{n} usages") });
+                self.show_usages(title, items, None);
             }
             Pending::Format { path, version, save } => {
                 if let Some(index) = self.doc_index(&path) {

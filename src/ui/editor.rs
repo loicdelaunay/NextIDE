@@ -138,6 +138,11 @@ impl Doc {
         self.hover_probe.as_ref().map(|p| p.requested && p.word.start == start).unwrap_or(false)
     }
 
+    /// Where the caret was painted on screen in the last frame.
+    pub fn caret_rect(&self) -> Option<Rect> {
+        self.caret_screen
+    }
+
     /// Closes the hover card, the completion list and the signature help.
     pub fn close_popups(&mut self) {
         self.hover = None;
@@ -1109,7 +1114,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 ui.memory_mut(|mem| mem.request_focus(editor_id));
             }
             let at = hit(doc, pos);
-            if pos.x < m.text_left() - 8.0 {
+            // The gutter stays put when the text scrolls horizontally.
+            if pos.x < clip.left() + gutter - 8.0 {
                 if response.clicked() {
                     actions.push(EditorAction::ToggleBreakpoint { line: doc.buffer.line_col(at).0 + 1 });
                 }
@@ -1566,6 +1572,24 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if doc.execution_line == Some(line + 1) {
                 painter.text(marker, Align2::CENTER_CENTER, icons::ARROW_RIGHT, widgets::icon_font(20.0), c.warning);
+            }
+        }
+        // Breakpoint column under the pointer, as in Rider: a hand cursor and a ghost breakpoint
+        // on the line a click would set it on (a stronger ring when the click would remove one).
+        if let Some(pos) = response.hover_pos().filter(|p| gutter_rect.contains(*p) && !response.dragged() && !in_lens(doc, *p)) {
+            let on_test_mark = test_column > 0.0 && (pos.x - (gutter_rect.left() + 28.0)).abs() <= 9.0 && {
+                let line = m.line_at(pos.y - m.origin.y, line_count) + 1;
+                doc.test_marks.iter().any(|mark| mark.line == line)
+            };
+            let line = m.line_at(pos.y - m.origin.y, line_count);
+            if !on_test_mark && (first..=last).contains(&line) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let marker = pos2(gutter_rect.left() + 10.0, m.line_top(line) + row_height / 2.0);
+                if doc.breakpoints.contains(&(line + 1)) {
+                    painter.circle_stroke(marker, 7.5, Stroke::new(1.5, Theme::alpha(c.error, 0.55)));
+                } else {
+                    painter.circle_filled(marker, 5.5, Theme::alpha(c.error, 0.35));
+                }
             }
         }
         // Run icons of the tests, between the breakpoints and the line numbers.

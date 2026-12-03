@@ -236,6 +236,23 @@ impl Preset {
     }
 }
 
+/// Shift held without Ctrl, Alt or the command key.
+fn shift_alone(m: Modifiers) -> bool {
+    m.shift && !m.ctrl && !m.alt && !m.command && !m.mac_cmd
+}
+
+/// Shift, Ctrl, Alt and the Windows key. egui reports them as key presses of their own, which
+/// would otherwise count as "another key" (breaking double Shift and `Ctrl+K Ctrl+I` chords)
+/// or as typing (closing the documentation card when Ctrl is pressed for Ctrl+click).
+pub fn is_modifier_key(key: Key) -> bool {
+    matches!(key, Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight)
+}
+
+/// Removes the key events of modifier keys from this frame's input (see `is_modifier_key`).
+pub fn strip_modifier_keys(ctx: &egui::Context) {
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key, .. } if is_modifier_key(*key))));
+}
+
 /// One key press with its modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stroke {
@@ -422,20 +439,38 @@ impl Keymap {
         });
         let _ = consumed;
 
-        // Double Shift (Rider's "search everywhere").
+        // Double Shift (Rider's "search everywhere"). The modifier changes of the frame are read
+        // in order: a quick tap can press and release Shift within one frame.
         if let Some(command) = self.double_shift {
-            let shift = ctx.input(|i| i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command);
-            let other_activity = !strokes.is_empty() || ctx.input(|i| i.pointer.any_down() || i.events.iter().any(|e| matches!(e, Event::Text(_))));
-            if shift && !self.shift_was_down {
-                self.shift_clean = true;
-            }
-            if other_activity {
+            let (states, other_activity) = ctx.input(|i| {
+                let mut states: Vec<bool> = i.events.iter().filter_map(|e| match e { Event::ModifiersChanged(m) => Some(shift_alone(*m)), _ => None }).collect();
+                if states.is_empty() {
+                    states.push(shift_alone(i.modifiers));
+                }
+                (states, i.pointer.any_down() || i.events.iter().any(|e| matches!(e, Event::Text(_))))
+            });
+            if !strokes.is_empty() || other_activity {
                 self.shift_clean = false;
                 self.last_shift_tap = -10.0;
             }
+            if self.double_shift_step(&states, now, !strokes.is_empty() || other_activity) {
+                commands.push(command);
+            }
+        }
+        commands
+    }
+
+    /// Follows the Shift key through `states` (pressed alone or not, in order); true on the
+    /// release of a second clean tap within 0.45 s of the first.
+    fn double_shift_step(&mut self, states: &[bool], now: f64, other_activity: bool) -> bool {
+        let mut fired = false;
+        for &shift in states {
+            if shift && !self.shift_was_down {
+                self.shift_clean = !other_activity;
+            }
             if !shift && self.shift_was_down && self.shift_clean {
                 if now - self.last_shift_tap < 0.45 {
-                    commands.push(command);
+                    fired = true;
                     self.last_shift_tap = -10.0;
                 } else {
                     self.last_shift_tap = now;
@@ -443,13 +478,32 @@ impl Keymap {
             }
             self.shift_was_down = shift;
         }
-        commands
+        fired
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_shift_fires_on_two_quick_clean_taps() {
+        let mut keymap = Keymap::new(Preset::Rider);
+        // Two taps in separate frames.
+        assert!(!keymap.double_shift_step(&[true], 1.00, false));
+        assert!(!keymap.double_shift_step(&[false], 1.05, false));
+        assert!(!keymap.double_shift_step(&[true], 1.20, false));
+        assert!(keymap.double_shift_step(&[false], 1.25, false));
+        // Two taps within one frame.
+        assert!(keymap.double_shift_step(&[true, false, true, false], 5.0, false));
+        // Too slow, or Shift used to type: nothing.
+        assert!(!keymap.double_shift_step(&[true, false], 9.0, false));
+        assert!(!keymap.double_shift_step(&[true, false], 9.6, false));
+        assert!(!keymap.double_shift_step(&[true], 20.0, true));
+        assert!(!keymap.double_shift_step(&[false], 20.05, false));
+        assert!(!keymap.double_shift_step(&[true, false], 20.1, false));
+        assert!(is_modifier_key(Key::ShiftLeft) && is_modifier_key(Key::ControlRight) && !is_modifier_key(Key::Q));
+    }
 
     fn stroke(text: &str) -> Stroke {
         Stroke::parse(text).unwrap_or_else(|| panic!("cannot parse {text}"))

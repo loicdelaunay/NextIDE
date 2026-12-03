@@ -58,17 +58,10 @@ impl App {
         }
     }
 
-    /// A hint was clicked: one place opens, several go to the Usages tool window.
+    /// A hint was clicked: one place opens, several are listed in a popup at the pointer.
     pub(super) fn show_locations(&mut self, title: String, targets: Arc<Vec<Location>>) {
-        match targets.as_slice() {
-            [] => self.toast(format!("{title}: nothing found in the solution"), None),
-            [one] => self.open_at(&one.path, one.line, one.column, one.length),
-            many => {
-                let usages = many.iter().map(|l| Usage { path: l.path.clone(), line: l.line, column: l.column, length: l.length, text: l.text.clone() }).collect();
-                self.usages = (title, usages);
-                self.bottom = super::app::Bottom::Usages;
-                self.bottom_open = true;
-            }
-        }
+        let usages = targets.iter().map(|l| Usage { path: l.path.clone(), line: l.line, column: l.column, length: l.length, text: l.text.clone() }).collect();
+        let pointer = self.ctx.pointer_latest_pos().map(|p| egui::pos2(p.x - 20.0, p.y + 14.0));
+        self.show_usages(title, usages, pointer);
     }
 }

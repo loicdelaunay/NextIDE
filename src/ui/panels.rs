@@ -2,7 +2,6 @@
 //! (problems, build / run / tools output, usages).
 
 use super::app::{App, Bottom, Log, LspState, NuGetView, SdkLang, Usage};
-use super::explorer::file_icon;
 use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
@@ -179,7 +178,7 @@ impl App {
                 let (rect, response) = widgets::row(ui, &th, ("search", range.start + index), 24.0, false);
                 match row {
                     Row::File(path, count) => {
-                        widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 2.0), egui::Vec2::splat(20.0)), file_icon(path), 16.0, c.primary);
+                        super::fileicons::paint(ui.painter(), rect.min + vec2(20.0, 12.0), 15.0, path, false);
                         let width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), &count.to_string(), c.surface_container_highest, c.on_surface_variant);
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 34.0, rect.center().y), rect.width() - 54.0 - width, &relative(root.as_deref(), path), widgets::label(), c.on_surface);
                         if response.clicked() {

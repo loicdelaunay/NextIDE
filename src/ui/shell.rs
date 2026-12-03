@@ -5,7 +5,7 @@ use super::app::{App, Bottom, LspState, Msg, QuickOpen, QuickTab, Side};
 use crate::core::toolchain::{ServerKind, Toolchain};
 use super::dialogs::{Dialog, SettingsTab};
 use super::editor;
-use super::explorer::{file_icon, project_icon};
+use super::explorer::project_icon;
 use super::icons;
 use super::keymap::Command;
 use super::theme::Theme;
@@ -63,6 +63,7 @@ impl eframe::App for App {
         if ui.input(|i| i.viewport().close_requested() && i.modifiers.command && i.key_down(egui::Key::Q)) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        super::keymap::strip_modifier_keys(ui.ctx());
         // A bug in one frame must not close the IDE and lose the user's work: the panic is
         // written to logs/crash.log, the popups that may have caused it are closed, and the
         // next frame starts clean.
@@ -93,6 +94,7 @@ impl App {
         self.chat_sync();
         self.tick();
         self.shortcuts(ui);
+        self.usages_popup_keys(&ui.ctx().clone());
         let th = self.th.clone();
         let c = th.c;
 
@@ -157,6 +159,7 @@ impl App {
 
         self.quick_open(ui, &th);
         self.show_dialog(ui);
+        self.usages_popup_ui(ui, &th);
         self.snackbar_ui(ui, &th);
         self.automation(ui);
         resize_edges(ui.ctx());
@@ -862,13 +865,16 @@ impl App {
                         }
                         let fg = if selected { c.on_surface } else { c.on_surface_variant };
                         let worst = doc.diagnostics.iter().map(|d| d.severity).min();
-                        let icon_color = match worst {
-                            Some(Severity::Error) => c.error,
-                            Some(Severity::Warning) => c.warning,
-                            _ if selected => c.primary,
-                            _ => c.on_surface_variant,
-                        };
-                        ui.painter().text(pos2(rect.left() + 20.0, rect.center().y + 2.0), Align2::CENTER_CENTER, file_icon(&doc.path), widgets::icon_font(16.0), icon_color);
+                        // The file's icon; problems in the file put a dot on its corner.
+                        let icon_center = pos2(rect.left() + 20.0, rect.center().y + 2.0);
+                        super::fileicons::paint(ui.painter(), icon_center, 15.0, &doc.path, false);
+                        if let Some(dot) = match worst {
+                            Some(Severity::Error) => Some(c.error),
+                            Some(Severity::Warning) => Some(c.warning),
+                            _ => None,
+                        } {
+                            ui.painter().circle(icon_center + vec2(7.0, 6.0), 3.5, dot, egui::Stroke::new(1.5, c.surface_container_low));
+                        }
                         ui.painter().text(pos2(rect.left() + 34.0, rect.center().y + 2.0), Align2::LEFT_CENTER, &doc.name, font, fg);
                         if selected {
                             ui.painter().rect_filled(egui::Rect::from_min_max(pos2(rect.left() + 12.0, rect.bottom() - 3.0), pos2(rect.right() - 12.0, rect.bottom())), CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, c.primary);
@@ -964,10 +970,11 @@ impl App {
         let doc = &mut self.docs[active];
         let caret_line = doc.caret_line_col().0 + 1;
         let symbols = doc.symbols();
-        let mut crumbs: Vec<(String, Option<&'static str>)> = Vec::new();
+        // Text, icon glyph, and whether the file icon is shown instead.
+        let mut crumbs: Vec<(String, Option<&'static str>, bool)> = Vec::new();
         let base = match &project {
             Some((name, dir, kind)) => {
-                crumbs.push((name.clone(), Some(project_icon(*kind))));
+                crumbs.push((name.clone(), Some(project_icon(*kind)), false));
                 Some(dir.clone())
             }
             None => root,
@@ -975,7 +982,7 @@ impl App {
         let relative = base.as_ref().and_then(|b| doc.path.strip_prefix(b).ok()).unwrap_or(&doc.path).to_path_buf();
         let parts: Vec<String> = relative.components().map(|p| p.as_os_str().to_string_lossy().to_string()).collect();
         for (index, part) in parts.iter().enumerate() {
-            crumbs.push((part.clone(), (index == parts.len() - 1).then_some(file_icon(&doc.path))));
+            crumbs.push((part.clone(), None, index == parts.len() - 1));
         }
         // Enclosing declarations: the last symbol of each depth that starts before the caret.
         let mut chain: Vec<&crate::core::syntax::Symbol> = Vec::new();
@@ -986,20 +993,24 @@ impl App {
             }
         }
         for symbol in chain {
-            crumbs.push((symbol.name.clone(), Some(symbol_icon(symbol.kind))));
+            crumbs.push((symbol.name.clone(), Some(symbol_icon(symbol.kind)), false));
         }
         let read_only = doc.read_only;
+        let doc_path = doc.path.clone();
         Frame::NONE.fill(c.surface).inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.set_height(26.0);
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (index, (text, glyph)) in crumbs.iter().enumerate() {
+                for (index, (text, glyph, file)) in crumbs.iter().enumerate() {
                     if index > 0 {
                         widgets::icon(ui, icons::CHEVRON_RIGHT, 14.0, c.outline);
                     }
                     if let Some(glyph) = glyph {
                         widgets::icon(ui, glyph, 14.0, c.on_surface_variant);
+                    } else if *file {
+                        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                        super::fileicons::paint(ui.painter(), rect.center(), 12.5, &doc_path, false);
                     }
                     widgets::text(ui, text, widgets::small(), c.on_surface_variant);
                 }
@@ -1409,7 +1420,7 @@ impl App {
                             }
                             QuickRow::File(i) => {
                                 let file = &quick.files[*i];
-                                widgets::paint_icon(ui, icon_rect, file_icon(&file.path), 18.0, if selected { fg } else { c.on_surface_variant });
+                                super::fileicons::paint(ui.painter(), icon_rect.center(), 16.0, &file.path, selected);
                                 let name_width = widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() * 0.5, &file.name, widgets::label(), fg);
                                 let directory = root.as_ref().and_then(|r| file.path.parent()?.strip_prefix(r).ok()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
                                 widgets::paint_text_clipped(ui, pos2(rect.left() + 52.0 + name_width, rect.center().y), rect.width() - name_width - 70.0, &directory, widgets::small(), muted);

@@ -20,4 +20,6 @@ pub mod shell;
 pub mod theme;
 pub mod unittests;
 pub mod vision;
+pub mod fileicons;
+pub mod usagespopup;
 pub mod widgets;

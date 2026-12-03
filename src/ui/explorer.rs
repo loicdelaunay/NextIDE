@@ -63,23 +63,6 @@ pub struct Explorer {
     pub selected: Option<PathBuf>,
 }
 
-pub fn file_icon(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-        "cs" | "csx" | "fs" | "vb" | "rs" | "go" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" | "inl" | "ixx" | "py" => icons::CODE,
-        "razor" | "cshtml" | "html" | "htm" => icons::WEB,
-        "json" | "jsonc" => icons::DATA_OBJECT,
-        "csproj" | "fsproj" | "vbproj" | "props" | "targets" | "sln" | "slnx" => icons::SETTINGS,
-        "xml" | "xaml" | "axaml" | "config" | "resx" => icons::CODE_BLOCKS,
-        "md" | "txt" => icons::ARTICLE,
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" => icons::IMAGE,
-        "css" | "scss" => icons::STYLE,
-        "js" | "ts" | "mjs" | "cjs" | "jsx" | "tsx" | "mts" | "cts" => icons::JAVASCRIPT,
-        "sql" | "db" => icons::DATABASE,
-        "yml" | "yaml" | "toml" | "ini" | "editorconfig" | "lock" | "mod" | "sum" | "cmake" => icons::TUNE,
-        _ => icons::DESCRIPTION,
-    }
-}
-
 pub fn project_icon(kind: ProjectKind) -> &'static str {
     match kind {
         ProjectKind::Console => icons::TERMINAL,
@@ -312,14 +295,22 @@ impl Explorer {
                     (RowKind::Project(index), Some(solution)) => solution.projects.get(*index),
                     _ => None,
                 };
-                let (glyph, glyph_color): (&str, Color32) = match &row.kind {
-                    RowKind::Solution => (icons::ACCOUNT_TREE, c.primary),
-                    RowKind::VirtualFolder => (if row.expanded { icons::FOLDER_OPEN } else { icons::FOLDER }, c.tertiary),
-                    RowKind::Project(_) => (project.map(|p| project_icon(p.kind)).unwrap_or(icons::WIDGETS), c.primary),
-                    RowKind::Dir => (if row.expanded { icons::FOLDER_OPEN } else { icons::FOLDER }, c.on_surface_variant),
-                    RowKind::File => (file_icon(&row.path), if file_icon(&row.path) == icons::CODE { c.primary } else { c.on_surface_variant }),
+                let folder = |expanded: bool| if expanded { icons::FOLDER_OPEN } else { icons::FOLDER };
+                let folder_name = row.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let glyph: Option<(&str, Color32)> = match &row.kind {
+                    RowKind::Solution => Some((icons::ACCOUNT_TREE, c.primary)),
+                    RowKind::VirtualFolder => Some((folder(row.expanded), c.tertiary)),
+                    RowKind::Project(_) => Some((project.map(|p| project_icon(p.kind)).unwrap_or(icons::WIDGETS), c.primary)),
+                    RowKind::Dir => Some((folder(row.expanded), super::fileicons::folder_color(&folder_name, Theme::alpha(c.on_surface_variant, 0.9)))),
+                    // Coloured badge per kind of file, as in the VS Code icon themes.
+                    RowKind::File => None,
                 };
-                ui.painter().text(pos2(x + 9.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(17.0), if selected { fg } else { glyph_color });
+                match glyph {
+                    Some((glyph, color)) => {
+                        ui.painter().text(pos2(x + 9.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(17.0), if selected && matches!(row.kind, RowKind::Solution | RowKind::Project(_)) { fg } else { color });
+                    }
+                    None => super::fileicons::paint(ui.painter(), pos2(x + 9.0, mid), 16.0, &row.path, selected),
+                }
                 x += 24.0;
 
                 // Trailing decorations: framework badge, startup marker, unsaved dot.
@@ -482,7 +473,6 @@ mod tests {
         assert!(labels(&mut explorer).contains(&"        Clock.cs".to_string()));
 
         assert_eq!(class_template(Some(&solution), &dir.0.join("src/App/Services"), "Clock"), "namespace App.Services;\n\npublic class Clock\n{\n}\n");
-        assert_eq!(file_icon(Path::new("a.cs")), icons::CODE);
     }
 
     #[test]
