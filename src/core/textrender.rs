@@ -51,7 +51,7 @@ impl Mode {
 
     pub fn description(self) -> &'static str {
         match self {
-            Mode::System => "Uses the font smoothing of Windows: ClearType, standard or off, with its ClearType contrast.",
+            Mode::System => "Uses the font smoothing of the system: on Windows ClearType, standard or off, with its ClearType contrast.",
             Mode::ClearType => "Outlines fitted to the pixel grid and glyphs on whole pixels, like ClearType on Windows.",
             Mode::Grayscale => "Light hinting and sub-pixel positioning: smoother, closer to the font's design.",
             Mode::Sharp => "Strongest grid fitting: one-pixel stems, the sharpest result at small sizes.",
