@@ -66,7 +66,7 @@ impl eframe::App for App {
         let th = self.th.clone();
         let c = th.c;
 
-        egui::Panel::top("top-bar").exact_size(52.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| self.top_bar(ui, &th));
+        egui::Panel::top("top-bar").exact_size(52.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 })).show(ui, |ui| self.top_bar(ui, &th));
         egui::Panel::bottom("status-bar").exact_size(26.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| self.status_bar(ui, &th));
         egui::Panel::left("rail").exact_size(72.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.rail(ui, &th));
 
@@ -125,6 +125,7 @@ impl eframe::App for App {
         self.show_dialog(ui);
         self.snackbar_ui(ui, &th);
         self.automation(ui);
+        resize_edges(ui.ctx());
     }
 }
 
@@ -216,6 +217,15 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui, th: &Theme) {
         let c = th.c;
+        // The top bar is the window's title bar: drag to move, double-click to maximize.
+        // Registered first, so that every widget of the bar stays on top of it.
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let bar = ui.interact(ui.max_rect().expand2(vec2(10.0, 0.0)), ui.scope_id().with("title-bar"), Sense::click_and_drag());
+        if bar.double_clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if bar.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             // Brand mark.
@@ -271,6 +281,9 @@ impl App {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                window_buttons(ui, th, maximized);
+                ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let tip = |title: &str, shortcut: String| if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") };
                 if widgets::icon_button(ui, th, icons::SETTINGS, &tip("Settings", self.keymap.label(Command::Settings))).clicked() {
@@ -1501,5 +1514,88 @@ impl App {
                 ctx.request_repaint();
             })));
         }
+    }
+}
+
+/// Minimize, maximize / restore and close, drawn like the system's caption buttons.
+fn window_buttons(ui: &mut Ui, th: &Theme, maximized: bool) {
+    let c = th.c;
+    let height = ui.max_rect().height();
+    for (index, tip) in [(0, "Close"), (1, if maximized { "Restore" } else { "Maximize" }), (2, "Minimize")] {
+        let (rect, response) = ui.allocate_exact_size(vec2(46.0, height), Sense::click());
+        let response = response.on_hover_text(tip);
+        let close = index == 0;
+        let hovered = response.hovered();
+        if hovered || response.is_pointer_button_down_on() {
+            let fill = if close { egui::Color32::from_rgb(0xC4, 0x2B, 0x1C) } else { th.hover() };
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+        }
+        let color = if close && hovered { egui::Color32::WHITE } else { c.on_surface };
+        let stroke = egui::Stroke::new(1.0, color);
+        let center = rect.center();
+        let painter = ui.painter();
+        let half = 5.0;
+        match index {
+            0 => {
+                painter.line_segment([center + vec2(-half, -half), center + vec2(half, half)], stroke);
+                painter.line_segment([center + vec2(-half, half), center + vec2(half, -half)], stroke);
+            }
+            1 if maximized => {
+                // Two overlapping windows.
+                let back = Rect::from_center_size(center + vec2(1.5, -1.5), vec2(8.0, 8.0));
+                let front = Rect::from_center_size(center + vec2(-1.0, 1.0), vec2(8.0, 8.0));
+                painter.line_segment([pos2(back.left(), back.top()), pos2(back.right(), back.top())], stroke);
+                painter.line_segment([pos2(back.right(), back.top()), pos2(back.right(), back.bottom())], stroke);
+                painter.rect_stroke(front, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            }
+            1 => {
+                painter.rect_stroke(Rect::from_center_size(center, vec2(10.0, 10.0)), CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            }
+            _ => {
+                painter.line_segment([center + vec2(-half, 0.0), center + vec2(half, 0.0)], stroke);
+            }
+        }
+        if response.clicked() {
+            let command = match index {
+                0 => egui::ViewportCommand::Close,
+                1 => egui::ViewportCommand::Maximized(!maximized),
+                _ => egui::ViewportCommand::Minimized(true),
+            };
+            ui.ctx().send_viewport_cmd(command);
+        }
+    }
+}
+
+/// Without the system frame, the window is resized from its edges and corners.
+pub(super) fn resize_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon, ResizeDirection as D};
+    let (maximized, fullscreen) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
+    if maximized || fullscreen {
+        return;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    let rect = ctx.content_rect();
+    const EDGE: f32 = 5.0;
+    let (left, right, top, bottom) = (pos.x - rect.left() < EDGE, rect.right() - pos.x < EDGE, pos.y - rect.top() < EDGE, rect.bottom() - pos.y < EDGE);
+    let direction = match (left, right, top, bottom) {
+        (true, _, true, _) => D::NorthWest,
+        (_, true, true, _) => D::NorthEast,
+        (true, _, _, true) => D::SouthWest,
+        (_, true, _, true) => D::SouthEast,
+        (true, ..) => D::West,
+        (_, true, ..) => D::East,
+        (_, _, true, _) => D::North,
+        (_, _, _, true) => D::South,
+        _ => return,
+    };
+    let icon = match direction {
+        D::North | D::South => CursorIcon::ResizeVertical,
+        D::East | D::West => CursorIcon::ResizeHorizontal,
+        D::NorthWest | D::SouthEast => CursorIcon::ResizeNwSe,
+        D::NorthEast | D::SouthWest => CursorIcon::ResizeNeSw,
+    };
+    ctx.set_cursor_icon(icon);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
     }
 }

@@ -64,7 +64,10 @@ fn main() -> eframe::Result {
             .with_title("NextIDE")
             .with_app_id("nextide")
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_min_inner_size([900.0, 560.0])
+            // The top bar carries the window buttons and moves the window.
+            .with_decorations(false)
+            .with_resizable(true),
         ..Default::default()
     };
 
