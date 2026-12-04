@@ -308,6 +308,9 @@ pub struct Doc {
     call_opened: Option<usize>,
     /// An item accepted before the server described it: asked for its other edits.
     resolve_after_accept: Option<serde_json::Value>,
+    /// The overload chosen in the completion list for the call just opened: the parameter info
+    /// starts on it.
+    pub preferred_overload: Option<usize>,
     /// Inlay hints, sorted by place, for buffer version `inlay_version`; `inlay_requested` is
     /// the version asked for.
     pub inlay_hints: Vec<Inlay>,
@@ -419,6 +422,7 @@ impl Doc {
             arguments: None,
             call_opened: None,
             resolve_after_accept: None,
+            preferred_overload: None,
             inlay_hints: Vec::new(),
             inlay_version: None,
             inlay_requested: None,
@@ -1263,6 +1267,8 @@ impl Doc {
         let Some(&chosen) = completion.filtered.get(completion.selected) else { return };
         let item = completion.items[chosen].clone();
         let resolved = completion.resolved.get(&chosen).cloned();
+        // The overloads came from the parameter info itself: the same order.
+        self.preferred_overload = (completion.overload.0 == chosen && completion.overloads.get(&chosen).is_some_and(|o| !o.is_empty())).then_some(completion.overload.1);
         let caret = self.sel.head;
         let start = match item.range {
             Some(range) => self.buffer.from_lsp(range.start.line, range.start.character).min(completion.start),

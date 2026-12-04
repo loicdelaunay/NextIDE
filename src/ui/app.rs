@@ -1762,6 +1762,13 @@ impl App {
                     // The overload chosen with Up / Down stays chosen while the call is filled.
                     let chosen = doc.signature.as_ref().and_then(|h| h.chosen.map(|c| (c, h.signatures.len())));
                     doc.signature = lsp::parse_signature_help(&value);
+                    // The overload chosen in the completion list, for the call it opened.
+                    if let (Some(preferred), Some(help)) = (doc.preferred_overload.take(), doc.signature.as_mut()) {
+                        if preferred < help.signatures.len() {
+                            help.active_signature = preferred;
+                            help.chosen = Some(preferred);
+                        }
+                    }
                     if let (Some(help), Some((chosen, count))) = (doc.signature.as_mut(), chosen) {
                         if chosen < help.signatures.len() && help.signatures.len() == count {
                             help.active_signature = chosen;
