@@ -202,6 +202,7 @@ impl App {
         self.quick_open(ui, &th);
         self.show_dialog(ui);
         self.usages_popup_ui(ui, &th);
+        self.update_notice(ui, &th);
         self.snackbar_ui(ui, &th);
         self.automation(ui);
         resize_edges(ui.ctx());
@@ -404,6 +405,20 @@ impl App {
                 let tip = |title: &str, shortcut: String| if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") };
                 if widgets::icon_button(ui, th, icons::SETTINGS, &tip("Settings", self.keymap.label(Command::Settings))).clicked() {
                     self.open_settings(self.settings_tab);
+                }
+                // A new version: the green download button, as in Discord.
+                let update_tip = match &self.update {
+                    super::app::UpdateState::Available(release) => Some(format!("NextIDE {} is available — update now", release.version)),
+                    super::app::UpdateState::Downloading(release, fraction) => Some(format!("Downloading NextIDE {} — {:.0}%", release.version, fraction * 100.0)),
+                    super::app::UpdateState::Ready(release) => Some(format!("NextIDE {} is installed — restart to use it", release.version)),
+                    _ => None,
+                };
+                if let Some(update_tip) = update_tip {
+                    let green = c.success;
+                    let glyph = if matches!(self.update, super::app::UpdateState::Ready(_)) { icons::RESTART_ALT } else { icons::DOWNLOAD };
+                    if widgets::icon_button_tonal(ui, th, glyph, &update_tip, Theme::alpha(green, 0.22), green).clicked() {
+                        self.update_notice_closed = None; // show the notification again
+                    }
                 }
                 let chat_tip = tip("AI chat", self.keymap.label(Command::ToggleChat));
                 let chat = if self.layout.visible(Tool::Chat) {
@@ -1739,6 +1754,82 @@ impl App {
     }
 
     // ----------------------------------------------------------------- snackbar
+
+    /// The notification of a new version in the top right corner: update now (download,
+    /// then restart), or later. Checked at start and every hour.
+    fn update_notice(&mut self, ui: &mut Ui, th: &Theme) {
+        let now = ui.input(|i| i.time);
+        if self.update_checked_at.is_none_or(|at| now - at > 3600.0) && matches!(self.update, super::app::UpdateState::Idle | super::app::UpdateState::Available(_)) {
+            self.check_for_updates(false);
+        }
+        ui.ctx().request_repaint_after_secs(60.0);
+        let c = th.c;
+        let (release, ready, progress) = match &self.update {
+            super::app::UpdateState::Available(release) => (release.clone(), false, None),
+            super::app::UpdateState::Downloading(release, fraction) => (release.clone(), false, Some(*fraction)),
+            super::app::UpdateState::Ready(release) => (release.clone(), true, None),
+            _ => return,
+        };
+        if self.update_notice_closed.as_deref() == Some(release.version.as_str()) {
+            return;
+        }
+        let screen = ui.ctx().content_rect();
+        let width = 340.0;
+        let mut action: Option<&str> = None;
+        egui::Area::new(Id::unique("update-notice")).order(egui::Order::Foreground).fixed_pos(pos2(screen.right() - width - 14.0, screen.top() + 60.0)).show(ui.ctx(), |ui| {
+            widgets::popup_frame(th).inner_margin(Margin::same(14)).show(ui, |ui| {
+                ui.set_width(width - 28.0);
+                ui.horizontal(|ui| {
+                    let (circle, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                    ui.painter().circle_filled(circle.center(), 20.0, Theme::alpha(c.success, 0.2));
+                    ui.painter().text(circle.center(), Align2::CENTER_CENTER, if ready { icons::RESTART_ALT } else { icons::DOWNLOAD }, widgets::icon_font(22.0), c.success);
+                    ui.vertical(|ui| {
+                        let title = if ready { "Update ready" } else if progress.is_some() { "Downloading the update…" } else { "Update available" };
+                        widgets::text(ui, title, egui::FontId::new(15.0, super::theme::medium()), c.on_surface);
+                        let detail = if ready { format!("NextIDE {} is installed. Restart to use it.", release.version) } else { format!("NextIDE {} (you have {}).", release.version, crate::core::update::CURRENT_VERSION) };
+                        widgets::text(ui, detail, widgets::small(), c.on_surface_variant);
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if progress.is_none() && widgets::icon_button(ui, th, icons::CLOSE, "Later").clicked() {
+                            action = Some("later");
+                        }
+                    });
+                });
+                // What is new: the first lines of the release notes.
+                let notes: Vec<&str> = release.notes.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).take(3).collect();
+                if !notes.is_empty() && !ready {
+                    ui.add_space(6.0);
+                    for note in notes {
+                        ui.add(egui::Label::new(egui::RichText::new(note.trim_start_matches(['-', '*', ' '])).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    }
+                }
+                ui.add_space(10.0);
+                match progress {
+                    Some(fraction) => widgets::progress(ui, th, (fraction > 0.0).then_some(fraction), ui.available_width()),
+                    None => {
+                        ui.horizontal(|ui| {
+                            let label = if ready { "Restart now" } else { "Update now" };
+                            let glyph = if ready { icons::RESTART_ALT } else { icons::DOWNLOAD };
+                            let icon = egui::RichText::new(glyph).font(widgets::icon_font(17.0)).color(egui::Color32::WHITE);
+                            let button = egui::Button::new((icon, egui::RichText::new(label).font(widgets::label()).color(egui::Color32::WHITE))).fill(c.success).corner_radius(CornerRadius::same(18)).min_size(vec2(140.0, 34.0));
+                            if ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                action = Some(if ready { "restart" } else { "update" });
+                            }
+                            if widgets::button(ui, th, Btn::Text, None, "Later").clicked() {
+                                action = Some("later");
+                            }
+                        });
+                    }
+                }
+            });
+        });
+        match action {
+            Some("update") => self.install_update(release),
+            Some("restart") => self.restart_into_update(),
+            Some("later") => self.update_notice_closed = Some(release.version.clone()),
+            _ => {}
+        }
+    }
 
     fn snackbar_ui(&mut self, ui: &mut Ui, th: &Theme) {
         let Some(snackbar) = &self.snackbar else { return };

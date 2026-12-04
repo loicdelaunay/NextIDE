@@ -372,6 +372,10 @@ pub struct App {
     pub(super) bottom_height: f32,
     /// Editor tab being dragged to a new position.
     pub(super) tab_drag: Option<usize>,
+    /// When updates were last looked for (every hour), and the version whose notification
+    /// was closed with "Later".
+    pub(super) update_checked_at: Option<f64>,
+    pub(super) update_notice_closed: Option<String>,
     /// Editor splits and editor windows.
     pub(super) editors: super::editorgroups::EditorLayout,
     /// An editor window asked to be docked back (its button or tab menu).
@@ -488,6 +492,8 @@ impl App {
             side_width: db.setting_f32(keys::SIDE_WIDTH, 300.0).clamp(200.0, 700.0),
             bottom_height: db.setting_f32(keys::BOTTOM_HEIGHT, 240.0).clamp(90.0, 900.0),
             tab_drag: None,
+            update_checked_at: None,
+            update_notice_closed: None,
             editors: Default::default(),
             editor_dock_requested: None,
             system_fonts: None,
@@ -2034,10 +2040,11 @@ impl App {
             return;
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        // Automatic checks: at start and every hour (Settings > Updates can turn them off).
+        self.update_checked_at = Some(self.ctx.input(|i| i.time));
         if !manual {
             let enabled = self.db.setting_bool(keys::UPDATE_AUTO_CHECK, true) && self.startup.screenshot.is_none();
-            let last: u64 = self.db.setting(keys::UPDATE_LAST_CHECK).and_then(|v| v.parse().ok()).unwrap_or(0);
-            if !enabled || now.saturating_sub(last) < 6 * 3600 {
+            if !enabled {
                 return;
             }
         }
@@ -2356,9 +2363,10 @@ impl App {
                     self.update = UpdateState::Idle;
                     match result {
                         Ok(Some(release)) => {
-                            let skipped = self.db.setting(keys::UPDATE_SKIPPED).as_deref() == Some(release.version.as_str());
                             self.update = UpdateState::Available(release.clone());
-                            if (manual || !skipped) && self.dialog.is_none() {
+                            // Asked from the settings: the dialog; found by the automatic check:
+                            // a notification in the top right corner, as Discord does.
+                            if manual && self.dialog.is_none() {
                                 self.dialog = Some(Dialog::Update);
                             }
                         }
@@ -2380,7 +2388,6 @@ impl App {
                     match (result, release) {
                         (Ok(()), Some(release)) => {
                             self.update = UpdateState::Ready(release);
-                            self.dialog = Some(Dialog::Update);
                         }
                         (Err(error), release) => {
                             self.update = release.map(UpdateState::Available).unwrap_or_default();
