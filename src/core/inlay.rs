@@ -109,6 +109,8 @@ pub fn merge(mut base: Value, extra: Value) -> Value {
             base
         }
         (Value::Null, extra) => extra,
+        // Nothing to add: the base stays (the settings of servers without inlay options).
+        (_, Value::Null) => base,
         (_, extra) => extra,
     }
 }
@@ -128,5 +130,6 @@ mod tests {
         assert_eq!(InlayOptions::ALL_ON.go()["gopls"]["hints"]["assignVariableTypes"], true);
         let merged = merge(json!({ "python": { "a": 1 }, "x": 1 }), json!({ "python": { "b": 2 } }));
         assert_eq!(merged, json!({ "python": { "a": 1, "b": 2 }, "x": 1 }));
+        assert_eq!(merge(json!({ "css": { "validate": true } }), Value::Null), json!({ "css": { "validate": true } }), "servers without inlay options keep their settings");
     }
 }
