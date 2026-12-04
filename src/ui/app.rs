@@ -1406,7 +1406,19 @@ impl App {
             }
         }
 
+        // Why the language server does not complete here, under the list.
+        let note = match self.server_kind(index) {
+            Some(kind) => match self.server_state(kind).0 {
+                LspState::Ready => None,
+                LspState::Loading | LspState::Starting => Some(format!("Basic completion: {} is still loading the projects", kind.label())),
+                LspState::Off(_) => Some(format!("Basic completion: {} is not running (Settings > SDKs)", kind.label())),
+            },
+            None => None,
+        };
         self.apply_completion(index, items);
+        if let Some(completion) = self.docs.get_mut(index).and_then(|d| d.completion.as_mut()) {
+            completion.note = note;
+        }
     }
 
     pub(super) fn format_doc(&mut self, index: usize, save: bool) {
@@ -1671,6 +1683,13 @@ impl App {
             Pending::Signature { path } => {
                 if let Some(doc) = self.doc_index(&path).map(|i| &mut self.docs[i]) {
                     doc.signature = lsp::parse_signature_help(&value);
+                    // The overload chosen with Up / Down stays chosen while the call is filled.
+                    let chosen = doc.arguments.and_then(|a| a.chosen);
+                    if let (Some(help), Some(chosen)) = (doc.signature.as_mut(), chosen) {
+                        if chosen < help.signatures.len() {
+                            help.active_signature = chosen;
+                        }
+                    }
                 }
             }
             Pending::Definition { path, at } => {

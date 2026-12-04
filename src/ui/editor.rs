@@ -50,6 +50,8 @@ pub struct Completion {
     /// What the server said of each item once asked (signature, documentation), by item.
     pub resolved: HashMap<usize, crate::core::lsp::ResolvedCompletion>,
     requested: std::collections::HashSet<usize>,
+    /// Shown under the list when it does not come from the language server: why.
+    pub note: Option<String>,
 }
 
 static COMPLETION_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -59,6 +61,8 @@ static COMPLETION_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArgumentSession {
     pub open: usize,
+    /// The overload chosen with Up / Down, kept when the server describes the call again.
+    pub chosen: Option<usize>,
 }
 
 /// An inline suggestion ("ghost text") shown after the caret; Tab inserts it.
@@ -1135,7 +1139,7 @@ impl Doc {
             server_rank[index] = rank.min(u16::MAX as usize) as u16;
         }
         let id = COMPLETION_LISTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0, smart, boosts, server_rank, ai_pick, id, resolved: HashMap::new(), requested: Default::default() };
+        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0, smart, boosts, server_rank, ai_pick, id, resolved: HashMap::new(), requested: Default::default(), note: None };
         self.refilter(&mut completion);
         self.completion = (!completion.filtered.is_empty()).then_some(completion);
     }
@@ -2317,7 +2321,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     // A method was completed: its parameters (and overloads) are shown, Tab fills them.
     if let Some(open) = doc.call_opened.take() {
         if open > 0 && doc.buffer.char(open) == Some('(') {
-            doc.arguments = Some(ArgumentSession { open });
+            doc.arguments = Some(ArgumentSession { open, chosen: None });
             if lsp_ready {
                 actions.push(EditorAction::SignatureHelp);
             }
@@ -2512,6 +2516,10 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         let count = help.signatures.len();
                         help.active_signature = if key == Key::ArrowDown { (help.active_signature + 1) % count } else { (help.active_signature + count - 1) % count };
                         help.active_parameter = 0;
+                        let chosen = help.active_signature;
+                        if let Some(session) = &mut doc.arguments {
+                            session.chosen = Some(chosen);
+                        }
                     }
                     continue;
                 }
@@ -2777,7 +2785,7 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
                     let choosing = doc.choosing_overload();
                     let filling = doc.arguments.is_some();
                     if help.signatures.len() > 1 {
-                        let hint = if choosing { "   ↑ ↓ other overloads · Tab fills the arguments" } else if filling { "   Tab: next argument" } else { "" };
+                        let hint = if choosing { "   Up / Down: other overloads · Tab fills the arguments" } else if filling { "   Tab: next argument" } else { "" };
                         widgets::text(ui, format!("{} of {} overloads{hint}", help.active_signature + 1, help.signatures.len()), widgets::small(), c.outline);
                     } else if filling {
                         widgets::text(ui, "Tab fills the arguments, then goes to the next one", widgets::small(), c.outline);
@@ -2834,6 +2842,14 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
                     if response.clicked() {
                         accept = Some(row);
                     }
+                }
+                if let Some(note) = &completion.note {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        widgets::icon(ui, icons::INFO, 13.0, c.outline);
+                        widgets::text(ui, note, widgets::small(), c.outline);
+                    });
                 }
             });
         });
@@ -2940,7 +2956,7 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
                                     rows.push(rect);
                                 }
                                 ui.add_space(4.0);
-                                widgets::text(ui, "  ↑ ↓ choose · Enter applies · Esc closes", widgets::small(), c.outline);
+                                widgets::text(ui, "  Up / Down to choose · Enter applies · Esc closes", widgets::small(), c.outline);
                                 ui.add_space(2.0);
                             }
                         }

@@ -395,6 +395,21 @@ pub fn parse_hover(result: &Value) -> Option<String> {
     (!cleaned.trim().is_empty()).then_some(cleaned)
 }
 
+/// `\(+ 12 overloads\)`, `8\-bit` → `(+ 12 overloads)`, `8-bit`: a backslash before ASCII
+/// punctuation only escapes it.
+fn unescape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|n| n.is_ascii_punctuation()) {
+            out.push(chars.next().unwrap_or('\\'));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn strip_markdown(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -402,7 +417,7 @@ pub fn strip_markdown(text: &str) -> String {
         if trimmed.trim_start().starts_with("```") {
             continue;
         }
-        let mut cleaned = trimmed.replace("&nbsp;", " ").replace("\\.", ".").replace("\\_", "_").replace("\\*", "*").replace("\\<", "<").replace("\\>", ">");
+        let mut cleaned = unescape_markdown(&trimmed.replace("&nbsp;", " "));
         for marker in ["**", "__"] {
             cleaned = cleaned.replace(marker, "");
         }
@@ -1249,6 +1264,17 @@ mod tests {
         assert_eq!(completion_kind_label(items[0].kind), "method");
         assert_eq!(parse_completion(&json!([{ "label": "x" }])).len(), 1);
         assert!(parse_completion(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn resolved_completions_give_signature_documentation_and_edits() {
+        let item = json!({ "label": "Max", "documentation": { "kind": "markdown", "value": "```csharp\nbyte Math.Max(byte val1, byte val2)\n```\n\\(+ 12 overloads\\)  \nReturns the larger of two 8\\-bit unsigned integers\\." },
+            "additionalTextEdits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "using System;\n" }] });
+        let resolved = parse_resolved_completion(&item);
+        assert_eq!(resolved.signature, "byte Math.Max(byte val1, byte val2)");
+        assert_eq!(resolved.documentation, "(+ 12 overloads)\nReturns the larger of two 8-bit unsigned integers.");
+        assert_eq!(resolved.additional_edits.len(), 1);
+        assert_eq!(parse_resolved_completion(&json!({ "label": "x", "detail": "int x" })).signature, "int x");
     }
 
     #[test]
