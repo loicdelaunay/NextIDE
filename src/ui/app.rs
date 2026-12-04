@@ -141,6 +141,8 @@ pub(super) enum Pending {
     ResolveCompletion { path: PathBuf, list: u64, item: usize },
     /// An item accepted before it was described: its edits elsewhere (a `using`).
     AcceptedCompletion { path: PathBuf },
+    /// The overloads of a method of a completion list (`list` names the list).
+    CompletionOverloads { path: PathBuf, list: u64, item: usize },
     Hover { kind: ServerKind, path: PathBuf, at: usize, pinned: bool },
     Signature { path: PathBuf },
     Definition { path: PathBuf, at: usize },
@@ -408,6 +410,8 @@ pub struct App {
     /// When the Problems window was last painted, and which files it lists.
     pub(super) problems_shown_at: f64,
     pub(super) problems_scope: super::panels::ProblemsScope,
+    /// Severities the Problems window shows: 1 errors, 2 warnings, 4 the rest.
+    pub(super) problems_severities: u8,
     /// Editor splits and editor windows.
     pub(super) editors: super::editorgroups::EditorLayout,
     /// An editor window asked to be docked back (its button or tab menu).
@@ -535,6 +539,7 @@ impl App {
             workspace_outdated: true,
             problems_shown_at: f64::NEG_INFINITY,
             problems_scope: super::panels::ProblemsScope::from_id(&db.setting_or(keys::PROBLEMS_SCOPE, "all")),
+            problems_severities: db.setting(keys::PROBLEMS_SEVERITIES).and_then(|v| v.parse().ok()).unwrap_or(7),
             editors: Default::default(),
             editor_dock_requested: None,
             system_fonts: None,
@@ -1358,6 +1363,14 @@ impl App {
                                 self.pending.insert((kind, id), Pending::ResolveCompletion { path: path.clone(), list, item });
                             }
                         }
+                        EditorAction::CompletionOverloads { id: list, item, text, position } => {
+                            // The server describes a call to the method on the text with the
+                            // call written, then gets the real text back.
+                            lsp.sync(&path, &text);
+                            let id = lsp.signature_help(&path, position);
+                            lsp.sync(&path, &doc.buffer.text());
+                            self.pending.insert((kind, id), Pending::CompletionOverloads { path: path.clone(), list, item });
+                        }
                         EditorAction::ResolveAccepted { item } => {
                             let id = lsp.resolve_completion(&item);
                             self.pending.insert((kind, id), Pending::AcceptedCompletion { path });
@@ -1681,6 +1694,12 @@ impl App {
                             if matches!(pending, Pending::Rename | Pending::Format { .. }) {
                                 self.error(error.clone());
                             }
+                            // Overloads not described: the list shows the first one.
+                            if let Pending::CompletionOverloads { path, list, item } = &pending {
+                                if let Some(completion) = self.doc_index(path).and_then(|i| self.docs[i].completion.as_mut()).filter(|c| c.id == *list) {
+                                    completion.overloads.insert(*item, Vec::new());
+                                }
+                            }
                             if let Pending::CodeActions { path, .. } = &pending {
                                 if let Some(actions) = self.doc_index(path).and_then(|i| self.docs[i].code_actions.as_mut()) {
                                     actions.items.get_or_insert_with(Vec::new);
@@ -1723,6 +1742,12 @@ impl App {
             Pending::ResolveCompletion { path, list, item } => {
                 if let Some(completion) = self.doc_index(&path).and_then(|i| self.docs[i].completion.as_mut()).filter(|c| c.id == list) {
                     completion.resolved.insert(item, lsp::parse_resolved_completion(&value));
+                }
+            }
+            Pending::CompletionOverloads { path, list, item } => {
+                let signatures = lsp::parse_signature_help(&value).map(|h| h.signatures).unwrap_or_default();
+                if let Some(completion) = self.doc_index(&path).and_then(|i| self.docs[i].completion.as_mut()).filter(|c| c.id == list) {
+                    completion.overloads.insert(item, signatures);
                 }
             }
             Pending::AcceptedCompletion { path } => {

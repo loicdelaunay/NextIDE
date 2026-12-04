@@ -1306,11 +1306,25 @@ impl App {
             (Some(project), None, Some(owner)) => same_path(owner, &project.path),
             _ => false,
         };
-        let counts = [problems.iter().filter(|p| in_file(p)).count(), problems.iter().filter(|p| in_project(p)).count(), problems.len()];
+        // Severities shown (errors, warnings, the rest), as toggles.
+        let mut severities = self.problems_severities;
+        let severity_bit = |severity: Severity| match severity {
+            Severity::Error => 1u8,
+            Severity::Warning => 2,
+            _ => 4,
+        };
+        let in_scope = |p: &Problem| match self.problems_scope {
+            ProblemsScope::File => in_file(p),
+            ProblemsScope::Project => in_project(p),
+            ProblemsScope::All => true,
+        };
+        let by_severity = [Severity::Error, Severity::Warning, Severity::Info].map(|s| problems.iter().filter(|p| in_scope(p) && severity_bit(p.severity) == severity_bit(s)).count());
+        let shown = |p: &Problem| severities & severity_bit(p.severity) != 0;
+        let counts = [problems.iter().filter(|p| shown(p) && in_file(p)).count(), problems.iter().filter(|p| shown(p) && in_project(p)).count(), problems.iter().filter(|p| shown(p)).count()];
         let file_name = active.and_then(|a| a.file_name()).map(|n| n.to_string_lossy().to_string());
         let mut scope = self.problems_scope;
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(10.0);
             let options = [
                 (ProblemsScope::File, "Current file", file_name.as_ref().map(|n| format!("Problems of {n}")).unwrap_or_else(|| "No file is open".into())),
@@ -1323,6 +1337,14 @@ impl App {
                     scope = value;
                 }
             }
+            ui.add_space(10.0);
+            for ((bit, glyph, label), count) in [(1u8, icons::ERROR, "Errors"), (2, icons::WARNING, "Warnings"), (4, icons::INFO, "Infos")].into_iter().zip(by_severity) {
+                let on = severities & bit != 0;
+                let text = format!("{count}");
+                if widgets::chip(ui, &th, Some(glyph), &text, on).on_hover_text(if on { format!("Hide the {}", label.to_lowercase()) } else { format!("Show the {}", label.to_lowercase()) }).clicked() {
+                    severities ^= bit;
+                }
+            }
         });
         ui.add_space(4.0);
         match scope {
@@ -1330,6 +1352,7 @@ impl App {
             ProblemsScope::Project => problems.retain(|p| in_project(p)),
             ProblemsScope::All => {}
         }
+        problems.retain(|p| severities & severity_bit(p.severity) != 0);
         problems.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
 
         let mut open: Option<(PathBuf, usize, usize, usize)> = None;
@@ -1345,6 +1368,7 @@ impl App {
                 },
                 ProblemsScope::All => "Errors and warnings of every project, from the editor, the language servers and builds, are listed here.".into(),
             };
+            let detail = if severities != 7 { format!("{detail} (Some severities are hidden: see the toggles above.)") } else { detail };
             empty_state(ui, &th, icons::TASK_ALT, "No problems", &detail);
         } else {
             let root = self.solution.as_ref().map(|s| s.root.as_path());
@@ -1392,6 +1416,10 @@ impl App {
                     });
                 }
             });
+        }
+        if severities != self.problems_severities {
+            self.problems_severities = severities;
+            self.db.set_setting(keys::PROBLEMS_SEVERITIES, &severities.to_string());
         }
         if scope != self.problems_scope {
             self.problems_scope = scope;

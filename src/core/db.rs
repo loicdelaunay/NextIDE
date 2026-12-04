@@ -376,6 +376,8 @@ pub mod keys {
     pub const STRUCTURE_SORT: &str = "ui.structure.sort";
     /// Files the Problems window lists: "file", "project" or "all".
     pub const PROBLEMS_SCOPE: &str = "ui.problems.scope";
+    /// Severities the Problems window shows (bits: 1 errors, 2 warnings, 4 infos).
+    pub const PROBLEMS_SEVERITIES: &str = "ui.problems.severities";
     pub const EDITOR_HOVER_DELAY_LAST: &str = "editor.hover.lastDelayMs";
     pub const TEXT_CONTRAST: &str = "text.contrast";
     pub const AI_ENABLED: &str = "ai.enabled";

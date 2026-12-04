@@ -52,6 +52,11 @@ pub struct Completion {
     requested: std::collections::HashSet<usize>,
     /// Shown under the list when it does not come from the language server: why.
     pub note: Option<String>,
+    /// The overloads of methods, asked when the user goes through them (by item), and the
+    /// overload shown for an item (item, index).
+    pub overloads: HashMap<usize, Vec<crate::core::lsp::Signature>>,
+    overloads_requested: std::collections::HashSet<usize>,
+    pub overload: (usize, usize),
 }
 
 static COMPLETION_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -141,6 +146,9 @@ pub enum EditorAction {
     ResolveCompletion { id: u64, items: Vec<(usize, serde_json::Value)> },
     /// An item accepted before it was resolved: the edits it brings elsewhere (a `using`).
     ResolveAccepted { item: serde_json::Value },
+    /// The overloads of a method of the completion list: the parameter info of a call to it,
+    /// asked on the text with the call written (`text`, `position` after its `(`).
+    CompletionOverloads { id: u64, item: usize, text: String, position: LspPosition },
 }
 
 /// What a fix would change, shown beside the menu while it is hovered.
@@ -1073,6 +1081,9 @@ impl Doc {
             Command::DuplicateLine => self.duplicate_line(),
             Command::DeleteLine => self.delete_line(),
             Command::ToggleComment => self.toggle_comment(),
+            // Alt+Up / Alt+Down go through the overloads while the completion list is open.
+            Command::MoveLineUp if self.completion.is_some() => return self.step_completion_overload(false),
+            Command::MoveLineDown if self.completion.is_some() => return self.step_completion_overload(true),
             Command::MoveLineUp => self.move_lines(false),
             Command::MoveLineDown => self.move_lines(true),
             Command::Find => {
@@ -1145,7 +1156,7 @@ impl Doc {
             server_rank[index] = rank.min(u16::MAX as usize) as u16;
         }
         let id = COMPLETION_LISTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0, smart, boosts, server_rank, ai_pick, id, resolved: HashMap::new(), requested: Default::default(), note: None };
+        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0, smart, boosts, server_rank, ai_pick, id, resolved: HashMap::new(), requested: Default::default(), note: None, overloads: HashMap::new(), overloads_requested: Default::default(), overload: (usize::MAX, 0) };
         self.refilter(&mut completion);
         self.completion = (!completion.filtered.is_empty()).then_some(completion);
     }
@@ -1314,6 +1325,36 @@ impl Doc {
             Selection::caret((caret as isize + shift_before_caret).max(0) as usize)
         });
         let _ = before;
+    }
+
+    /// The next (or previous) overload of the method selected in the completion list. The
+    /// overloads are asked the first time (the server describes a call to the method).
+    pub fn step_completion_overload(&mut self, next: bool) -> Option<EditorAction> {
+        let caret = self.sel.head;
+        let completion = self.completion.as_mut()?;
+        let &index = completion.filtered.get(completion.selected)?;
+        let known = completion.overloads.get(&index).map(Vec::len).unwrap_or(0);
+        let total = completion.resolved.get(&index).map(|r| r.overloads).unwrap_or(1).max(known);
+        if total <= 1 {
+            return None;
+        }
+        let current = if completion.overload.0 == index { completion.overload.1 } else { 0 };
+        completion.overload = (index, if next { (current + 1) % total } else { (current + total - 1) % total });
+        if known > 0 || !completion.overloads_requested.insert(index) {
+            return None;
+        }
+        // The text with a call to the method written in place of the word being completed.
+        let item = &completion.items[index];
+        let name: String = item.insert_text.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let name = if name.is_empty() { item.label.trim_end_matches("<>").to_string() } else { name };
+        let start = completion.start.min(caret);
+        let id = completion.id;
+        let before = self.buffer.slice(0..start);
+        let after = self.buffer.slice(caret..self.buffer.len_chars());
+        let opened = format!("{before}{name}(");
+        let line = opened.matches('\n').count();
+        let character = opened.rsplit('\n').next().unwrap_or("").encode_utf16().count();
+        Some(EditorAction::CompletionOverloads { id, item: index, text: format!("{opened}{after}"), position: LspPosition { line, character } })
     }
 
     /// The call just opened is still empty and has overloads to choose from.
@@ -2341,6 +2382,44 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     actions
 }
 
+/// A signature coloured as code, its active parameter (char range) in bold on a light
+/// background.
+fn signature_job(th: &Theme, label: &str, active: Option<(usize, usize)>, language: Language, width: f32) -> LayoutJob {
+    let code = crate::core::docs::Code::new(label, language);
+    let text = code.text.as_str();
+    let mut colors = vec![th.c.on_surface; text.len()];
+    for (range, token) in &code.spans {
+        let end = range.end.min(colors.len());
+        for byte in range.start.min(end)..end {
+            colors[byte] = th.syntax(*token);
+        }
+    }
+    let byte_of = |char_index: usize| text.char_indices().nth(char_index).map(|(i, _)| i).unwrap_or(text.len());
+    let active = active.map(|(a, b)| byte_of(a)..byte_of(b)).filter(|r| r.start < r.end);
+    let style = |byte: usize| (colors[byte], active.as_ref().is_some_and(|r| r.contains(&byte)));
+    let mut job = LayoutJob { wrap: egui::text::TextWrapping { max_width: width, ..Default::default() }, ..Default::default() };
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let mut i = 0;
+    while i < starts.len() {
+        let current = style(starts[i]);
+        let mut j = i + 1;
+        while j < starts.len() && style(starts[j]) == current {
+            j += 1;
+        }
+        let end = starts.get(j).copied().unwrap_or(text.len());
+        let (color, bold) = current;
+        let format = TextFormat {
+            font_id: if bold { FontId::new(12.5, super::theme::mono_bold()) } else { widgets::mono(12.5) },
+            color,
+            background: if bold { Theme::alpha(th.c.primary, 0.18) } else { Color32::TRANSPARENT },
+            ..Default::default()
+        };
+        job.append(&text[starts[i]..end], 0.0, format);
+        i = j;
+    }
+    job
+}
+
 /// The next (or previous) overload of the parameter info, remembered as the user's choice.
 fn step_overload(help: &mut SignatureHelp, next: bool) {
     let count = help.signatures.len().max(1);
@@ -2479,6 +2558,14 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                     if handled {
                         continue;
                     }
+                }
+
+                // Alt+Up / Alt+Down: the overloads of the method selected in the list.
+                if alt && matches!(key, Key::ArrowUp | Key::ArrowDown) && doc.completion.is_some() {
+                    if let Some(action) = doc.step_completion_overload(key == Key::ArrowDown) {
+                        actions.push(action);
+                    }
+                    continue;
                 }
 
                 // The completion list takes navigation keys while it is open.
@@ -2797,21 +2884,8 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
                             widgets::text(ui, format!("{}/{overloads}", help.active_signature + 1), widgets::label_small(), c.primary);
                             ui.add_space(6.0);
                         }
-                        let mut job = LayoutJob::default();
-                        let plain = TextFormat { font_id: widgets::mono(12.5), color: c.on_surface_variant, ..Default::default() };
-                        let active = TextFormat { font_id: FontId::new(12.5, super::theme::mono_bold()), color: c.primary, ..Default::default() };
-                        let chars: Vec<char> = signature.label.chars().collect();
                         let range = signature.parameters.get(help.active_parameter).copied();
-                        match range {
-                            Some((start, end)) if start <= end && end <= chars.len() => {
-                                job.append(&chars[..start].iter().collect::<String>(), 0.0, plain.clone());
-                                job.append(&chars[start..end].iter().collect::<String>(), 0.0, active);
-                                job.append(&chars[end..].iter().collect::<String>(), 0.0, plain);
-                            }
-                            _ => job.append(&signature.label, 0.0, plain),
-                        }
-                        job.wrap.max_width = 600.0;
-                        ui.label(job);
+                        ui.label(signature_job(th, &signature.label, range, doc.language, 600.0));
                     });
                     let hint = match (overloads > 1, choosing, filling) {
                         (true, true, _) => "Up / Down: other overloads · Tab fills the arguments · Esc closes",
@@ -2898,28 +2972,61 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
             actions.push(EditorAction::ResolveCompletion { id: completion.id, items: std::mem::take(&mut to_resolve) });
         }
     }
-    // The documentation of the selected item beside the list, as in Rider.
+    // The documentation of the selected item beside the list, as in Rider: its signature
+    // coloured, its overloads to go through (arrows, Alt+Up / Alt+Down), its documentation.
+    let mut overload_step: Option<bool> = None;
     if let (Some(completion), Some(list)) = (&doc.completion, list_rect) {
         if let Some(&index) = completion.filtered.get(completion.selected) {
             let item = &completion.items[index];
             let resolved = completion.resolved.get(&index);
-            let signature = resolved.map(|r| r.signature.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| item.detail.clone());
-            let documentation = resolved.map(|r| r.documentation.clone()).unwrap_or_default();
+            let fetched = completion.overloads.get(&index).filter(|o| !o.is_empty());
+            let total = resolved.map(|r| r.overloads).unwrap_or(1).max(fetched.map(Vec::len).unwrap_or(0));
+            let shown = if completion.overload.0 == index { completion.overload.1.min(total.saturating_sub(1)) } else { 0 };
+            let loading = shown > 0 && fetched.is_none() && completion.overloads_requested.contains(&index) && !completion.overloads.contains_key(&index);
+            let (signature, documentation) = match fetched.and_then(|o| o.get(shown)) {
+                Some(overload) => (overload.label.clone(), overload.documentation.clone()),
+                None => (
+                    resolved.map(|r| r.signature.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| item.detail.clone()),
+                    resolved.map(|r| r.documentation.clone()).unwrap_or_default(),
+                ),
+            };
             if !signature.is_empty() || !documentation.is_empty() {
-                let width = 420.0;
+                let width = 440.0;
                 let right = list.right() + 6.0 + width <= screen.right() - 4.0;
                 let (at, pivot) = if right { (pos2(list.right() + 6.0, list.top()), Align2::LEFT_TOP) } else { (pos2(list.left() - 6.0, list.top()), Align2::RIGHT_TOP) };
-                egui::Area::new(Id::unique("nextide-completion-doc")).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot).interactable(false).show(ui.ctx(), |ui| {
+                let language = doc.language;
+                egui::Area::new(Id::unique("nextide-completion-doc")).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot).show(ui.ctx(), |ui| {
                     widgets::popup_frame(th).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                         ui.set_max_width(width);
-                        if !signature.is_empty() {
-                            ui.label(egui::RichText::new(&signature).font(widgets::mono(12.5)).color(c.on_surface));
+                        if total > 1 {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if widgets::icon_button_colored(ui, th, icons::KEYBOARD_ARROW_UP, "Previous overload (Alt+Up)", c.primary, 22.0).clicked() {
+                                    overload_step = Some(false);
+                                }
+                                if widgets::icon_button_colored(ui, th, icons::KEYBOARD_ARROW_DOWN, "Next overload (Alt+Down)", c.primary, 22.0).clicked() {
+                                    overload_step = Some(true);
+                                }
+                                widgets::text(ui, format!("{}/{total}", shown + 1), widgets::label_small(), c.primary);
+                                widgets::text(ui, "   Alt+Up / Alt+Down: other overloads", widgets::small(), c.outline);
+                            });
+                            ui.add_space(4.0);
+                        }
+                        if loading {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                widgets::text(ui, "Looking for the other overloads…", widgets::small(), c.on_surface_variant);
+                            });
+                            ui.ctx().request_repaint_after_secs(0.1);
+                        } else if !signature.is_empty() {
+                            let code = crate::core::docs::Code::new(&signature, language);
+                            ui.label(super::hovercard::code_job(th, &code, 12.5, width));
                         }
                         let kind = completion_kind_label(item.kind);
                         if !kind.is_empty() {
                             widgets::text(ui, kind, widgets::small(), c.outline);
                         }
-                        if !documentation.is_empty() {
+                        if !documentation.is_empty() && !loading {
                             ui.add_space(4.0);
                             let text: String = documentation.lines().take(14).collect::<Vec<_>>().join("\n");
                             ui.label(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant));
@@ -2928,6 +3035,12 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
                 });
             }
         }
+    }
+    if let Some(next) = overload_step {
+        if let Some(action) = doc.step_completion_overload(next) {
+            actions.push(action);
+        }
+        doc.request_focus = true;
     }
     if let Some(row) = accept {
         if let Some(completion) = &mut doc.completion {

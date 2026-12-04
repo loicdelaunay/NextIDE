@@ -319,6 +319,8 @@ pub struct ResolvedCompletion {
     pub signature: String,
     pub documentation: String,
     pub additional_edits: Vec<TextEdit>,
+    /// How many overloads the item has, this one included ("(+ 2 overloads)" → 3).
+    pub overloads: usize,
 }
 
 pub fn parse_resolved_completion(item: &Value) -> ResolvedCompletion {
@@ -352,10 +354,29 @@ pub fn parse_resolved_completion(item: &Value) -> ResolvedCompletion {
     if signature.is_empty() {
         signature = detail;
     }
+    // "(+ 2 overloads)" (or "(+ 2 surcharges)", as the server's language says it): counted,
+    // and left out of the text (the list of overloads is browsed instead).
+    let mut overloads = 1;
+    let documentation: Vec<String> = strip_markdown(&prose.join("\n"))
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("(+ ") {
+                let count: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                if let (Ok(count), true) = (count.parse::<usize>(), trimmed.ends_with(')')) {
+                    overloads = count + 1;
+                    return false;
+                }
+            }
+            true
+        })
+        .map(str::to_string)
+        .collect();
     ResolvedCompletion {
         signature,
-        documentation: strip_markdown(&prose.join("\n")),
+        documentation: documentation.join("\n").trim().to_string(),
         additional_edits: parse_text_edits(item.get("additionalTextEdits").unwrap_or(&Value::Null)),
+        overloads,
     }
 }
 
@@ -1275,7 +1296,8 @@ mod tests {
             "additionalTextEdits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "using System;\n" }] });
         let resolved = parse_resolved_completion(&item);
         assert_eq!(resolved.signature, "byte Math.Max(byte val1, byte val2)");
-        assert_eq!(resolved.documentation, "(+ 12 overloads)\nReturns the larger of two 8-bit unsigned integers.");
+        assert_eq!(resolved.documentation, "Returns the larger of two 8-bit unsigned integers.");
+        assert_eq!(resolved.overloads, 13);
         assert_eq!(resolved.additional_edits.len(), 1);
         assert_eq!(parse_resolved_completion(&json!({ "label": "x", "detail": "int x" })).signature, "int x");
     }
