@@ -26,6 +26,7 @@ pub mod media;
 pub mod net;
 pub mod nuget;
 pub mod paths;
+pub mod preview;
 pub mod process;
 pub mod project;
 pub mod sdk;

@@ -77,7 +77,7 @@ impl Toolchain {
             Self::Cpp => &[ServerKind::Clangd],
             Self::Rust => &[ServerKind::RustAnalyzer],
             Self::Go => &[ServerKind::Gopls],
-            Self::Node => &[ServerKind::TypeScript, ServerKind::Json],
+            Self::Node => &[ServerKind::TypeScript, ServerKind::Json, ServerKind::Html, ServerKind::Css],
             Self::Python => &[ServerKind::Pyright],
         }
     }
@@ -105,6 +105,8 @@ pub enum ServerKind {
     TypeScript,
     Pyright,
     Json,
+    Html,
+    Css,
 }
 
 impl ServerKind {
@@ -112,6 +114,8 @@ impl ServerKind {
         match language {
             Language::CSharp => Some(Self::CSharp),
             Language::Json => Some(Self::Json),
+            Language::Html => Some(Self::Html),
+            Language::Css => Some(Self::Css),
             other => Toolchain::for_language(other).map(Toolchain::server),
         }
     }
@@ -125,6 +129,8 @@ impl ServerKind {
             Self::TypeScript => "TypeScript language server",
             Self::Pyright => "Pyright",
             Self::Json => "JSON language server",
+            Self::Html => "HTML language server",
+            Self::Css => "CSS language server",
         }
     }
 
@@ -137,6 +143,8 @@ impl ServerKind {
             Self::TypeScript => "JavaScript/TypeScript",
             Self::Pyright => "Python",
             Self::Json => "JSON",
+            Self::Html => "HTML",
+            Self::Css => "CSS (SCSS, Less)",
         }
     }
 
@@ -146,14 +154,14 @@ impl ServerKind {
             Self::Clangd => Some(Toolchain::Cpp),
             Self::RustAnalyzer => Some(Toolchain::Rust),
             Self::Gopls => Some(Toolchain::Go),
-            Self::TypeScript | Self::Json => Some(Toolchain::Node),
+            Self::TypeScript | Self::Json | Self::Html | Self::Css => Some(Toolchain::Node),
             Self::Pyright => Some(Toolchain::Python),
         }
     }
 
     /// Runs on Node.js (installed with npm).
     pub fn is_npm(self) -> bool {
-        matches!(self, Self::TypeScript | Self::Pyright | Self::Json)
+        matches!(self, Self::TypeScript | Self::Pyright | Self::Json | Self::Html | Self::Css)
     }
 }
 
@@ -197,6 +205,8 @@ impl Component {
             Self::Server(ServerKind::TypeScript) => "typescript-language-server and typescript, installed with npm.",
             Self::Server(ServerKind::Pyright) => "Microsoft's Pyright (types, completion, navigation), installed with npm: it needs Node.js (Settings > SDKs > JavaScript).",
             Self::Server(ServerKind::Json) => "vscode-json-language-server, installed with npm: completion, hover and validation from JSON schemas (package.json, tsconfig, appsettings, launchSettings…).",
+            Self::Server(ServerKind::Html) => "vscode-html-language-server (installed with the JSON one): tags, attributes, CSS and JavaScript inside the page, formatting.",
+            Self::Server(ServerKind::Css) => "vscode-css-language-server (installed with the JSON one): properties, values, colours and validation for CSS, SCSS and Less.",
             Self::Server(ServerKind::CSharp) => "Microsoft's Roslyn language server from nuget.org.",
         }
     }
@@ -215,7 +225,8 @@ impl Component {
             Self::Server(ServerKind::Gopls) => go_bin_dir(paths),
             Self::Server(ServerKind::TypeScript) => paths.tools.join("typescript-language-server"),
             Self::Server(ServerKind::Pyright) => paths.tools.join("pyright"),
-            Self::Server(ServerKind::Json) => paths.tools.join("json-language-server"),
+            // The HTML and CSS servers come in the same npm package as the JSON one.
+            Self::Server(ServerKind::Json | ServerKind::Html | ServerKind::Css) => paths.tools.join("json-language-server"),
             Self::Server(ServerKind::CSharp) => sdk::language_server_dir(paths),
         }
     }
@@ -264,7 +275,12 @@ fn pyright_script(paths: &WorkspacePaths) -> PathBuf {
 }
 
 fn json_server_script(paths: &WorkspacePaths) -> PathBuf {
-    paths.tools.join("json-language-server").join("node_modules").join("vscode-langservers-extracted").join("bin").join("vscode-json-language-server")
+    extracted_server_script(paths, "vscode-json-language-server")
+}
+
+/// A server of the vscode-langservers-extracted package (JSON, HTML, CSS).
+fn extracted_server_script(paths: &WorkspacePaths, name: &str) -> PathBuf {
+    paths.tools.join("json-language-server").join("node_modules").join("vscode-langservers-extracted").join("bin").join(name)
 }
 
 fn go_bin_dir(paths: &WorkspacePaths) -> PathBuf {
@@ -495,6 +511,9 @@ pub fn detect(paths: &WorkspacePaths, toolchain: Toolchain) -> Status {
                 tool("typescript-language-server", &[], &["--version"])
             };
             others.push((ServerKind::Json, npm_script_tool("vscode-json-language-server", &json_server_script(paths), "vscode-langservers-extracted", path_var(&env))));
+            for (kind, name) in [(ServerKind::Html, "vscode-html-language-server"), (ServerKind::Css, "vscode-css-language-server")] {
+                others.push((kind, npm_script_tool(name, &extracted_server_script(paths, name), "vscode-langservers-extracted", path_var(&env))));
+            }
             (tools, server)
         }
         Toolchain::Python => {
@@ -622,8 +641,12 @@ pub fn server_command(paths: &WorkspacePaths, kind: ServerKind, executable: &Pat
         ServerKind::CSharp => None,
         ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--background-index".into(), "--header-insertion=never".into()], init_options: Value::Null }),
         ServerKind::RustAnalyzer | ServerKind::Gopls => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: Value::Null }),
-        ServerKind::Pyright | ServerKind::Json => {
-            let init_options = if kind == ServerKind::Json { serde_json::json!({ "provideFormatter": true }) } else { Value::Null };
+        ServerKind::Pyright | ServerKind::Json | ServerKind::Html | ServerKind::Css => {
+            let init_options = match kind {
+                ServerKind::Json | ServerKind::Css => serde_json::json!({ "provideFormatter": true }),
+                ServerKind::Html => serde_json::json!({ "provideFormatter": true, "embeddedLanguages": { "css": true, "javascript": true } }),
+                _ => Value::Null,
+            };
             let is_script = executable.extension().map(|e| e == "js").unwrap_or(false) || executable.extension().is_none() && executable.starts_with(&paths.tools);
             if is_script {
                 let node = which("node", env.get("PATH").map(String::as_str))?;
@@ -728,6 +751,8 @@ pub fn install(paths: &WorkspacePaths, component: Component, cancel: &CancelToke
         Component::Server(ServerKind::TypeScript) => install_typescript_server(paths, cancel, log),
         Component::Server(ServerKind::Pyright) => install_npm_server(paths, ServerKind::Pyright, &["pyright"], &pyright_script(paths), cancel, log),
         Component::Server(ServerKind::Json) => install_npm_server(paths, ServerKind::Json, &["vscode-langservers-extracted"], &json_server_script(paths), cancel, log),
+        Component::Server(ServerKind::Html) => install_npm_server(paths, ServerKind::Html, &["vscode-langservers-extracted"], &extracted_server_script(paths, "vscode-html-language-server"), cancel, log),
+        Component::Server(ServerKind::Css) => install_npm_server(paths, ServerKind::Css, &["vscode-langservers-extracted"], &extracted_server_script(paths, "vscode-css-language-server"), cancel, log),
         Component::Server(ServerKind::CSharp) => sdk::install_language_server(paths, cancel, progress),
     }
 }
@@ -1037,6 +1062,15 @@ pub fn server_settings(kind: ServerKind, root: &Path, python: Option<&Path>) -> 
                 python["pythonPath"] = Value::String(interpreter.to_string_lossy().to_string());
             }
             serde_json::json!({ "python": python })
+        }
+        ServerKind::Html => serde_json::json!({
+            "html": { "format": { "enable": true, "wrapLineLength": 120 }, "suggest": { "html5": true }, "validate": { "scripts": true, "styles": true }, "hover": { "documentation": true, "references": true }, "autoClosingTags": true },
+            "css": { "validate": true },
+            "javascript": { "validate": { "enable": true } },
+        }),
+        ServerKind::Css => {
+            let lint = serde_json::json!({ "validate": true, "completion": { "triggerPropertyValueCompletion": true, "completePropertyWithSemicolon": true }, "hover": { "documentation": true, "references": true } });
+            serde_json::json!({ "css": lint.clone(), "scss": lint.clone(), "less": lint })
         }
         ServerKind::Json => {
             let schemas: Vec<Value> = JSON_SCHEMAS.iter().map(|(files, url)| serde_json::json!({ "fileMatch": files, "url": url })).collect();

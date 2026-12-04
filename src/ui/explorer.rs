@@ -38,6 +38,8 @@ pub enum ExplorerAction {
     Build(Option<PathBuf>),
     /// Install the dependencies (restore) of a project or of the whole solution.
     InstallDependencies(Option<PathBuf>),
+    /// A web page in the browser, reloading as it is edited.
+    Preview(PathBuf),
 }
 
 /// The explorer's options, as in Rider (its ⋮ menu).
@@ -569,6 +571,9 @@ impl Explorer {
                     }
                     ui.separator();
                     if matches!(row.kind, RowKind::File) {
+                        if Language::from_path(&row.path) == Language::Html && item(ui, icons::OPEN_IN_BROWSER, "Open preview in browser") {
+                            actions.push(ExplorerAction::Preview(row.path.clone()));
+                        }
                         if item(ui, icons::LAUNCH, "Open with the default application") {
                             actions.push(ExplorerAction::OpenWith(row.path.clone(), false));
                         }

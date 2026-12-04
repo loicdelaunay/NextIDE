@@ -230,6 +230,7 @@ impl App {
             OpenAt(path, line, column, length) => self.open_at(&path, line, column, length),
             Build(project) => self.build_project(crate::core::build::BuildAction::Build, project),
             InstallDependencies(project) => self.build_project(crate::core::build::BuildAction::Restore, project),
+            Preview(path) => self.open_preview(&path),
             RunTests(None) => self.run_tests(vec![]),
             RunTests(Some(project)) => {
                 let ids: Vec<String> = self.tests.cases.iter().filter(|c| c.project == project).map(|c| c.id.clone()).collect();

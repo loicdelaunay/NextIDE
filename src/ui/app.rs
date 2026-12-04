@@ -412,6 +412,10 @@ pub struct App {
     pub(super) problems_scope: super::panels::ProblemsScope,
     /// Severities the Problems window shows: 1 errors, 2 warnings, 4 the rest.
     pub(super) problems_severities: u8,
+    /// The live preview of web pages (a local server), and the version of each document it
+    /// was given.
+    pub(super) preview: Option<crate::core::preview::PreviewServer>,
+    pub(super) preview_versions: HashMap<PathBuf, u64>,
     /// Editor splits and editor windows.
     pub(super) editors: super::editorgroups::EditorLayout,
     /// An editor window asked to be docked back (its button or tab menu).
@@ -540,6 +544,8 @@ impl App {
             problems_shown_at: f64::NEG_INFINITY,
             problems_scope: super::panels::ProblemsScope::from_id(&db.setting_or(keys::PROBLEMS_SCOPE, "all")),
             problems_severities: db.setting(keys::PROBLEMS_SEVERITIES).and_then(|v| v.parse().ok()).unwrap_or(7),
+            preview: None,
+            preview_versions: HashMap::new(),
             editors: Default::default(),
             editor_dock_requested: None,
             system_fonts: None,
@@ -1323,6 +1329,11 @@ impl App {
                 EditorAction::ExplainHover => self.explain_hover(index),
                 EditorAction::GotoDefinition { at } => self.go_to_definition(index, at),
                 EditorAction::GotoTypeDefinition { at, name } => self.go_to_type(index, at, name),
+                EditorAction::OpenPreview => {
+                    if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
+                        self.open_preview(&path);
+                    }
+                }
                 EditorAction::OpenLocation { path, line } => {
                     if let Some(doc) = self.docs.get_mut(index) {
                         doc.hover = None;
@@ -2707,6 +2718,7 @@ impl App {
         self.pump_code_vision(now);
         self.pump_inlay_hints(now);
         self.pump_workspace_diagnostics(now);
+        self.pump_preview(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;
         }

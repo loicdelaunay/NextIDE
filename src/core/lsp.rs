@@ -433,6 +433,25 @@ fn unescape_markdown(text: &str) -> String {
     out
 }
 
+/// Markdown images left out (`![Baseline icon](data:…)`), links reduced to their text
+/// (`[MDN Reference](https://…)` → `MDN Reference`).
+fn strip_links(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let image = open > 0 && rest[..open].ends_with('!');
+        let Some(close) = rest[open..].find("](").map(|c| open + c) else { break };
+        let Some(end) = rest[close + 2..].find(')').map(|e| close + 2 + e) else { break };
+        out.push_str(&rest[..if image { open - 1 } else { open }]);
+        if !image {
+            out.push_str(&rest[open + 1..close]);
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn strip_markdown(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -440,7 +459,7 @@ pub fn strip_markdown(text: &str) -> String {
         if trimmed.trim_start().starts_with("```") {
             continue;
         }
-        let mut cleaned = unescape_markdown(&trimmed.replace("&nbsp;", " "));
+        let mut cleaned = unescape_markdown(&strip_links(&trimmed.replace("&nbsp;", " ")));
         for marker in ["**", "__"] {
             cleaned = cleaned.replace(marker, "");
         }
@@ -1302,6 +1321,7 @@ mod tests {
         assert_eq!(resolved.overloads, 13);
         assert_eq!(resolved.additional_edits.len(), 1);
         assert_eq!(parse_resolved_completion(&json!({ "label": "x", "detail": "int x" })).signature, "int x");
+        assert_eq!(strip_markdown("The section element.\n\n![Baseline icon](data:image/svg+xml;base64,PHN2Zz4=) _Widely available_\n\n[MDN Reference](https://developer.mozilla.org/x)"), "The section element.\n\n _Widely available_\n\nMDN Reference");
     }
 
     #[test]

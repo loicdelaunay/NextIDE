@@ -146,6 +146,8 @@ pub enum EditorAction {
     ResolveCompletion { id: u64, items: Vec<(usize, serde_json::Value)> },
     /// An item accepted before it was resolved: the edits it brings elsewhere (a `using`).
     ResolveAccepted { item: serde_json::Value },
+    /// A web page: its live preview in the browser.
+    OpenPreview,
     /// The overloads of a method of the completion list: the parameter info of a call to it,
     /// asked on the text with the call written (`text`, `position` after its `(`).
     CompletionOverloads { id: u64, item: usize, text: String, position: LspPosition },
@@ -1847,6 +1849,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if widgets::menu_item(ui, th, icons::MANAGE_SEARCH, "Find usages", "", csharp) {
                 actions.push(EditorAction::FindReferences { at: doc.sel.head });
+            }
+            if doc.language == Language::Html && widgets::menu_item(ui, th, icons::OPEN_IN_BROWSER, "Open preview in browser", "", true) {
+                actions.push(EditorAction::OpenPreview);
             }
             if widgets::menu_item(ui, th, icons::EDIT_NOTE, "Rename…", "", csharp && !doc.read_only) {
                 actions.push(EditorAction::Rename { at: doc.sel.head });

@@ -1189,6 +1189,8 @@ impl App {
         }
         let read_only = doc.read_only && doc.media.is_none();
         let doc_path = doc.path.clone();
+        let previewable = doc.media.is_none() && doc.language == crate::core::syntax::Language::Html;
+        let mut preview = false;
         Frame::NONE.fill(c.surface).inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1210,8 +1212,19 @@ impl App {
                     ui.add_space(8.0);
                     widgets::badge(ui, "read-only", c.tertiary_container, c.on_tertiary_container);
                 }
+                // A web page: its live preview in the browser.
+                if previewable {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::chip(ui, th, Some(icons::OPEN_IN_BROWSER), "Preview", false).on_hover_text("Open the page in the browser; it reloads as you type").clicked() {
+                            preview = true;
+                        }
+                    });
+                }
             });
         });
+        if preview {
+            self.open_preview(&doc_path);
+        }
 
         if self.docs[active].media.is_some() {
             self.media_view(ui, th, active);

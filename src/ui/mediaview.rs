@@ -61,6 +61,58 @@ fn load_image(ctx: &egui::Context, path: &Path) -> Result<(egui::TextureHandle, 
 
 impl App {
     /// Opens a file with the default application or (Windows) the "Open with" chooser.
+    /// The live preview of a web page in the browser: the folder of the solution (or of the
+    /// page) served on 127.0.0.1, the page reloading as it is edited.
+    pub(super) fn open_preview(&mut self, path: &Path) {
+        let root = self.solution.as_ref().map(|s| s.root.clone()).filter(|r| path.starts_with(r)).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
+        if self.preview.as_ref().is_some_and(|p| !path.starts_with(p.root())) {
+            self.preview = None;
+        }
+        if self.preview.is_none() {
+            match crate::core::preview::PreviewServer::start(&root) {
+                Ok(server) => {
+                    self.preview = Some(server);
+                    self.preview_versions.clear();
+                }
+                Err(error) => {
+                    self.error(error);
+                    return;
+                }
+            }
+        }
+        self.pump_preview(f64::INFINITY);
+        if let Some(url) = self.preview.as_ref().and_then(|p| p.url(path)) {
+            self.ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+            self.toast(format!("Preview at {url}: it reloads as you type."), Some(crate::core::build::Severity::Info));
+        }
+    }
+
+    /// Keeps the preview in step with the editor: the text of modified documents (a moment
+    /// after typing pauses), the disk's once saved or closed.
+    pub(super) fn pump_preview(&mut self, now: f64) {
+        let Some(preview) = &self.preview else { return };
+        for doc in &self.docs {
+            if doc.media.is_some() || !doc.path.starts_with(preview.root()) {
+                continue;
+            }
+            if self.preview_versions.get(&doc.path) == Some(&doc.buffer.version) || now - doc.last_edit_time < 0.25 {
+                continue;
+            }
+            if doc.buffer.is_modified() {
+                preview.set_text(&doc.path, doc.buffer.text());
+            } else {
+                preview.forget(&doc.path);
+                preview.changed();
+            }
+            self.preview_versions.insert(doc.path.clone(), doc.buffer.version);
+        }
+        let closed: Vec<PathBuf> = self.preview_versions.keys().filter(|p| !self.docs.iter().any(|d| &d.path == *p)).cloned().collect();
+        for path in closed {
+            preview.forget(&path);
+            self.preview_versions.remove(&path);
+        }
+    }
+
     pub(super) fn open_with(&mut self, path: &Path, chooser: bool) {
         let result = if chooser { media::open_with_chooser(path).map(|_| ()) } else { media::open_with_default(path) };
         if let Err(error) = result {
