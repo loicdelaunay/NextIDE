@@ -394,6 +394,43 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+/// A piece of text the server shows inside the code (a type, a parameter name).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlayHint {
+    pub position: LspPosition,
+    pub label: String,
+    /// 1 type, 2 parameter (0 when not said).
+    pub kind: u8,
+    pub padding_left: bool,
+    pub padding_right: bool,
+}
+
+pub fn parse_inlay_hints(result: &Value) -> Vec<InlayHint> {
+    result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|hint| {
+            let label = match hint.get("label")? {
+                Value::String(text) => text.clone(),
+                Value::Array(parts) => parts.iter().filter_map(|p| p.get("value").and_then(Value::as_str)).collect(),
+                _ => return None,
+            };
+            let label = label.trim().to_string();
+            if label.is_empty() {
+                return None;
+            }
+            Some(InlayHint {
+                position: parse_position(hint.get("position")?),
+                label,
+                kind: hint.get("kind").and_then(Value::as_u64).unwrap_or(0) as u8,
+                padding_left: hint.get("paddingLeft").and_then(Value::as_bool).unwrap_or(false),
+                padding_right: hint.get("paddingRight").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
 /// One line of an edit preview: ' ' context, '-' removed, '+' added; with its 1-based number
 /// in the old text (removed and context) or the new one (added).
 #[derive(Debug, Clone, PartialEq)]
@@ -551,7 +588,7 @@ struct Shared {
     next_id: AtomicI64,
     /// Settings by section (`python`, `json`…): answers `workspace/configuration`, and is sent
     /// with `workspace/didChangeConfiguration` once initialized.
-    settings: Value,
+    settings: Mutex<Value>,
 }
 
 impl Shared {
@@ -625,7 +662,7 @@ impl LspClient {
             diagnostic_sources: Mutex::new(Vec::new()),
             pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
-            settings: launch.settings.clone(),
+            settings: Mutex::new(launch.settings.clone()),
         });
 
         // Handshake: `initialize` is id 1; everything else waits in the outbox.
@@ -670,6 +707,7 @@ impl LspClient {
                         "references": {},
                         "rename": { "prepareSupport": false },
                         "formatting": {},
+                        "inlayHint": { "dynamicRegistration": false },
                         "codeAction": {
                             "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"] } },
                             "isPreferredSupport": true,
@@ -848,6 +886,17 @@ impl LspClient {
     }
 
     /// Formats the document with the indentation of its `.editorconfig`.
+    /// Inlay hints (types, parameter names) of the whole document.
+    pub fn inlay_hints(&self, path: &Path, lines: usize) -> i64 {
+        self.request("textDocument/inlayHint", json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": { "line": 0, "character": 0 }, "end": { "line": lines, "character": 0 } } }))
+    }
+
+    /// New settings (an option changed): kept for the server's next questions and announced.
+    pub fn change_settings(&self, settings: Value) {
+        *self.shared.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings.clone();
+        self.notify("workspace/didChangeConfiguration", json!({ "settings": settings }));
+    }
+
     pub fn formatting(&self, path: &Path, tab_size: usize, insert_spaces: bool, trim: bool, final_newline: bool) -> i64 {
         let options = json!({ "tabSize": tab_size, "insertSpaces": insert_spaces, "trimTrailingWhitespace": trim, "insertFinalNewline": final_newline });
         self.request("textDocument/formatting", json!({ "textDocument": { "uri": path_to_uri(path) }, "options": options }))
@@ -930,7 +979,8 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                 }
                 "workspace/configuration" => {
                     let items = params.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-                    Value::Array(items.iter().map(|item| setting_section(&shared.settings, item.get("section").and_then(Value::as_str).unwrap_or(""))).collect())
+                    let settings = shared.settings.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    Value::Array(items.iter().map(|item| setting_section(&settings, item.get("section").and_then(Value::as_str).unwrap_or(""))).collect())
                 }
                 "workspace/applyEdit" => {
                     if let Some(edit) = params.get("edit") {
@@ -972,8 +1022,9 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                     }
                 }
                 shared.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-                if !shared.settings.is_null() {
-                    shared.write(&json!({ "jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": { "settings": shared.settings } }));
+                let settings = shared.settings.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if !settings.is_null() {
+                    shared.write(&json!({ "jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": { "settings": settings } }));
                 }
                 if !open_message.is_null() {
                     shared.write(open_message);
@@ -1159,11 +1210,13 @@ mod tests {
             diagnostic_sources: Mutex::new(vec![]),
             pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
-            settings: json!({ "python": { "pythonPath": "/venv/bin/python", "analysis": { "autoSearchPaths": true } } }),
+            settings: Mutex::new(json!({ "python": { "pythonPath": "/venv/bin/python", "analysis": { "autoSearchPaths": true } }, "csharp|inlay_hints": { "csharp_enable_inlay_hints_for_types": "true" } })),
         };
-        assert_eq!(setting_section(&shared.settings, "python.analysis"), json!({ "autoSearchPaths": true }));
-        assert_eq!(setting_section(&shared.settings, "python.pythonPath"), json!("/venv/bin/python"));
-        assert_eq!(setting_section(&shared.settings, "missing.section"), Value::Null);
+        let settings = shared.settings.lock().unwrap().clone();
+        assert_eq!(setting_section(&settings, "python.analysis"), json!({ "autoSearchPaths": true }));
+        assert_eq!(setting_section(&settings, "python.pythonPath"), json!("/venv/bin/python"));
+        assert_eq!(setting_section(&settings, "missing.section"), Value::Null);
+        assert_eq!(setting_section(&settings, "csharp|inlay_hints.csharp_enable_inlay_hints_for_types"), json!("true"));
         let open = json!({ "jsonrpc": "2.0", "method": "solution/open", "params": {} });
 
         // A refused initialize is a stop, with the reason; the queue stays held.

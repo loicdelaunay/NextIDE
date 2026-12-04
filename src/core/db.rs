@@ -363,6 +363,8 @@ pub mod keys {
     pub const EDITOR_CODE_VISION: &str = "editor.codeVision";
     /// What follows an accepted completion: bits of `completion::Options`.
     pub const COMPLETION_SUFFIX: &str = "editor.completion.suffix";
+    /// Inlay hints: bits of `inlay::InlayOptions`.
+    pub const INLAY_HINTS: &str = "editor.inlayHints";
     pub const EDITOR_HOVER_DELAY_LAST: &str = "editor.hover.lastDelayMs";
     pub const TEXT_CONTRAST: &str = "text.contrast";
     pub const AI_ENABLED: &str = "ai.enabled";

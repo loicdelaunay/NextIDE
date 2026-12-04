@@ -163,6 +163,18 @@ pub static CODE_VISION: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Source name of the parser's syntax errors in data files.
 const LOCAL_SYNTAX: &str = "nextide-syntax";
 
+/// Inlay hints (Settings > Features), as `inlay::InlayOptions` bits.
+pub static INLAY_HINTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(63);
+
+/// A hint the server shows inside the code: where (char index), its text (with its padding),
+/// and whether the caret at that place stands after it (parameter names) or before (types).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inlay {
+    pub at: usize,
+    pub text: String,
+    pub caret_after: bool,
+}
+
 /// What follows an accepted completion (Settings > Features), as `completion::Options` bits.
 pub static COMPLETION_SUFFIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(15);
 
@@ -234,6 +246,11 @@ pub struct Doc {
     pub syntax_checked: Option<u64>,
     /// Fixes offered where the context menu was opened.
     pub code_actions: Option<CodeActions>,
+    /// Inlay hints, sorted by place, for buffer version `inlay_version`; `inlay_requested` is
+    /// the version asked for.
+    pub inlay_hints: Vec<Inlay>,
+    pub inlay_version: Option<u64>,
+    pub inlay_requested: Option<u64>,
 
     pub completion: Option<Completion>,
     /// Start of the word for which completion was last requested while typing, so each
@@ -327,6 +344,9 @@ impl Doc {
             diagnostics_pulled_version: None,
             syntax_checked: None,
             code_actions: None,
+            inlay_hints: Vec::new(),
+            inlay_version: None,
+            inlay_requested: None,
             completion: None,
             completion_word: None,
             accepted: None,
@@ -1158,12 +1178,111 @@ impl Metrics {
     }
 }
 
-fn plain_galley(ui: &Ui, text: String, font: &FontId) -> Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(text, font.clone(), Color32::WHITE)
-}
-
 fn column_x(galley: &egui::Galley, column: usize) -> f32 {
     galley.pos_from_cursor(CCursor::new(column)).min.x
+}
+
+/// The inlay hints of a line, while they match the text: (column, text, caret after it).
+fn line_hints(doc: &Doc, line_start: usize, line_len: usize) -> Vec<(usize, String, bool)> {
+    if doc.inlay_version != Some(doc.buffer.version) || doc.inlay_hints.is_empty() || INLAY_HINTS.load(std::sync::atomic::Ordering::Relaxed) & 1 == 0 {
+        return Vec::new();
+    }
+    let first = doc.inlay_hints.partition_point(|h| h.at < line_start);
+    doc.inlay_hints[first..].iter().take_while(|h| h.at <= line_start + line_len).map(|h| (h.at - line_start, h.text.clone(), h.caret_after)).collect()
+}
+
+/// Column of the text → index in the line as drawn (with the hints before it).
+fn to_display(column: usize, hints: &[(usize, String, bool)]) -> usize {
+    column + hints.iter().filter(|(at, _, after)| *at < column || (*at == column && *after)).map(|(_, text, _)| text.chars().count()).sum::<usize>()
+}
+
+/// Index in the line as drawn → column of the text (a place inside a hint goes to the hint's).
+fn from_display(index: usize, hints: &[(usize, String, bool)]) -> usize {
+    let mut offset = 0;
+    for (at, text, _) in hints {
+        let start = at + offset;
+        let length = text.chars().count();
+        if index < start {
+            break;
+        }
+        if index < start + length {
+            return *at;
+        }
+        offset += length;
+    }
+    index.saturating_sub(offset)
+}
+
+/// How hints look: smaller, dimmed, on a light background.
+fn hint_format(font: &FontId, th: &Theme) -> TextFormat {
+    TextFormat {
+        font_id: FontId::new(font.size * 0.86, font.family.clone()),
+        color: Theme::alpha(th.c.on_surface_variant, 0.85),
+        background: Theme::alpha(th.c.on_surface, 0.07),
+        valign: egui::Align::Center,
+        ..Default::default()
+    }
+}
+
+/// A line as drawn: its text coloured by `spans` (byte ranges), with the hints inserted.
+fn line_job(text: &str, hints: &[(usize, String, bool)], spans: &[(Range<usize>, Color32)], base: &TextFormat, hint: &TextFormat) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    // Hints by byte offset in the line.
+    let mut hint_bytes: Vec<(usize, &str)> = Vec::new();
+    for (column, label, _) in hints {
+        let byte = text.char_indices().nth(*column).map(|(b, _)| b).unwrap_or(text.len());
+        hint_bytes.push((byte, label.as_str()));
+    }
+    let mut next = 0;
+    let mut append = |job: &mut LayoutJob, from: usize, to: usize, format: &TextFormat| {
+        let mut start = from;
+        while next < hint_bytes.len() && hint_bytes[next].0 < to {
+            let at = hint_bytes[next].0.max(start);
+            if at > start {
+                job.append(&text[start..at], 0.0, format.clone());
+                start = at;
+            }
+            job.append(hint_bytes[next].1, 0.0, hint.clone());
+            next += 1;
+        }
+        if to > start {
+            job.append(&text[start..to], 0.0, format.clone());
+        }
+    };
+    let mut cursor = 0;
+    for (range, color) in spans {
+        let (start, end) = (range.start.min(text.len()), range.end.min(text.len()));
+        if start > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(start) {
+            append(&mut job, cursor, start, base);
+            cursor = start;
+        }
+        if end > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(end) {
+            append(&mut job, cursor, end, &TextFormat { color: *color, ..base.clone() });
+            cursor = end;
+        }
+    }
+    if cursor < text.len() && text.is_char_boundary(cursor) {
+        append(&mut job, cursor, text.len(), base);
+    }
+    // Hints at the end of the line.
+    while next < hint_bytes.len() {
+        job.append(hint_bytes[next].1, 0.0, hint.clone());
+        next += 1;
+    }
+    if job.sections.is_empty() {
+        job.append("", 0.0, base.clone());
+    }
+    job
+}
+
+/// The galley of a line as drawn (for hit tests), and its hints.
+fn display_galley(ui: &Ui, doc: &Doc, line: usize, font: &FontId, th: &Theme) -> (Arc<egui::Galley>, Vec<(usize, String, bool)>) {
+    let text = doc.buffer.line(line);
+    let line_start = doc.buffer.rope.line_to_char(line);
+    let hints = line_hints(doc, line_start, text.chars().count());
+    let base = TextFormat { font_id: font.clone(), color: Color32::WHITE, ..Default::default() };
+    let galley = ui.painter().layout_job(line_job(&text, &hints, &[], &base, &hint_format(font, th)));
+    (galley, hints)
 }
 
 /// Shows the editor for `doc` in the remaining space of `ui`.
@@ -1223,8 +1342,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         // ---------------------------------------------------------- pointer
         let hit = |doc: &Doc, pos: Pos2| -> usize {
             let line = m.line_at(pos.y - m.origin.y, doc.buffer.line_count()).min(doc.buffer.line_count().saturating_sub(1));
-            let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
-            let column = galley.cursor_from_pos(vec2(pos.x - m.text_left(), 0.0)).index.0;
+            let (galley, hints) = display_galley(ui, doc, line, &m.font, th);
+            let column = from_display(galley.cursor_from_pos(vec2(pos.x - m.text_left(), 0.0)).index.0, &hints);
             doc.buffer.char_at(line, column)
         };
         // A Code Vision band is above the text of its line: no word under the pointer there.
@@ -1438,7 +1557,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let on_text = pos.x >= m.text_left() && !word.is_empty() && !in_lens(doc, pos) && {
                 // The pointer must be on the word itself, not in the blank after a line's end.
                 let line = doc.buffer.rope.char_to_line(word.start.min(doc.buffer.rope.len_chars()));
-                let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
+                let (galley, _) = display_galley(ui, doc, line, &m.font, th);
                 pos.x <= m.text_left() + galley.size().x + 2.0
             };
             if doc.hover_suppressed.as_ref().is_some_and(|w| *w != word || !on_text) {
@@ -1457,9 +1576,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                     let requested = same_word && doc.hover_probe.as_ref().map(|p| p.requested).unwrap_or(false);
                     let line = doc.buffer.rope.char_to_line(word.start.min(doc.buffer.rope.len_chars()));
                     let line_start = doc.buffer.rope.line_to_char(line);
-                    let galley = plain_galley(ui, doc.buffer.line(line), &m.font);
-                    let left = m.text_left() + column_x(&galley, word.start - line_start);
-                    let right = m.text_left() + column_x(&galley, word.end - line_start);
+                    let (galley, hints) = display_galley(ui, doc, line, &m.font, th);
+                    let left = m.text_left() + column_x(&galley, to_display(word.start - line_start, &hints));
+                    let right = m.text_left() + column_x(&galley, to_display(word.end - line_start, &hints));
                     let word_rect = Rect::from_min_max(pos2(left, m.line_top(line)), pos2(right, m.line_top(line) + m.row_height));
                     doc.hover_probe = Some(HoverProbe { word: word.clone(), since: now, pos, requested, word_rect });
                 }
@@ -1564,6 +1683,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         let rope = &doc.buffer.rope;
         let find_matches: &[Range<usize>] = doc.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
         let base_format = TextFormat { font_id: font.clone(), color: c.on_surface, ..Default::default() };
+        let inlay_format = hint_format(&font, th);
         let show_ghost = doc.ghost_visible() && doc.completion.is_none();
         let ghost_text = if show_ghost { doc.ghost.as_ref().map(|g| g.text.clone()).unwrap_or_default() } else { String::new() };
         let mut caret_rect = None;
@@ -1582,30 +1702,19 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 painter.rect_filled(Rect::from_min_size(pos2(clip.left(), top), vec2(clip.width(), row_height)), 0.0, Theme::alpha(c.on_surface, 0.045));
             }
 
-            // Highlighted text.
-            let mut job = LayoutJob::default();
-            let mut cursor = 0usize; // byte offset inside the line
+            // Highlighted text, with the inlay hints of the line.
             while span_index < spans.len() && spans[span_index].0.end <= line_start_byte {
                 span_index += 1;
             }
+            let mut colored: Vec<(Range<usize>, Color32)> = Vec::new();
             let mut index = span_index;
             while index < spans.len() && spans[index].0.start < line_end_byte {
                 let (range, token) = &spans[index];
-                let start = range.start.max(line_start_byte) - line_start_byte;
-                let end = range.end.min(line_end_byte) - line_start_byte;
-                if start > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(start) {
-                    job.append(&text[cursor..start], 0.0, base_format.clone());
-                    cursor = start;
-                }
-                if end > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(end) {
-                    job.append(&text[cursor..end], 0.0, TextFormat { color: th.syntax(*token), ..base_format.clone() });
-                    cursor = end;
-                }
+                colored.push((range.start.max(line_start_byte) - line_start_byte..range.end.min(line_end_byte) - line_start_byte, th.syntax(*token)));
                 index += 1;
             }
-            if cursor < text.len() && text.is_char_boundary(cursor) {
-                job.append(&text[cursor..], 0.0, base_format.clone());
-            }
+            let hints = line_hints(doc, line_start_char, line_len);
+            let job = line_job(&text, &hints, &colored, &base_format, &inlay_format);
             let galley = painter.layout_job(job);
             let x0 = m.text_left();
             let text_y = top + (row_height - galley.size().y.max(1.0)) / 2.0;
@@ -1618,8 +1727,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 if start > end || range.end < line_range.start || range.start > line_range.end {
                     return;
                 }
-                let left = x0 + column_x(&galley, start - line_range.start);
-                let mut right = x0 + column_x(&galley, end - line_range.start);
+                let left = x0 + column_x(&galley, to_display(start - line_range.start, &hints));
+                let mut right = x0 + column_x(&galley, to_display(end - line_range.start, &hints));
                 if extend && range.end > line_range.end {
                     right += char_width * 0.6; // the line break is part of the selection
                 }
@@ -1638,7 +1747,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             // the line to the right; further lines are drawn in a box under the caret line.
             let ghost_first = (line == caret_line && show_ghost).then(|| ghost_text.split('\n').next().unwrap_or("").to_string()).filter(|g| !g.is_empty());
             if let Some(first) = ghost_first {
-                let caret_x = x0 + column_x(&galley, caret_column.min(line_len));
+                let caret_x = x0 + column_x(&galley, to_display(caret_column.min(line_len), &hints));
                 let mut ghost_job = LayoutJob::default();
                 ghost_job.append(&first, 0.0, TextFormat { font_id: font.clone(), color: Theme::alpha(c.on_surface_variant, 0.75), italics: true, ..Default::default() });
                 let ghost_galley = painter.layout_job(ghost_job);
@@ -1653,8 +1762,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
 
             // Ctrl+hover link.
             if let Some(link) = link_word.as_ref().filter(|r| r.start >= line_range.start && r.end <= line_range.end) {
-                let left = x0 + column_x(&galley, link.start - line_range.start);
-                let right = x0 + column_x(&galley, link.end - line_range.start);
+                let left = x0 + column_x(&galley, to_display(link.start - line_range.start, &hints));
+                let right = x0 + column_x(&galley, to_display(link.end - line_range.start, &hints));
                 let y = text_y + galley.size().y - 1.0;
                 painter.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.2, c.primary));
             }
@@ -1663,13 +1772,13 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             for diagnostic in doc.diagnostics.iter().filter(|d| d.range.start <= line_range.end && d.range.end >= line_range.start) {
                 let start = diagnostic.range.start.max(line_range.start) - line_range.start;
                 let end = (diagnostic.range.end.min(line_range.end) - line_range.start).max(start);
-                let left = x0 + column_x(&galley, start);
-                let right = (x0 + column_x(&galley, end)).max(left + char_width);
+                let left = x0 + column_x(&galley, to_display(start, &hints));
+                let right = (x0 + column_x(&galley, to_display(end, &hints))).max(left + char_width);
                 squiggle(&painter, left, right, top + row_height - 2.5, th.severity(diagnostic.severity));
             }
 
             if line == caret_line {
-                let x = x0 + column_x(&galley, caret_column.min(line_len));
+                let x = x0 + column_x(&galley, to_display(caret_column.min(line_len), &hints));
                 caret_rect = Some(Rect::from_min_size(pos2(x - 1.0, top + 1.0), vec2(2.0, row_height - 2.0)));
             }
         }

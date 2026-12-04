@@ -19,11 +19,13 @@ pub struct LangServer {
     pub failed: bool,
     /// The last lines it logged, shown when it stops unexpectedly.
     recent: VecDeque<String>,
+    /// Its settings without the inlay hint options (added to them when those change).
+    pub base_settings: serde_json::Value,
 }
 
 impl LangServer {
     fn off(reason: String) -> Self {
-        Self { client: None, state: LspState::Off(reason), status: String::new(), failed: false, recent: VecDeque::new() }
+        Self { client: None, state: LspState::Off(reason), status: String::new(), failed: false, recent: VecDeque::new(), base_settings: serde_json::Value::Null }
     }
 }
 
@@ -162,12 +164,14 @@ impl App {
         let env = toolchain::environment(&self.paths);
         let ctx = self.ctx.clone();
         let python = self.toolchains.get(&Toolchain::Python).and_then(|s| s.python()).and_then(|t| t.path.clone());
-        let settings = toolchain::server_settings(kind, outermost.first().unwrap_or(&root), python.as_deref());
+        let base_settings = toolchain::server_settings(kind, outermost.first().unwrap_or(&root), python.as_deref());
+        let settings = Self::with_inlay_settings(kind, base_settings.clone());
         let launch = LspLaunch { program: &command.program, args: &command.args, env: &env, root: &root, folders: &outermost, workspace: lsp::Workspace::Folders, init_options: &command.init_options, settings: &settings };
         match LspClient::start(launch, move || ctx.request_repaint()) {
             Ok(client) => {
                 let mut server = LangServer::off(String::new());
                 server.client = Some(client);
+                server.base_settings = base_settings;
                 server.state = LspState::Starting;
                 server.status = format!("Starting {}…", kind.label());
                 self.servers.insert(kind, server);
@@ -181,6 +185,35 @@ impl App {
                 server.failed = true;
                 self.servers.insert(kind, server);
             }
+        }
+    }
+
+    /// A server's settings with the inlay hint options of Settings > Features.
+    pub(super) fn with_inlay_settings(kind: ServerKind, base: serde_json::Value) -> serde_json::Value {
+        let options = crate::core::inlay::InlayOptions::from_bits(super::editor::INLAY_HINTS.load(std::sync::atomic::Ordering::Relaxed));
+        let extra = match kind {
+            ServerKind::CSharp => options.csharp(),
+            ServerKind::TypeScript => options.typescript(),
+            ServerKind::Gopls => options.go(),
+            _ => serde_json::Value::Null,
+        };
+        crate::core::inlay::merge(base, extra)
+    }
+
+    /// The inlay hint options changed: every server is told, and the hints asked again.
+    pub(super) fn inlay_options_changed(&mut self) {
+        if let Some(client) = &self.lsp {
+            client.change_settings(Self::with_inlay_settings(ServerKind::CSharp, serde_json::Value::Null));
+        }
+        for (kind, server) in &self.servers {
+            if let Some(client) = &server.client {
+                client.change_settings(Self::with_inlay_settings(*kind, server.base_settings.clone()));
+            }
+        }
+        for doc in &mut self.docs {
+            doc.inlay_requested = None;
+            doc.inlay_version = None;
+            doc.inlay_hints.clear();
         }
     }
 

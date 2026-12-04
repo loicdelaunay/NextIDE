@@ -17,6 +17,7 @@ pub mod dotnetdocs;
 pub mod editorconfig;
 pub mod fonts;
 pub mod index;
+pub mod inlay;
 pub mod keywords;
 pub mod lsp;
 pub mod media;

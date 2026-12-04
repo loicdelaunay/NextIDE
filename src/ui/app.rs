@@ -141,6 +141,7 @@ pub(super) enum Pending {
     CodeActions { path: PathBuf, version: u64, at: usize },
     ResolveCodeAction { kind: ServerKind, title: String },
     PreviewCodeAction { path: PathBuf, title: String },
+    InlayHints { path: PathBuf, version: u64 },
     Command,
 }
 
@@ -421,6 +422,8 @@ impl App {
         let load_font = |key: &str| db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
+        let inlay = db.setting(keys::INLAY_HINTS).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::inlay::InlayOptions::ALL_ON.to_bits());
+        super::editor::INLAY_HINTS.store(inlay, std::sync::atomic::Ordering::Relaxed);
         let suffix = db.setting(keys::COMPLETION_SUFFIX).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::completion::Options::ALL_ON.to_bits());
         super::editor::COMPLETION_SUFFIX.store(suffix, std::sync::atomic::Ordering::Relaxed);
         super::editor::HOVER_DELAY_MS.store(db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600), std::sync::atomic::Ordering::Relaxed);
@@ -1089,7 +1092,7 @@ impl App {
             root: &solution.root,
             folders: &[],
             init_options: &serde_json::Value::Null,
-            settings: &serde_json::Value::Null,
+            settings: &Self::with_inlay_settings(ServerKind::CSharp, serde_json::Value::Null),
             workspace: if is_solution_file { lsp::Workspace::Solution(&solution.path) } else { lsp::Workspace::Projects(&projects) },
         };
         match LspClient::start(launch, move || ctx.request_repaint()) {
@@ -1385,6 +1388,32 @@ impl App {
         self.pending.insert((kind, id), Pending::Rename);
     }
 
+    /// Inlay hints of the files on screen (the active tab of each group), once typing pauses.
+    fn pump_inlay_hints(&mut self, now: f64) {
+        if super::editor::INLAY_HINTS.load(std::sync::atomic::Ordering::Relaxed) & 1 == 0 {
+            return;
+        }
+        let shown: Vec<PathBuf> = self.editors.groups.iter().filter_map(|g| g.active.clone()).collect();
+        for path in shown {
+            let Some(index) = self.doc_index(&path) else { continue };
+            let doc = &self.docs[index];
+            let version = doc.buffer.version;
+            if doc.media.is_some() || doc.inlay_requested == Some(version) {
+                continue;
+            }
+            if now - doc.last_edit_time < 0.5 {
+                self.ctx.request_repaint_after_secs(0.3);
+                continue;
+            }
+            let Some(kind) = self.server_kind(index).filter(|k| self.server_ready(*k)) else { continue };
+            self.sync_doc(index);
+            let (Some(client), Some(doc)) = (self.client(kind), self.docs.get(index)) else { continue };
+            let id = client.inlay_hints(&doc.path, doc.buffer.line_count());
+            self.pending.insert((kind, id), Pending::InlayHints { path: doc.path.clone(), version });
+            self.docs[index].inlay_requested = Some(version);
+        }
+    }
+
     /// Fixes and refactorings at `at` (the problems of its line go with the request).
     pub(super) fn request_code_actions(&mut self, index: usize, at: usize) {
         self.sync_doc(index);
@@ -1564,6 +1593,24 @@ impl App {
             }
             Pending::ResolveCodeAction { kind, title } => self.run_code_action(kind, &value, &title),
             Pending::PreviewCodeAction { path, title } => self.store_code_preview(&path, &title, &value),
+            Pending::InlayHints { path, version } => {
+                if let Some(index) = self.doc_index(&path) {
+                    let doc = &mut self.docs[index];
+                    if doc.buffer.version == version {
+                        let mut hints: Vec<super::editor::Inlay> = lsp::parse_inlay_hints(&value)
+                            .into_iter()
+                            .map(|h| super::editor::Inlay {
+                                at: doc.buffer.from_lsp(h.position.line, h.position.character),
+                                text: format!("{}{}{}", if h.padding_left { " " } else { "" }, h.label, if h.padding_right { " " } else { "" }),
+                                caret_after: h.kind == 2 || h.padding_right,
+                            })
+                            .collect();
+                        hints.sort_by_key(|h| h.at);
+                        doc.inlay_hints = hints;
+                        doc.inlay_version = Some(version);
+                    }
+                }
+            }
             Pending::Command => {}
         }
     }
@@ -2355,6 +2402,7 @@ impl App {
         self.pump_documents(now);
         self.pump_ai(now);
         self.pump_code_vision(now);
+        self.pump_inlay_hints(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;
         }

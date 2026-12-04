@@ -811,6 +811,40 @@ impl App {
                 super::editor::COMPLETION_SUFFIX.store(options.to_bits(), Ordering::Relaxed);
                 self.db.set_setting(keys::COMPLETION_SUFFIX, &options.to_bits().to_string());
             }
+
+            // Inlay hints, as in Rider.
+            use crate::core::inlay::InlayOptions;
+            ui.add_space(14.0);
+            widgets::text(ui, "Inlay hints", egui::FontId::new(14.0, super::theme::medium()), c.primary);
+            ui.add(egui::Label::new(egui::RichText::new("Types and parameter names shown inside the code by the language server (C#, TypeScript, Go, Rust, C/C++), dimmed. They are not part of the file.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add_space(8.0);
+            let before = InlayOptions::from_bits(super::editor::INLAY_HINTS.load(Ordering::Relaxed));
+            let mut inlay = before;
+            setting_row(ui, "Show inlay hints", "All of them at once; the kinds below can be chosen one by one.", &mut |ui| {
+                widgets::switch(ui, th, &mut inlay.enabled);
+            });
+            ui.add_enabled_ui(inlay.enabled, |ui| {
+                setting_row(ui, "Types of implicit variables", "var days ▸ var days: int, and the types of deconstructions, foreach and collection expressions.", &mut |ui| {
+                    widgets::switch(ui, th, &mut inlay.types);
+                });
+                setting_row(ui, "Types of lambda parameters", "(x, y) => … ▸ (int x, string y) => …, and the return types of functions (TypeScript).", &mut |ui| {
+                    widgets::switch(ui, th, &mut inlay.lambda_types);
+                });
+                setting_row(ui, "Type of new()", "Customer c = new() ▸ new Customer().", &mut |ui| {
+                    widgets::switch(ui, th, &mut inlay.object_creation);
+                });
+                setting_row(ui, "Parameter names", "Send(\"hi\", true) ▸ Send(text: \"hi\", urgent: true): literals, new objects, indexers and other arguments.", &mut |ui| {
+                    widgets::switch(ui, th, &mut inlay.parameters);
+                });
+                setting_row(ui, "Hide obvious parameter names", "Not when the argument has the parameter's name (Send(text)) or the method says it (SetName(\"x\")).", &mut |ui| {
+                    widgets::switch(ui, th, &mut inlay.hide_redundant);
+                });
+            });
+            if inlay != before {
+                super::editor::INLAY_HINTS.store(inlay.to_bits(), Ordering::Relaxed);
+                self.db.set_setting(keys::INLAY_HINTS, &inlay.to_bits().to_string());
+                self.inlay_options_changed();
+            }
             ui.add_space(4.0);
         }
         if page == SettingsTab::Keyboard {
