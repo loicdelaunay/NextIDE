@@ -365,6 +365,11 @@ pub mod keys {
     pub const COMPLETION_SUFFIX: &str = "editor.completion.suffix";
     /// Inlay hints: bits of `inlay::InlayOptions`.
     pub const INLAY_HINTS: &str = "editor.inlayHints";
+    /// The explorer's options: bits of `ExplorerOptions`.
+    pub const EXPLORER_OPTIONS: &str = "ui.explorer.options";
+    /// Height of the structure under the explorer, and its order (by name or as in the file).
+    pub const STRUCTURE_HEIGHT: &str = "ui.structure.height";
+    pub const STRUCTURE_SORT: &str = "ui.structure.sort";
     /// Files the Problems window lists: "file", "project" or "all".
     pub const PROBLEMS_SCOPE: &str = "ui.problems.scope";
     pub const EDITOR_HOVER_DELAY_LAST: &str = "editor.hover.lastDelayMs";

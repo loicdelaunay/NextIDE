@@ -5,6 +5,7 @@ use super::theme::Theme;
 use super::widgets;
 use crate::core::paths::is_ignored_dir;
 use crate::core::project::{Project, ProjectKind, Solution, SolutionSource};
+use crate::core::syntax::{Language, Symbol, SymbolKind};
 use crate::core::toolchain::Toolchain;
 use egui::{Align2, Color32, Sense, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,43 @@ pub enum ExplorerAction {
     DragOut(PathBuf),
     /// The unit tests of a project (its file) or, `None`, of the whole solution.
     RunTests(Option<PathBuf>),
+    /// A member shown under its file: 1-based line, 0-based column, length of the name.
+    OpenAt(PathBuf, usize, usize, usize),
+}
+
+/// The explorer's options, as in Rider (its ⋮ menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplorerOptions {
+    /// The tree follows the file shown in the editor.
+    pub always_select_opened: bool,
+    /// A click opens a file (else a double click does).
+    pub single_click: bool,
+    /// Files list their types and members.
+    pub show_members: bool,
+    /// Build output, hidden folders… are listed too.
+    pub show_all_files: bool,
+    pub folders_first: bool,
+    /// The structure of the current file under the tree.
+    pub structure: bool,
+}
+
+impl ExplorerOptions {
+    pub const DEFAULT: ExplorerOptions = ExplorerOptions { always_select_opened: false, single_click: true, show_members: false, show_all_files: false, folders_first: true, structure: true };
+
+    pub fn to_bits(self) -> u8 {
+        [self.always_select_opened, self.single_click, self.show_members, self.show_all_files, self.folders_first, self.structure].iter().enumerate().map(|(i, on)| u8::from(*on) << i).sum()
+    }
+
+    pub fn from_bits(bits: u8) -> Self {
+        let on = |i: u8| bits & (1 << i) != 0;
+        ExplorerOptions { always_select_opened: on(0), single_click: on(1), show_members: on(2), show_all_files: on(3), folders_first: on(4), structure: on(5) }
+    }
+}
+
+impl Default for ExplorerOptions {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 #[derive(Clone)]
@@ -47,6 +85,8 @@ enum RowKind {
     Project(usize),
     Dir,
     File,
+    /// A type or member of the file `path` (Show members).
+    Member { kind: SymbolKind, line: usize, column: usize },
 }
 
 struct Row {
@@ -54,6 +94,8 @@ struct Row {
     depth: usize,
     kind: RowKind,
     label: String,
+    /// Shown dimmed after the label (a member's parameters and type).
+    detail: String,
     path: PathBuf,
     expandable: bool,
     expanded: bool,
@@ -64,7 +106,12 @@ pub struct Explorer {
     solution: Option<Arc<Solution>>,
     expanded: HashSet<String>,
     listings: HashMap<PathBuf, Arc<Vec<Entry>>>,
+    /// Members of files, with the file's modification time when read.
+    members: HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<Vec<(Symbol, String)>>)>,
     pub selected: Option<PathBuf>,
+    pub options: ExplorerOptions,
+    /// Scroll the selected row into view on the next frame.
+    pub scroll_to_selected: bool,
 }
 
 pub fn project_icon(kind: ProjectKind) -> &'static str {
@@ -108,6 +155,10 @@ impl Explorer {
         explorer
     }
 
+    pub fn with_options(options: ExplorerOptions) -> Self {
+        Self { options, ..Default::default() }
+    }
+
     pub fn set_solution(&mut self, solution: &Arc<Solution>) {
         self.solution = Some(solution.clone());
         self.refresh();
@@ -116,11 +167,31 @@ impl Explorer {
     /// Forgets cached directory listings; they are re-read lazily.
     pub fn refresh(&mut self) {
         self.listings.clear();
+        self.members.clear();
     }
 
-    /// Expands the tree down to `path` and selects it.
-    pub fn reveal(&mut self, path: &Path) {
-        let Some(solution) = &self.solution else { return };
+    /// Folds everything but the solution itself (Rider's "Collapse All").
+    pub fn collapse_all(&mut self) {
+        self.expanded.retain(|key| key == "sln");
+    }
+
+    /// Types and members of a code file (read again when the file changed).
+    fn members_of(&mut self, path: &Path) -> Arc<Vec<(Symbol, String)>> {
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if let Some((when, members)) = self.members.get(path) {
+            if *when == modified {
+                return members.clone();
+            }
+        }
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let members = Arc::new(crate::core::syntax::extract_symbols_with_details(Language::from_path(path), &text));
+        self.members.insert(path.to_path_buf(), (modified, members.clone()));
+        members
+    }
+
+    /// Expands the tree down to `path` and selects it. False while no solution is shown.
+    pub fn reveal(&mut self, path: &Path) -> bool {
+        let Some(solution) = &self.solution else { return false };
         if let Some(project) = solution.project_for_file(path) {
             self.expanded.insert(format!("proj:{}", project.path.display()));
             let mut dir = path.parent();
@@ -133,6 +204,7 @@ impl Explorer {
             }
         }
         self.selected = Some(path.to_path_buf());
+        true
     }
 
     fn listing(&mut self, dir: &Path) -> Arc<Vec<Entry>> {
@@ -146,13 +218,14 @@ impl Explorer {
             .filter_map(|entry| {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let is_dir = entry.file_type().ok()?.is_dir();
-                if is_dir && (is_ignored_dir(&name) || name.starts_with('.')) {
+                if is_dir && !self.options.show_all_files && (is_ignored_dir(&name) || name.starts_with('.')) {
                     return None;
                 }
-                (name != ".DS_Store").then(|| Entry { path: entry.path(), name, is_dir })
+                (name != ".DS_Store" && name != ".git").then(|| Entry { path: entry.path(), name, is_dir })
             })
             .collect();
-        entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        let folders_first = self.options.folders_first;
+        entries.sort_by(|a, b| (if folders_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal }).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         let entries = Arc::new(entries);
         self.listings.insert(dir.to_path_buf(), entries.clone());
         entries
@@ -164,18 +237,33 @@ impl Explorer {
                 continue;
             }
             let key = format!("dir:{}", entry.path.display());
-            let expanded = entry.is_dir && self.expanded.contains(&key);
+            let with_members = !entry.is_dir && self.options.show_members && has_members(&entry.path);
+            let expanded = (entry.is_dir || with_members) && self.expanded.contains(&key);
             rows.push(Row {
                 key,
                 depth,
                 kind: if entry.is_dir { RowKind::Dir } else { RowKind::File },
                 label: entry.name.clone(),
+                detail: String::new(),
                 path: entry.path.clone(),
-                expandable: entry.is_dir,
+                expandable: entry.is_dir || with_members,
                 expanded,
             });
-            if expanded {
+            if expanded && entry.is_dir {
                 self.push_dir(rows, &entry.path, depth + 1, None);
+            } else if expanded {
+                for (symbol, detail) in self.members_of(&entry.path).iter() {
+                    rows.push(Row {
+                        key: format!("member:{}:{}:{}", entry.path.display(), symbol.line, symbol.name),
+                        depth: depth + 1 + symbol.depth,
+                        kind: RowKind::Member { kind: symbol.kind, line: symbol.line, column: symbol.column },
+                        label: symbol.name.clone(),
+                        detail: detail.clone(),
+                        path: entry.path.clone(),
+                        expandable: false,
+                        expanded: false,
+                    });
+                }
             }
         }
     }
@@ -194,7 +282,7 @@ impl Explorer {
             _ => solution.name.clone(),
         };
         let open = self.expanded.contains("sln");
-        rows.push(Row { key: "sln".into(), depth: 0, kind: RowKind::Solution, label: title, path: solution.path.clone(), expandable: true, expanded: open });
+        rows.push(Row { key: "sln".into(), depth: 0, kind: RowKind::Solution, label: title, detail: String::new(), path: solution.path.clone(), expandable: true, expanded: open });
         if !open {
             return rows;
         }
@@ -232,7 +320,7 @@ impl Explorer {
             }
             let key = format!("dir:{}", entry.path.display());
             let expanded = entry.is_dir && self.expanded.contains(&key);
-            rows.push(Row { key, depth: 1, kind: if entry.is_dir { RowKind::Dir } else { RowKind::File }, label: entry.name.clone(), path: entry.path.clone(), expandable: entry.is_dir, expanded });
+            rows.push(Row { key, depth: 1, kind: if entry.is_dir { RowKind::Dir } else { RowKind::File }, label: entry.name.clone(), detail: String::new(), path: entry.path.clone(), expandable: entry.is_dir, expanded });
             if expanded {
                 self.push_dir(rows, &entry.path, 2, None);
             }
@@ -247,7 +335,7 @@ impl Explorer {
             let key = format!("vf:{folder}");
             let expanded = self.expanded.contains(&key);
             let label = folder.rsplit('/').next().unwrap_or(folder).to_string();
-            rows.push(Row { key, depth, kind: RowKind::VirtualFolder, label, path: solution.root.clone(), expandable: true, expanded });
+            rows.push(Row { key, depth, kind: RowKind::VirtualFolder, label, detail: String::new(), path: solution.root.clone(), expandable: true, expanded });
             if expanded {
                 self.push_solution_level(rows, solution, folder, folders, depth + 1);
             }
@@ -255,7 +343,7 @@ impl Explorer {
         for (index, project) in solution.projects.iter().enumerate().filter(|(_, p)| p.solution_folder == parent) {
             let key = format!("proj:{}", project.path.display());
             let expanded = self.expanded.contains(&key);
-            rows.push(Row { key, depth, kind: RowKind::Project(index), label: project.name.clone(), path: project.path.clone(), expandable: true, expanded });
+            rows.push(Row { key, depth, kind: RowKind::Project(index), label: project.name.clone(), detail: String::new(), path: project.path.clone(), expandable: true, expanded });
             if expanded {
                 self.push_dir(rows, &project.dir().to_path_buf(), depth + 1, Some(&project.path));
             }
@@ -278,7 +366,13 @@ impl Explorer {
             *count += 1;
             *count
         }).collect();
-        egui::ScrollArea::vertical().id_salt("explorer").auto_shrink([false, false]).show_rows(ui, row_height, rows.len(), |ui, range| {
+        let mut area = egui::ScrollArea::vertical().id_salt("explorer").auto_shrink([false, false]);
+        if std::mem::take(&mut self.scroll_to_selected) {
+            if let Some(index) = rows.iter().position(|r| self.selected.as_deref() == Some(r.path.as_path()) && matches!(r.kind, RowKind::File)) {
+                area = area.vertical_scroll_offset((index as f32 * row_height - ui.available_height() / 2.0).max(0.0));
+            }
+        }
+        area.show_rows(ui, row_height, rows.len(), |ui, range| {
             for (row, occurrence) in rows[range.clone()].iter().zip(&occurrence[range]) {
                 let selected = self.selected.as_deref() == Some(row.path.as_path()) && matches!(row.kind, RowKind::Dir | RowKind::File | RowKind::Project(_));
                 let (rect, response) = widgets::row(ui, th, (&row.key, *occurrence), row_height, selected);
@@ -289,7 +383,7 @@ impl Explorer {
                         RowKind::File | RowKind::Dir => Some(row.path.clone()),
                         RowKind::Project(_) => row.path.parent().map(Path::to_path_buf),
                         RowKind::Solution => solution.as_ref().map(|s| s.root.clone()),
-                        RowKind::VirtualFolder => None,
+                        RowKind::VirtualFolder | RowKind::Member { .. } => None,
                     };
                     if let Some(target) = target {
                         actions.push(ExplorerAction::DragOut(target));
@@ -298,6 +392,7 @@ impl Explorer {
                 let fg = if selected { c.on_secondary_container } else { c.on_surface };
                 let mut x = rect.left() + 10.0 + row.depth as f32 * 14.0;
                 let mid = rect.center().y;
+                let chevron = egui::Rect::from_min_max(pos2(x - 2.0, rect.top()), pos2(x + 16.0, rect.bottom()));
                 if row.expandable {
                     let glyph = if row.expanded { icons::KEYBOARD_ARROW_DOWN } else { icons::KEYBOARD_ARROW_RIGHT };
                     ui.painter().text(pos2(x + 7.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), c.on_surface_variant);
@@ -315,6 +410,7 @@ impl Explorer {
                     RowKind::VirtualFolder => Some((folder(row.expanded), c.tertiary)),
                     RowKind::Project(_) => Some((project.map(|p| project_icon(p.kind)).unwrap_or(icons::WIDGETS), c.primary)),
                     RowKind::Dir => Some((folder(row.expanded), super::fileicons::folder_color(&folder_name, Theme::alpha(c.on_surface_variant, 0.9)))),
+                    RowKind::Member { kind, .. } => Some((super::shell::symbol_icon(*kind), super::structure::kind_color(th, *kind))),
                     // Coloured badge per kind of file, as in the VS Code icon themes.
                     RowKind::File => None,
                 };
@@ -348,13 +444,27 @@ impl Explorer {
                 }
 
                 let font = if matches!(row.kind, RowKind::Solution | RowKind::Project(_)) { widgets::label() } else { widgets::body() };
-                widgets::paint_text_clipped(ui, pos2(x, mid), right - x, &row.label, font, fg);
+                let used = widgets::paint_text_clipped(ui, pos2(x, mid), right - x, &row.label, font, fg);
+                if !row.detail.is_empty() && x + used < right - 12.0 {
+                    widgets::paint_text_clipped(ui, pos2(x + used, mid), right - x - used, &row.detail, widgets::body(), c.outline);
+                }
 
+                let on_chevron = row.expandable && response.interact_pointer_pos().is_some_and(|p| chevron.contains(p));
                 if response.clicked() {
                     match row.kind {
+                        RowKind::File if on_chevron => {
+                            if !self.expanded.remove(&row.key) {
+                                self.expanded.insert(row.key.clone());
+                            }
+                        }
                         RowKind::File => {
                             self.selected = Some(row.path.clone());
-                            actions.push(ExplorerAction::Open(row.path.clone()));
+                            if self.options.single_click {
+                                actions.push(ExplorerAction::Open(row.path.clone()));
+                            }
+                        }
+                        RowKind::Member { line, column, .. } => {
+                            actions.push(ExplorerAction::OpenAt(row.path.clone(), line, column.saturating_sub(1), row.label.chars().count()));
                         }
                         _ => {
                             if matches!(row.kind, RowKind::Dir | RowKind::Project(_)) {
@@ -366,12 +476,13 @@ impl Explorer {
                         }
                     }
                 }
-                if response.double_clicked() && matches!(row.kind, RowKind::Project(_)) {
+                if response.double_clicked() && (matches!(row.kind, RowKind::Project(_)) || (matches!(row.kind, RowKind::File) && !self.options.single_click && !on_chevron)) {
                     actions.push(ExplorerAction::Open(row.path.clone()));
                 }
 
                 let directory = match row.kind {
                     RowKind::Dir => Some(row.path.clone()),
+                    RowKind::Member { .. } => None,
                     RowKind::File | RowKind::Project(_) => row.path.parent().map(Path::to_path_buf),
                     RowKind::Solution | RowKind::VirtualFolder => solution.as_ref().map(|s| s.root.clone()),
                 };
@@ -418,6 +529,14 @@ impl Explorer {
                                 actions.push(ExplorerAction::RunTests(None));
                             }
                         }
+                        RowKind::Member { line, column, .. } => {
+                            if item(ui, icons::OPEN_IN_NEW, "Go to the declaration") {
+                                actions.push(ExplorerAction::OpenAt(row.path.clone(), line, column.saturating_sub(1), row.label.chars().count()));
+                            }
+                            if item(ui, icons::CONTENT_COPY, "Copy name") {
+                                ui.ctx().copy_text(row.label.clone());
+                            }
+                        }
                         RowKind::Dir | RowKind::File => {
                             ui.separator();
                             if item(ui, icons::EDIT, "Rename…") {
@@ -450,6 +569,12 @@ impl Explorer {
         });
         actions
     }
+}
+
+/// Whether a file's types and members can be listed (source code).
+fn has_members(path: &Path) -> bool {
+    let language = Language::from_path(path);
+    !language.is_data() && !matches!(language, Language::Plain | Language::Xml)
 }
 
 /// Text of a new C# file: a class in the namespace implied by the folder.

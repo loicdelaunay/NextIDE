@@ -66,7 +66,7 @@ enum QuickRow {
     More(QuickTab, usize),
 }
 
-fn symbol_icon(kind: SymbolKind) -> &'static str {
+pub(super) fn symbol_icon(kind: SymbolKind) -> &'static str {
     match kind {
         SymbolKind::Class | SymbolKind::Struct | SymbolKind::Record | SymbolKind::TypeAlias => icons::DATA_OBJECT,
         SymbolKind::Interface => icons::HUB,

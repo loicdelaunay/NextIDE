@@ -255,6 +255,8 @@ pub struct Doc {
     highlight_cache: Option<(u64, usize, usize, Arc<Vec<(Range<usize>, Token)>>)>,
     widest: (u64, usize),
     symbols: (u64, Arc<Vec<Symbol>>),
+    /// Parameters and types of the symbols, for the structure view.
+    symbol_details: (u64, Arc<Vec<String>>),
     desired_column: Option<usize>,
     /// Scroll the caret into view on the next frame.
     pub reveal: bool,
@@ -359,6 +361,7 @@ impl Doc {
             highlight_cache: None,
             widest: (u64::MAX, 0),
             symbols: (u64::MAX, Arc::new(vec![])),
+            symbol_details: (u64::MAX, Arc::new(vec![])),
             desired_column: None,
             reveal: false,
             request_focus: true,
@@ -574,6 +577,17 @@ impl Doc {
             self.symbols = (self.buffer.version, Arc::new(list));
         }
         self.symbols.1.clone()
+    }
+
+    /// What the structure view shows after each symbol's name (parameters, type), in the
+    /// order of `symbols()`.
+    pub fn symbol_details(&mut self) -> Arc<Vec<String>> {
+        let symbols = self.symbols();
+        if self.symbol_details.0 != self.buffer.version {
+            let list = self.syntax.as_ref().map(|s| s.symbol_details(&self.buffer.rope, &symbols)).unwrap_or_default();
+            self.symbol_details = (self.buffer.version, Arc::new(list));
+        }
+        self.symbol_details.1.clone()
     }
 
     fn highlights(&mut self, first: usize, last: usize) -> Arc<Vec<(Range<usize>, Token)>> {

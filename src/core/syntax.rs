@@ -431,6 +431,15 @@ impl Syntax {
         collect_symbols(self.language, tree.root_node(), text.as_bytes())
     }
 
+    /// What follows each symbol's name in a structure view, as in Rider: the parameters of
+    /// methods and functions and the type of members (`(string name) : Task<User>`, ` : int`).
+    pub fn symbol_details(&self, rope: &Rope, symbols: &[Symbol]) -> Vec<String> {
+        match &self.tree {
+            Some(tree) if self.language != Language::Sql => details_of(tree.root_node(), rope.to_string().as_bytes(), symbols),
+            _ => vec![String::new(); symbols.len()],
+        }
+    }
+
     /// Syntax errors found by the parser (for data files, which have no language server):
     /// 0-based (line, column, end line, end column, message).
     pub fn syntax_errors(&self, limit: usize) -> Vec<(usize, usize, usize, usize, String)> {
@@ -577,6 +586,74 @@ fn is_scope(kind: &str) -> bool {
             // Data files: multi-line keys
             | "pair" | "block_mapping_pair" | "element" | "table" | "table_array_element"
     )
+}
+
+/// Declarations of a file with their details (see `Syntax::symbol_details`), for a file that
+/// is not open (the explorer's members).
+pub fn extract_symbols_with_details(language: Language, source: &str) -> Vec<(Symbol, String)> {
+    let symbols = extract_symbols(language, source);
+    let details = match grammar(language).filter(|_| language != Language::Sql) {
+        Some(grammar) => {
+            let mut parser = Parser::new();
+            match parser.set_language(&grammar.language).ok().and_then(|_| parser.parse(source, None)) {
+                Some(tree) => details_of(tree.root_node(), source.as_bytes(), &symbols),
+                None => vec![String::new(); symbols.len()],
+            }
+        }
+        None => vec![String::new(); symbols.len()],
+    };
+    symbols.into_iter().zip(details).collect()
+}
+
+/// Parameters and type of each symbol, found from its name in the tree: the nearest
+/// enclosing node with a parameter list or a type (a method, a field's declaration…).
+fn details_of(root: Node, source: &[u8], symbols: &[Symbol]) -> Vec<String> {
+    let clean = |node: Node| -> String {
+        let text = text_of(node, source).split_whitespace().collect::<Vec<_>>().join(" ");
+        text.replace("( ", "(").replace(" )", ")")
+    };
+    symbols
+        .iter()
+        .map(|symbol| {
+            let described = !symbol.kind.is_type() || symbol.kind == SymbolKind::Delegate;
+            if !described || matches!(symbol.kind, SymbolKind::EnumMember | SymbolKind::Module) || symbol.line == 0 {
+                return String::new();
+            }
+            let point = tree_sitter::Point { row: symbol.line - 1, column: symbol.column.saturating_sub(1) };
+            let Some(name) = root.descendant_for_point_range(point, point) else { return String::new() };
+            let mut node = name;
+            for _ in 0..3 {
+                let Some(parent) = node.parent() else { break };
+                node = parent;
+                if node.kind().ends_with("body") || node.kind().contains("declaration_list") || node.kind() == "block" {
+                    break;
+                }
+                let parameters = node.child_by_field_name("parameters");
+                let mut returns = ["returns", "return_type", "result", "type"].iter().find_map(|f| node.child_by_field_name(f)).filter(|t| !t.byte_range().contains(&name.start_byte()));
+                // C and C++: `int add(int a)` → the parameters are on the declarator, the type above it.
+                if returns.is_none() && node.kind() == "function_declarator" {
+                    returns = node.parent().and_then(|p| p.child_by_field_name("type"));
+                }
+                if parameters.is_none() && returns.is_none() {
+                    continue;
+                }
+                let mut detail = parameters.map(clean).unwrap_or_default();
+                if let Some(returns) = returns {
+                    let returns = clean(returns);
+                    let returns = returns.trim_start_matches("->").trim_start_matches(':').trim();
+                    if !returns.is_empty() {
+                        detail.push_str(" : ");
+                        detail.push_str(returns);
+                    }
+                }
+                if detail.chars().count() > 160 {
+                    detail = detail.chars().take(159).collect::<String>() + "…";
+                }
+                return detail;
+            }
+            String::new()
+        })
+        .collect()
 }
 
 /// Parses source code and lists its declarations (used by the indexer, thread-safe).
@@ -1233,6 +1310,20 @@ public interface IService { }
         assert_eq!(find("Customer").kind, SymbolKind::Record);
         assert_eq!(find("IService").kind, SymbolKind::Interface);
         assert!(symbols.iter().any(|s| s.kind == SymbolKind::Constructor && s.name == "UserService"));
+    }
+
+    #[test]
+    fn structure_details_show_parameters_and_types() {
+        let detailed = extract_symbols_with_details(Language::CSharp, SOURCE);
+        let detail = |name: &str| detailed.iter().find(|(s, _)| s.name == name).map(|(_, d)| d.clone()).unwrap_or_else(|| panic!("{name} missing"));
+        assert_eq!(detail("_retryCount"), " : int");
+        assert_eq!(detail("UserService"), "", "types have no detail");
+        assert!(detail("RegisterUser").starts_with('('), "{}", detail("RegisterUser"));
+        assert!(detail("DisplayName").starts_with(" : "), "{}", detail("DisplayName"));
+        let python = extract_symbols_with_details(Language::Python, "def area(width: float, height: float) -> float:\n    return width * height\n");
+        assert_eq!(python[0].1, "(width: float, height: float) : float");
+        let rust = extract_symbols_with_details(Language::Rust, "pub fn add(a: i32, b: i32) -> i32 { a + b }\nstruct P { x: f64 }\n");
+        assert_eq!(rust.iter().find(|(s, _)| s.name == "add").map(|(_, d)| d.as_str()), Some("(a: i32, b: i32) : i32"));
     }
 
     #[test]

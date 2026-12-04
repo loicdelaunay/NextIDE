@@ -337,6 +337,14 @@ pub fn sash(ui: &mut Ui, th: &Theme, id: &str, rect: Rect, resize_width: bool) -
     (if resize_width { delta.x } else { delta.y }, response.drag_stopped())
 }
 
+/// A menu entry that can be checked: a check mark when on, the same room when off. Returns
+/// whether it was clicked (the menu stays open).
+pub fn menu_check(ui: &mut Ui, th: &Theme, on: bool, text: &str) -> bool {
+    let mark = egui::RichText::new(super::icons::CHECK).font(icon_font(17.0)).color(if on { th.c.primary } else { Color32::TRANSPARENT });
+    let button = egui::Button::new((mark, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, 28.0));
+    ui.add(button).clicked()
+}
+
 /// A menu entry with a leading icon and an optional shortcut. Closes the menu when clicked.
 /// A menu entry whose response is kept (to show something while it is hovered).
 pub fn menu_item_response(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, enabled: bool) -> Response {

@@ -326,6 +326,11 @@ pub struct App {
 
     pub(super) solution: Option<Arc<Solution>>,
     pub(super) explorer: Explorer,
+    /// The structure of the current file, under the explorer, and its height.
+    pub(super) structure: super::structure::StructureView,
+    pub(super) structure_height: f32,
+    /// The file the explorer last selected for "Always select opened file".
+    pub(super) explorer_followed: Option<PathBuf>,
     pub(super) docs: Vec<Doc>,
     pub(super) active: usize,
 
@@ -458,7 +463,10 @@ impl App {
             tx,
             rx,
             solution: None,
-            explorer: Explorer::default(),
+            explorer: Explorer::with_options(super::explorer::ExplorerOptions::from_bits(db.setting(keys::EXPLORER_OPTIONS).and_then(|v| v.parse::<u8>().ok()).unwrap_or(super::explorer::ExplorerOptions::DEFAULT.to_bits()))),
+            structure: super::structure::StructureView::new(db.setting_bool(keys::STRUCTURE_SORT, false)),
+            structure_height: db.setting_f32(keys::STRUCTURE_HEIGHT, 260.0).clamp(80.0, 1200.0),
+            explorer_followed: None,
             docs: vec![],
             active: 0,
             layout: {
@@ -747,7 +755,10 @@ impl App {
         self.close_solution();
         self.db.touch_recent(&solution.path.to_string_lossy(), &solution.name);
         self.db.set_setting(keys::LAST_SOLUTION, &solution.path.to_string_lossy());
+        let options = self.explorer.options;
         self.explorer = Explorer::for_solution(&solution);
+        self.explorer.options = options;
+        self.explorer_followed = None;
         self.startup_project = solution.projects.iter().find(|p| p.is_runnable()).map(|p| p.path.clone());
         self.show_tool(Tool::Explorer);
         self.solution = Some(solution.clone());
@@ -796,7 +807,8 @@ impl App {
         self.docs.clear();
         self.active = 0;
         self.solution = None;
-        self.explorer = Explorer::default();
+        self.explorer = Explorer::with_options(self.explorer.options);
+        self.explorer_followed = None;
         self.build_diagnostics.clear();
         self.build_log.clear();
         self.run_log.clear();

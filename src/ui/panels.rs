@@ -95,11 +95,36 @@ impl App {
 
     pub(super) fn explorer_panel(&mut self, ui: &mut Ui) {
         let th = self.th.clone();
+        let c = th.c;
         let mut refresh = false;
         let mut new_project = false;
+        let mut locate = false;
+        let mut options = self.explorer.options;
         panel_header(ui, &th, "Explorer", |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let menu = widgets::icon_button(ui, &th, icons::MORE_VERT, "Options");
+            egui::Popup::menu(&menu).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_min_width(250.0);
+                let check = |ui: &mut Ui, on: &mut bool, text: &str| {
+                    if widgets::menu_check(ui, &th, *on, text) {
+                        *on = !*on;
+                    }
+                };
+                widgets::section(ui, &th, "Behavior");
+                check(ui, &mut options.always_select_opened, "Always select opened file");
+                check(ui, &mut options.single_click, "Open files with single click");
+                widgets::section(ui, &th, "Appearance");
+                check(ui, &mut options.structure, "Show structure of the current file");
+                check(ui, &mut options.show_members, "Show members");
+                check(ui, &mut options.folders_first, "Folders always on top");
+                check(ui, &mut options.show_all_files, "Show all files (bin, obj, hidden folders)");
+            });
             refresh = widgets::icon_button(ui, &th, icons::REFRESH, "Refresh").clicked();
             new_project = widgets::icon_button(ui, &th, icons::ADD, "New project").clicked();
+            if widgets::icon_button(ui, &th, icons::UNFOLD_LESS, "Collapse all").clicked() {
+                self.explorer.collapse_all();
+            }
+            locate = widgets::icon_button(ui, &th, icons::FILTER_CENTER_FOCUS, "Select opened file").clicked();
         });
         if refresh {
             self.reload_solution();
@@ -108,9 +133,67 @@ impl App {
         if new_project {
             self.dialog = Some(super::dialogs::Dialog::new_project(self));
         }
+        if options != self.explorer.options {
+            if options.show_all_files != self.explorer.options.show_all_files || options.folders_first != self.explorer.options.folders_first {
+                self.explorer.refresh();
+            }
+            self.explorer.options = options;
+            self.db.set_setting(keys::EXPLORER_OPTIONS, &options.to_bits().to_string());
+        }
+        // The file shown in the editor, selected in the tree on demand or as it changes.
+        let active = self.docs.get(self.active).map(|d| d.path.clone());
+        let follow = options.always_select_opened && active != self.explorer_followed;
+        if let Some(path) = active.as_ref().filter(|_| locate || follow) {
+            if self.explorer.reveal(path) {
+                self.explorer.scroll_to_selected = true;
+                self.explorer_followed = active.clone();
+            }
+        }
+
         let modified = self.docs.iter().filter(|d| d.buffer.is_modified()).map(|d| d.path.clone()).collect();
         let startup = self.startup_project.clone();
-        let actions = self.explorer.show(ui, &th, startup.as_deref(), &modified);
+        let full = ui.available_rect_before_wrap();
+        let structure_height = if options.structure { self.structure_height.clamp(80.0, (full.height() - 140.0).max(80.0)) } else { 0.0 };
+        let tree_rect = egui::Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - structure_height));
+        let mut tree = ui.new_child(egui::UiBuilder::new().max_rect(tree_rect).layout(Layout::top_down(Align::Min)));
+        let actions = self.explorer.show(&mut tree, &th, startup.as_deref(), &modified);
+
+        if options.structure {
+            // The structure of the current file, under a draggable separator.
+            let sash = egui::Rect::from_min_max(pos2(full.left(), tree_rect.bottom() - 3.0), pos2(full.right(), tree_rect.bottom() + 3.0));
+            ui.painter().hline(full.x_range().shrink(8.0), tree_rect.bottom(), egui::Stroke::new(1.0, c.outline_variant));
+            let (delta, released) = widgets::sash(ui, &th, "structure", sash, false);
+            if delta != 0.0 {
+                self.structure_height = (self.structure_height - delta).clamp(80.0, (full.height() - 140.0).max(80.0));
+            }
+            if released {
+                self.db.set_setting(keys::STRUCTURE_HEIGHT, &self.structure_height.to_string());
+            }
+            let rect = egui::Rect::from_min_max(pos2(full.left(), tree_rect.bottom() + 1.0), full.max);
+            let mut section = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+            let shown = self.docs.get_mut(self.active).filter(|d| d.media.is_none()).map(|doc| {
+                let caret_line = doc.caret_line_col().0 + 1;
+                (doc.path.clone(), doc.symbols(), doc.symbol_details(), caret_line)
+            });
+            let file = shown.as_ref().map(|(path, symbols, details, caret_line)| super::structure::StructureFile { path, symbols, details, caret_line: *caret_line });
+            match super::structure::show(&mut section, &th, &mut self.structure, file) {
+                Some(super::structure::StructureAction::Goto(line, column, length)) => {
+                    if let Some((path, ..)) = &shown {
+                        self.open_at(path, line, column, length);
+                    }
+                }
+                Some(super::structure::StructureAction::Hide) => {
+                    self.explorer.options.structure = false;
+                    self.db.set_setting(keys::EXPLORER_OPTIONS, &self.explorer.options.to_bits().to_string());
+                }
+                Some(super::structure::StructureAction::ToggleSort) => {
+                    self.structure.sort = !self.structure.sort;
+                    self.db.set_setting_bool(keys::STRUCTURE_SORT, self.structure.sort);
+                }
+                None => {}
+            }
+        }
+        ui.allocate_rect(full, egui::Sense::hover());
         for action in actions {
             self.handle_explorer_action(action);
         }
@@ -144,6 +227,7 @@ impl App {
                 }
             }
             DragOut(path) => self.drag_out(vec![path]),
+            OpenAt(path, line, column, length) => self.open_at(&path, line, column, length),
             RunTests(None) => self.run_tests(vec![]),
             RunTests(Some(project)) => {
                 let ids: Vec<String> = self.tests.cases.iter().filter(|c| c.project == project).map(|c| c.id.clone()).collect();
