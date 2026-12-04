@@ -69,6 +69,7 @@ const JAVA: Color32 = rgb(0xE7, 0x6F, 0x00);
 const FSHARP: Color32 = rgb(0x37, 0x8B, 0xBA);
 const VB: Color32 = rgb(0x5D, 0x6D, 0xC4);
 const PROTO: Color32 = rgb(0x7C, 0xB3, 0x42);
+const HTTP: Color32 = rgb(0x26, 0xA6, 0x9A);
 const ARCHIVE: Color32 = rgb(0xAF, 0xB4, 0x2B);
 const PDF: Color32 = rgb(0xE5, 0x39, 0x35);
 const FONT: Color32 = rgb(0xEF, 0x53, 0x50);
@@ -163,6 +164,7 @@ pub fn icon(path: &Path) -> FileIcon {
         "cmake" => label("CM", CMAKE),
         "mk" => label("MK", MAKE),
         "proto" => label("PB", PROTO),
+        "http" | "rest" => glyph(icons::API, HTTP),
         "zip" | "gz" | "tgz" | "tar" | "7z" | "rar" | "xz" | "nupkg" | "crate" => glyph(icons::FOLDER_ZIP, ARCHIVE),
         "pdf" => glyph(icons::PICTURE_AS_PDF, PDF),
         "ttf" | "otf" | "woff" | "woff2" => glyph(icons::TEXT_FIELDS, FONT),

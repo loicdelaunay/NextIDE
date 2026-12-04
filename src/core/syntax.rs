@@ -29,6 +29,10 @@ pub enum Language {
     Css,
     /// Vue (and Svelte) single-file components: markup, `<script>` and `<style>`.
     Vue,
+    /// Protocol Buffers (.proto), coloured by a lexer.
+    Proto,
+    /// HTTP request files (.http, .rest), coloured by a lexer.
+    Http,
     Plain,
 }
 
@@ -61,6 +65,8 @@ impl Language {
             "html" | "htm" | "xhtml" | "shtml" | "cshtml" | "razor" => Self::Html,
             "css" | "scss" | "less" | "pcss" | "postcss" => Self::Css,
             "vue" | "svelte" => Self::Vue,
+            "proto" => Self::Proto,
+            "http" | "rest" => Self::Http,
             _ => Self::Plain,
         }
     }
@@ -84,18 +90,25 @@ impl Language {
             Self::Html => "HTML",
             Self::Css => "CSS",
             Self::Vue => "Vue",
+            Self::Proto => "Protocol Buffers",
+            Self::Http => "HTTP",
             Self::Plain => "Plain text",
         }
     }
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Self::CSharp | Self::Json | Self::Rust | Self::Go | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp => Some("//"),
-            Self::Yaml | Self::Toml | Self::Python => Some("#"),
+            Self::CSharp | Self::Json | Self::Rust | Self::Go | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Proto => Some("//"),
+            Self::Yaml | Self::Toml | Self::Python | Self::Http => Some("#"),
             Self::Sql => Some("--"),
             // Block comments only (`<!-- -->`, `/* */`).
             Self::Xml | Self::Html | Self::Css | Self::Vue | Self::Plain => None,
         }
+    }
+
+    /// Coloured by a lexer of NextIDE's rather than a tree-sitter grammar.
+    pub fn is_lexed(self) -> bool {
+        matches!(self, Self::Sql | Self::Proto | Self::Http)
     }
 
     /// Data formats: no declarations, but syntax errors are worth reporting without a server.
@@ -159,6 +172,8 @@ impl Language {
                 "align-items", "gap", "transition", "transform", "opacity", "z-index", "overflow", "important", "inherit", "auto",
             ],
             Self::Vue => &["template", "script", "style", "setup", "scoped", "props", "emit", "ref", "reactive", "computed", "watch", "defineProps", "defineEmits", "onMounted", "v-if", "v-else", "v-for", "v-model", "v-bind", "v-on", "v-show", "v-slot"],
+            Self::Proto => super::proto::KEYWORDS,
+            Self::Http => &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "GRPC", "Content-Type", "Accept", "Authorization", "application/json"],
             Self::Json | Self::Xml | Self::Html | Self::Plain => &[],
         }
     }
@@ -324,7 +339,7 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
                 &[format!("{}\n{HTML_EXTRA}\n{VUE_EXTRA}", tree_sitter_html::HIGHLIGHTS_QUERY), tree_sitter_html::HIGHLIGHTS_QUERY.to_string()],
             ),
             Language::Css => build(tree_sitter_css::LANGUAGE.into(), &[format!("{}\n{CSS_EXTRA}", tree_sitter_css::HIGHLIGHTS_QUERY), tree_sitter_css::HIGHLIGHTS_QUERY.to_string()]),
-            Language::Sql | Language::Plain => None,
+            Language::Sql | Language::Proto | Language::Http | Language::Plain => None,
         }
     }
 
@@ -378,7 +393,7 @@ fn parse_rope(parser: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tr
 
 impl Syntax {
     pub fn new(language: Language) -> Option<Self> {
-        if language == Language::Sql {
+        if language.is_lexed() {
             return Some(Self { language, grammar: None, parser: Parser::new(), tree: None });
         }
         let grammar = grammar(language)?;
@@ -407,7 +422,7 @@ impl Syntax {
 
     /// Highlight spans intersecting `bytes`, sorted by start, non-overlapping.
     pub fn highlights(&self, rope: &Rope, bytes: Range<usize>) -> Vec<(Range<usize>, Token)> {
-        let Some(grammar) = self.grammar else { return sql_highlights(rope, bytes) };
+        let Some(grammar) = self.grammar else { return lexed_highlights(self.language, rope, bytes) };
         let Some(tree) = &self.tree else { return vec![] };
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(bytes.clone());
@@ -488,8 +503,8 @@ impl Syntax {
         if self.language.is_data() || self.language == Language::Xml {
             return vec![];
         }
-        if self.language == Language::Sql {
-            return sql_symbols(&rope.to_string());
+        if self.language.is_lexed() {
+            return lexed_symbols(self.language, &rope.to_string());
         }
         let Some(tree) = &self.tree else { return vec![] };
         let text = rope.to_string();
@@ -500,7 +515,7 @@ impl Syntax {
     /// methods and functions and the type of members (`(string name) : Task<User>`, ` : int`).
     pub fn symbol_details(&self, rope: &Rope, symbols: &[Symbol]) -> Vec<String> {
         match &self.tree {
-            Some(tree) if !matches!(self.language, Language::Sql | Language::Html | Language::Css | Language::Vue) => details_of(tree.root_node(), rope.to_string().as_bytes(), symbols),
+            Some(tree) if !matches!(self.language, Language::Sql | Language::Proto | Language::Http | Language::Html | Language::Css | Language::Vue) => details_of(tree.root_node(), rope.to_string().as_bytes(), symbols),
             _ => vec![String::new(); symbols.len()],
         }
     }
@@ -726,8 +741,8 @@ pub fn extract_symbols(language: Language, source: &str) -> Vec<Symbol> {
     if language.is_data() || matches!(language, Language::Xml | Language::Plain) {
         return vec![];
     }
-    if language == Language::Sql {
-        return sql_symbols(source);
+    if language.is_lexed() {
+        return lexed_symbols(language, source);
     }
     let Some(grammar) = grammar(language) else { return vec![] };
     let mut parser = Parser::new();
@@ -1174,6 +1189,30 @@ pub const SQL_KEYWORDS: &[&str] = &[
 /// Colours SQL with a small lexer: keywords, strings, numbers, comments, quoted identifiers,
 /// parameters and operators. Lexes from the start of the file, so block comments and strings
 /// opened above the visible window keep their colour (from 256 KB before the window on).
+/// The lexed languages' colours. HTTP files and .proto files are read from their start (they
+/// are small; a request's headers and body depend on the lines above them).
+fn lexed_highlights(language: Language, rope: &Rope, bytes: Range<usize>) -> Vec<(Range<usize>, Token)> {
+    let lexer: fn(&str) -> Vec<(Range<usize>, Token)> = match language {
+        Language::Proto => super::proto::tokens,
+        Language::Http => super::httpfile::tokens,
+        _ => return sql_highlights(rope, bytes),
+    };
+    let end = bytes.end.min(rope.len_bytes());
+    if end > 4 * 1024 * 1024 {
+        return vec![];
+    }
+    let text = rope.byte_slice(..end).to_string();
+    lexer(&text).into_iter().filter(|(range, _)| range.end > bytes.start && range.start < bytes.end).collect()
+}
+
+fn lexed_symbols(language: Language, source: &str) -> Vec<Symbol> {
+    match language {
+        Language::Proto => super::proto::outline(source).symbols,
+        Language::Http => super::httpfile::symbols(source),
+        _ => sql_symbols(source),
+    }
+}
+
 fn sql_highlights(rope: &Rope, bytes: Range<usize>) -> Vec<(Range<usize>, Token)> {
     let end = bytes.end.min(rope.len_bytes());
     let from = rope.line_to_byte(rope.byte_to_line(bytes.start.min(end).saturating_sub(256 * 1024)));
@@ -1797,6 +1836,9 @@ int helper(int a) { return a * 2; }
             ("tsconfig.json", Language::Json),
             ("app.py", Language::Python),
             ("schema.sql", Language::Sql),
+            ("greet.proto", Language::Proto),
+            ("Api.http", Language::Http),
+            ("calls.rest", Language::Http),
         ] {
             assert_eq!(Language::from_path(Path::new(file)), language, "{file}");
             assert!(Syntax::new(language).is_some(), "{file}");

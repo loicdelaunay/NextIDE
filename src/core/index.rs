@@ -15,7 +15,7 @@ const MAX_INDEXED_SIZE: u64 = 2 * 1024 * 1024;
 
 const TEXT_EXTENSIONS: &[&str] = &[
     "cs", "csx", "razor", "cshtml", "xaml", "axaml", "csproj", "fsproj", "vbproj", "props", "targets", "sln", "slnx", "json", "xml",
-    "config", "resx", "md", "txt", "yml", "yaml", "css", "scss", "js", "ts", "html", "htm", "sql", "editorconfig", "gitignore", "http",
+    "config", "resx", "md", "txt", "yml", "yaml", "css", "scss", "js", "ts", "html", "htm", "sql", "editorconfig", "gitignore", "http", "rest",
     "proto", "sh", "ps1", "cmd", "bat", "fs", "vb", "toml", "ini", "env", "plist", "manifest", "svg", "jsonc", "rs", "go", "mod", "sum",
     "mjs", "cjs", "jsx", "mts", "cts", "tsx", "vue", "svelte", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "ipp", "inl", "ixx",
     "cppm", "cmake", "py", "lock", "vcxproj", "filters", "gradle", "kt", "java", "swift", "less",
