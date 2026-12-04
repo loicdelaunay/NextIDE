@@ -539,6 +539,8 @@ pub enum ResourceKind {
     Workload,
     LanguageServer,
     Debugger,
+    /// grpcurl, for the gRPC requests of .http files.
+    Grpcurl,
 }
 
 /// Something a solution needs that is not on this machine yet.

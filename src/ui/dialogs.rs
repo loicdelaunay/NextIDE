@@ -208,6 +208,7 @@ fn resource_icon(kind: &ResourceKind) -> &'static str {
         ResourceKind::Workload => icons::EXTENSION,
         ResourceKind::LanguageServer => icons::AUTO_AWESOME,
         ResourceKind::Debugger => icons::BUG_REPORT,
+        ResourceKind::Grpcurl => icons::API,
     }
 }
 

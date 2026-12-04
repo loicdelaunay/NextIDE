@@ -136,6 +136,10 @@ pub enum EditorAction {
     ShowLocations { title: String, targets: Arc<Vec<crate::core::codevision::Location>> },
     /// SQL file: run the selection (or the file) in the Database console.
     RunSql { sql: String },
+    /// .http file: send the request of a line (0-based), from its run icon or Ctrl+Enter.
+    SendRequest { line: usize },
+    /// .proto file: a gRPC request for the rpc of a line (0-based), in an .http file.
+    NewGrpcRequest { line: usize },
     /// Right click: ask the server for the fixes of the place (shown atop the menu).
     CodeActions { at: usize },
     /// One of those fixes was chosen.
@@ -193,6 +197,16 @@ pub static HOVER_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 
 /// Code Vision above declarations (Settings > Editor).
 pub static CODE_VISION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// A run icon of an .http request or a .proto rpc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunMark {
+    /// 0-based.
+    pub line: usize,
+    pub title: String,
+    /// A .proto rpc (a new gRPC request), otherwise an .http request (send it).
+    pub rpc: bool,
+}
 
 /// The minimap at the right of the code (Settings > Editor).
 pub static MINIMAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -350,6 +364,9 @@ pub struct Doc {
     pub execution_line: Option<usize>,
     /// Tests and test classes of the file, with their last result (run icons in the gutter).
     pub test_marks: Vec<super::unittests::TestMark>,
+    /// The requests of an .http file or the rpcs of a .proto file (run icons in the gutter),
+    /// and the buffer version they were found in.
+    run_marks: (u64, Arc<Vec<RunMark>>),
     /// Code Vision hints (usages, implementations…) and the buffer version they were
     /// computed for; `lenses_requested` is the version being computed.
     pub lenses: Arc<Vec<crate::core::codevision::Lens>>,
@@ -456,6 +473,7 @@ impl Doc {
             breakpoints: BTreeSet::new(),
             execution_line: None,
             test_marks: Vec::new(),
+            run_marks: (u64::MAX, Arc::new(Vec::new())),
             lenses: Arc::new(Vec::new()),
             lenses_version: None,
             lenses_requested: None,
@@ -737,6 +755,23 @@ impl Doc {
         let start = rope.line_to_byte(line);
         let end = if line + 1 >= rope.len_lines() { rope.len_bytes() } else { rope.line_to_byte(line + 1) };
         self.syntax.as_ref().map(|s| s.highlights(rope, start..end)).unwrap_or_default()
+    }
+
+    /// The run icons of an .http file's requests or a .proto file's rpcs.
+    pub fn run_marks(&mut self) -> Arc<Vec<RunMark>> {
+        if !matches!(self.language, Language::Http | Language::Proto) {
+            return Arc::new(Vec::new());
+        }
+        if self.run_marks.0 != self.buffer.version {
+            let text = self.buffer.text();
+            let marks: Vec<RunMark> = if self.language == Language::Http {
+                crate::core::httpfile::parse(&text).requests.iter().map(|r| RunMark { line: r.line, title: r.title(), rpc: false }).collect()
+            } else {
+                crate::core::proto::outline(&text).methods.iter().map(|(service, method, _, line)| RunMark { line: *line, title: format!("{service}.{method}"), rpc: true }).collect()
+            };
+            self.run_marks = (self.buffer.version, Arc::new(marks));
+        }
+        self.run_marks.1.clone()
     }
 
     fn widest_line(&mut self) -> usize {
@@ -1699,7 +1734,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let line_count = doc.buffer.line_count();
     let digits = line_count.max(1).ilog10() as usize + 1;
     // Room for the run icons when the file has tests.
-    let test_column = if doc.test_marks.is_empty() { 0.0 } else { 20.0 };
+    let run_marks = doc.run_marks();
+    let test_column = if doc.test_marks.is_empty() && run_marks.is_empty() { 0.0 } else { 20.0 };
     let gutter = (digits.max(3) as f32) * char_width + 36.0 + test_column;
     let editor_id = editor_id(&doc.path);
     let widest = doc.widest_line();
@@ -1746,6 +1782,10 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             doc.request_focus = false;
         }
         let focused = ui.memory(|mem| mem.has_focus(editor_id));
+        // .http file: Ctrl+Enter sends the request under the caret, as in Rider.
+        if focused && doc.language == Language::Http && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+            actions.push(EditorAction::SendRequest { line: doc.buffer.line_col(doc.sel.head).0 });
+        }
         if focused {
             ui.memory_mut(|mem| {
                 mem.set_focus_lock_filter(editor_id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
@@ -1931,6 +1971,12 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if widgets::menu_item(ui, th, icons::FIBER_MANUAL_RECORD, "Toggle breakpoint", "", true) {
                 actions.push(EditorAction::ToggleBreakpoint { line: doc.caret_line_col().0 + 1 });
+            }
+            if doc.language == Language::Http {
+                ui.separator();
+                if widgets::menu_item(ui, th, icons::SEND, "Send request", "Ctrl+Enter", true) {
+                    actions.push(EditorAction::SendRequest { line: doc.caret_line_col().0 });
+                }
             }
             if doc.language == Language::Sql {
                 ui.separator();
@@ -2315,7 +2361,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         if let Some(pos) = response.hover_pos().filter(|p| gutter_rect.contains(*p) && !response.dragged() && !in_lens(doc, *p)) {
             let on_test_mark = test_column > 0.0 && (pos.x - (gutter_rect.left() + 28.0)).abs() <= 9.0 && {
                 let line = m.line_at(pos.y - m.origin.y, line_count) + 1;
-                doc.test_marks.iter().any(|mark| mark.line == line)
+                doc.test_marks.iter().any(|mark| mark.line == line) || run_marks.iter().any(|mark| mark.line + 1 == line)
             };
             let line = m.line_at(pos.y - m.origin.y, line_count);
             if !on_test_mark && (first..=last).contains(&line) {
@@ -2355,6 +2401,24 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if let Some(ids) = run {
                 actions.push(EditorAction::RunTests { ids });
+            }
+            // An .http file's requests, a .proto file's rpcs.
+            for mark in run_marks.iter().filter(|m| (first..=last).contains(&m.line)) {
+                let center = pos2(gutter_rect.left() + 28.0, m.line_top(mark.line) + row_height / 2.0);
+                let rect = Rect::from_center_size(center, vec2(18.0, row_height.min(20.0)));
+                let hit = ui.interact(rect, editor_id.with(("run-mark", mark.line)), Sense::click());
+                if hit.hovered() {
+                    painter.rect_filled(rect.expand(1.0), 5.0, Theme::alpha(c.on_surface, 0.10));
+                }
+                let (glyph, color, tip) = if mark.rpc {
+                    (icons::API, c.primary, format!("New gRPC request for {}", mark.title))
+                } else {
+                    (icons::PLAY_ARROW, c.success, format!("Send '{}' (Ctrl+Enter)", mark.title))
+                };
+                painter.text(center, Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), color);
+                if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                    actions.push(if mark.rpc { EditorAction::NewGrpcRequest { line: mark.line } } else { EditorAction::SendRequest { line: mark.line } });
+                }
             }
         }
 

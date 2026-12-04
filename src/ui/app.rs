@@ -67,6 +67,8 @@ pub enum Msg {
     /// The restore of every .NET project checked; `true` when the solution was just opened for
     /// the first time (its dependencies are then installed if needed).
     RestoreChecked(Vec<crate::core::nuget::RestoreCheck>, bool),
+    /// The response of a request of an .http file (its history id).
+    HttpDone(u64, Result<crate::core::httpfile::HttpResponse, String>),
     /// The project was built for debugging: the program and how to launch it.
     DebugReady(Result<(PathBuf, crate::core::runconfig::Launch), String>),
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
@@ -454,6 +456,8 @@ pub struct App {
     /// Usages, definitions or Code Vision results listed next to the pointer.
     pub(super) usages_popup: Option<super::usagespopup::UsagesPopup>,
     pub(super) database: super::database::DatabaseView,
+    /// The HTTP Client window: requests sent from .http files and their responses.
+    pub(super) http: super::httpclient::HttpView,
     /// Images decoded, zoom and players of the media previews.
     pub(super) media: super::mediaview::MediaCache,
     /// A solution to open on the next frame (chosen in a dialog).
@@ -587,6 +591,7 @@ impl App {
             vision_busy: false,
             usages_popup: None,
             database: Default::default(),
+            http: Default::default(),
             media: Default::default(),
             pending_open: None,
             startup: startup.clone(),
@@ -1332,6 +1337,16 @@ impl App {
                 EditorAction::RunTests { ids } => self.run_tests(ids),
                 EditorAction::AskAi { command } => self.ask_ai(command),
                 EditorAction::RunSql { sql } => self.run_sql_in_console(sql),
+                EditorAction::SendRequest { line } => {
+                    if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
+                        self.send_http_request(&path, line);
+                    }
+                }
+                EditorAction::NewGrpcRequest { line } => {
+                    if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
+                        self.new_grpc_request(&path, line);
+                    }
+                }
                 EditorAction::CodeActions { at } => self.request_code_actions(index, at),
                 EditorAction::ApplyCodeAction { action } => self.apply_code_action(index, action),
                 EditorAction::PreviewCodeAction { action } => self.preview_code_action(index, action),
@@ -2409,11 +2424,29 @@ impl App {
                 ResourceKind::Workload => self.install_workload(&resource.id),
                 ResourceKind::LanguageServer => self.install_language_server(),
                 ResourceKind::Debugger => self.install_debugger(),
+                ResourceKind::Grpcurl => self.install_grpcurl(),
             }
         }
         // Stay in the editor: progress is shown in the status bar (and in Settings › SDKs & tools).
         let count = resources.len();
         self.toast(format!("Downloading {count} component(s) into the workspace — progress is shown in the status bar."), None);
+    }
+
+    pub(super) fn install_grpcurl(&mut self) {
+        let key = "grpcurl".to_string();
+        if self.sdk.installs.contains_key(&key) {
+            return;
+        }
+        self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
+        let paths = self.paths.clone();
+        self.spawn(move |tx, ctx| {
+            let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
+            let result = crate::core::toolchain::install_grpcurl(&paths, &CancelToken::new(), &move |progress| {
+                let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::InstallDone(key, result.map(|_| ())));
+        });
     }
 
     pub(super) fn install_debugger(&mut self) {
@@ -2668,6 +2701,10 @@ impl App {
                             self.toast("Debugger installed. Press the debug button to start.", Some(Severity::Info));
                             self.refresh_storage();
                         }
+                        Ok(()) if key == "grpcurl" => {
+                            self.toast("grpcurl installed in the workspace. Send the gRPC request again.", Some(Severity::Info));
+                            self.refresh_storage();
+                        }
                         Ok(()) => {
                             self.toast(format!("{key} installed in the workspace."), Some(Severity::Info));
                             self.refresh_resources(false);
@@ -2776,6 +2813,7 @@ impl App {
                     self.fonts_scanning = false;
                     self.system_fonts = Some(fonts);
                 }
+                Msg::HttpDone(id, result) => self.http_done(id, result),
                 Msg::DebugReady(result) => match result {
                     Ok((program, launch)) => self.launch_debugger(program, launch),
                     Err(error) => self.error(error),

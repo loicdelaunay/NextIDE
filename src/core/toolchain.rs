@@ -1190,6 +1190,29 @@ fn install_python(paths: &WorkspacePaths, cancel: &CancelToken, progress: &dyn F
 
 // GitHub releases -------------------------------------------------------------------
 
+// ------------------------------------------------------------------- grpcurl
+
+/// grpcurl, which sends the gRPC requests of .http files (downloaded into workspace/tools).
+pub fn grpcurl_executable(paths: &WorkspacePaths) -> Option<PathBuf> {
+    let file = paths.tools.join("grpcurl").join(if cfg!(windows) { "grpcurl.exe" } else { "grpcurl" });
+    file.is_file().then_some(file)
+}
+
+/// `grpcurl_1.9.3_linux_x86_64.tar.gz`, `…_windows_x86_64.zip`, `…_osx_arm64.tar.gz`.
+fn grpcurl_asset(name: &str) -> bool {
+    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "osx" } else { "linux" };
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
+    name.starts_with("grpcurl_") && name.contains(&format!("_{os}_{arch}.")) && (name.ends_with(".tar.gz") || name.ends_with(".zip"))
+}
+
+pub fn install_grpcurl(paths: &WorkspacePaths, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<String> {
+    let target = paths.tools.join("grpcurl");
+    let version = install_github_folder(paths, "fullstorydev/grpcurl", &grpcurl_asset, &target, cancel, progress)?;
+    let program = grpcurl_executable(paths).ok_or("grpcurl was downloaded, but its program is not in the archive.")?;
+    make_executable(&program);
+    Ok(version)
+}
+
 /// The download URL (and SHA-256, when GitHub publishes it) of an asset of the latest release.
 fn github_latest_asset(repository: &str, matches: &dyn Fn(&str) -> bool) -> Res<(String, Option<String>)> {
     let api = std::env::var("NEXTIDE_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into());

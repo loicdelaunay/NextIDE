@@ -1207,7 +1207,13 @@ impl App {
         let read_only = doc.read_only && doc.media.is_none();
         let doc_path = doc.path.clone();
         let previewable = doc.media.is_none() && doc.language == crate::core::syntax::Language::Html;
+        let http_file = doc.language == crate::core::syntax::Language::Http;
+        let caret_line = doc.caret_line_col().0;
         let mut preview = false;
+        // An .http file: its environment (http-client.env.json) and a send button.
+        let environments = if http_file { self.http_environment_names(&doc_path) } else { Vec::new() };
+        let mut environment = self.http.environments.get(&doc_path).cloned();
+        let mut send = false;
         Frame::NONE.fill(c.surface).inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1229,6 +1235,33 @@ impl App {
                     ui.add_space(8.0);
                     widgets::badge(ui, "read-only", c.tertiary_container, c.on_tertiary_container);
                 }
+                if http_file {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::chip(ui, th, Some(icons::SEND), "Send", false).on_hover_text("Send the request under the caret (Ctrl+Enter)").clicked() {
+                            send = true;
+                        }
+                        let label = match &environment {
+                            Some(name) => format!("Env: {name}"),
+                            None => "No environment".to_string(),
+                        };
+                        let response = widgets::chip(ui, th, Some(icons::TUNE), &label, environment.is_some())
+                            .on_hover_text("The variables of http-client.env.json (and http-client.private.env.json) used by {{name}}");
+                        egui::Popup::menu(&response).show(|ui| {
+                            ui.set_min_width(200.0);
+                            if widgets::menu_check(ui, th, environment.is_none(), "No environment") {
+                                environment = None;
+                            }
+                            for name in &environments {
+                                if widgets::menu_check(ui, th, environment.as_ref() == Some(name), name) {
+                                    environment = Some(name.clone());
+                                }
+                            }
+                            if environments.is_empty() {
+                                ui.add(egui::Label::new(egui::RichText::new("Add an http-client.env.json next to the file:\n{ \"dev\": { \"host\": \"http://localhost:5000\" } }").font(widgets::small()).color(c.outline)));
+                            }
+                        });
+                    });
+                }
                 // A web page: its live preview in the browser.
                 if previewable {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1241,6 +1274,15 @@ impl App {
         });
         if preview {
             self.open_preview(&doc_path);
+        }
+        if http_file {
+            match environment {
+                Some(name) => self.http.environments.insert(doc_path.clone(), name),
+                None => self.http.environments.remove(&doc_path),
+            };
+            if send {
+                self.send_http_request(&doc_path, caret_line);
+            }
         }
 
         if self.docs[active].media.is_some() {
@@ -1916,6 +1958,7 @@ impl App {
                 "tests" => Tool::Tests,
                 "cve" | "security" => Tool::Security,
                 "database" | "db" => Tool::Database,
+                "http" | "rest" => Tool::Http,
                 _ => Tool::Problems,
             });
         }

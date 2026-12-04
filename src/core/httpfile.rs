@@ -429,7 +429,7 @@ pub fn find_service_protos(root: &Path, service: &str) -> Vec<(PathBuf, String)>
 
 // ------------------------------------------------------------------- colours
 
-/// `text` from `offset`, `{{variables}}` as parameters, the rest as `base` (or uncoloured).
+/// `text` from `offset`, `{{variables}}` as attributes (they stand out), the rest as `base`.
 fn push_with_variables(out: &mut Vec<(Range<usize>, Token)>, offset: usize, text: &str, base: Option<Token>) {
     let mut at = 0;
     while let Some(open) = text[at..].find("{{").map(|o| o + at) {
@@ -439,7 +439,7 @@ fn push_with_variables(out: &mut Vec<(Range<usize>, Token)>, offset: usize, text
                 out.push((offset + at..offset + open, base));
             }
         }
-        out.push((offset + open..offset + close, Token::Parameter));
+        out.push((offset + open..offset + close, Token::Attribute));
         at = close;
     }
     if at < text.len() {
@@ -466,7 +466,7 @@ fn body_tokens(out: &mut Vec<(Range<usize>, Token)>, offset: usize, line: &str) 
             push_with_variables(out, offset + start, &line[start..i], Some(if key { Token::Property } else { Token::String }));
         } else if b == b'{' && bytes.get(i + 1) == Some(&b'{') {
             let close = line[i..].find("}}").map(|c| i + c + 2).unwrap_or(line.len());
-            out.push((offset + i..offset + close, Token::Parameter));
+            out.push((offset + i..offset + close, Token::Attribute));
             i = close;
         } else if b.is_ascii_digit() || (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
             let start = i;
@@ -528,7 +528,7 @@ pub fn tokens(text: &str) -> Vec<(Range<usize>, Token)> {
                     out.push((start..start + line.len(), Token::Comment));
                 } else if variable(line).is_some() {
                     let name_end = trimmed.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(trimmed.len());
-                    out.push((start + indent..start + indent + name_end, Token::Variable));
+                    out.push((start + indent..start + indent + name_end, Token::Attribute));
                     if let Some(equals) = trimmed.find('=') {
                         out.push((start + indent + equals..start + indent + equals + 1, Token::Operator));
                         let value = &trimmed[equals + 1..];
@@ -796,15 +796,15 @@ GRPC localhost:5001/greet.Greeter/SayHello
             let at = text.find(word).unwrap();
             tokens.iter().find(|(r, _)| r.start == at).map(|(_, t)| *t)
         };
-        assert_eq!(colour("@host"), Some(Token::Variable));
+        assert_eq!(colour("@host"), Some(Token::Attribute));
         assert_eq!(colour("### Get"), Some(Token::Comment));
         assert_eq!(colour("GET"), Some(Token::Keyword));
-        assert_eq!(colour("{{host}}"), Some(Token::Parameter));
+        assert_eq!(colour("{{host}}"), Some(Token::Attribute));
         assert_eq!(colour("/a"), Some(Token::String));
         assert_eq!(colour("HTTP/1.1"), Some(Token::Constant));
         assert_eq!(colour("Accept"), Some(Token::Property));
         assert_eq!(colour("\"id\""), Some(Token::Property));
-        assert_eq!(colour("{{id}}"), Some(Token::Parameter));
+        assert_eq!(colour("{{id}}"), Some(Token::Attribute));
         assert_eq!(colour("2,"), Some(Token::Number));
         assert_eq!(colour("true"), Some(Token::Constant));
         assert!(tokens.windows(2).all(|w| w[0].0.end <= w[1].0.start), "sorted, not overlapping");

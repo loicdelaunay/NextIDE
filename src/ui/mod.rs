@@ -11,6 +11,7 @@ pub mod editorgroups;
 pub mod explorer;
 pub mod hover;
 pub mod hovercard;
+pub mod httpclient;
 pub mod icons;
 pub mod keymap;
 pub mod mediaview;

@@ -19,6 +19,8 @@ pub enum Tool {
     Security,
     Tools,
     Database,
+    /// The responses of the requests sent from .http files.
+    Http,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,7 +51,7 @@ impl Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Explorer,
         Tool::Search,
         Tool::NuGet,
@@ -62,6 +64,7 @@ impl Tool {
         Tool::Security,
         Tool::Tools,
         Tool::Database,
+        Tool::Http,
         Tool::Chat,
     ];
 
@@ -80,6 +83,7 @@ impl Tool {
             Tool::Security => "CVE",
             Tool::Tools => "Tools",
             Tool::Database => "Database",
+            Tool::Http => "HTTP Client",
         }
     }
 
