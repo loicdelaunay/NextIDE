@@ -360,9 +360,11 @@ pub fn parse_resolved_completion(item: &Value) -> ResolvedCompletion {
     let documentation: Vec<String> = strip_markdown(&prose.join("\n"))
         .lines()
         .filter(|line| {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("(+ ") {
-                let count: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            // Non-breaking spaces count as spaces.
+            let normalized: String = line.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+            let trimmed = normalized.trim();
+            if let Some(rest) = trimmed.strip_prefix("(+") {
+                let count: String = rest.trim_start().chars().take_while(char::is_ascii_digit).collect();
                 if let (Ok(count), true) = (count.parse::<usize>(), trimmed.ends_with(')')) {
                     overloads = count + 1;
                     return false;
@@ -1292,7 +1294,7 @@ mod tests {
 
     #[test]
     fn resolved_completions_give_signature_documentation_and_edits() {
-        let item = json!({ "label": "Max", "documentation": { "kind": "markdown", "value": "```csharp\nbyte Math.Max(byte val1, byte val2)\n```\n\\(+ 12 overloads\\)  \nReturns the larger of two 8\\-bit unsigned integers\\." },
+        let item = json!({ "label": "Max", "documentation": { "kind": "markdown", "value": "```csharp\nbyte Math.Max(byte val1, byte val2)\n```\n\\(+\u{a0}12\u{a0}overloads\\)  \nReturns the larger of two 8\\-bit unsigned integers\\." },
             "additionalTextEdits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "using System;\n" }] });
         let resolved = parse_resolved_completion(&item);
         assert_eq!(resolved.signature, "byte Math.Max(byte val1, byte val2)");

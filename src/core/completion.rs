@@ -186,7 +186,8 @@ fn is_keyword(language: Language, word: &str) -> bool {
 /// member (`IServiceCollection` for `builder.Services`, the return type of a method), the
 /// namespace of a type, found in the signature the language server describes it with.
 pub fn signature_type(signature: &str, label: &str, kind: u8) -> String {
-    let mut text = signature.trim();
+    let normalized: String = signature.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+    let mut text = normalized.trim();
     // "(extension) …", "(local variable) …", "(awaitable) …".
     while text.starts_with('(') {
         match text.find(')') {

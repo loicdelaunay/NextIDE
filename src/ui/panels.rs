@@ -380,7 +380,7 @@ impl App {
         let th = self.th.clone();
         let c = th.c;
         let mut recheck = false;
-        panel_header(ui, &th, "NuGet packages", |ui| {
+        panel_header(ui, &th, "Dependencies", |ui| {
             recheck = widgets::icon_button(ui, &th, icons::REFRESH, "Check for updates").clicked();
         });
         if recheck {

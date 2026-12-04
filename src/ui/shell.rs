@@ -618,7 +618,7 @@ impl App {
                 ("sdk", icons::DEPLOYED_CODE, "SDKs & tools", true),
                 ("chat", icons::SMART_TOY, "AI chat", true),
                 ("ai", icons::AUTO_AWESOME, "AI assistance", true),
-                ("nuget", icons::PACKAGE_2, "NuGet packages", has_solution),
+                ("nuget", icons::PACKAGE_2, "Dependencies (NuGet packages)", has_solution),
                 ("security", icons::SHIELD, "Check for vulnerabilities (CVE)", has_solution),
                 ("security-ai", icons::AUTO_AWESOME, "Security review with AI", has_solution),
                 ("reindex", icons::DATABASE, "Rebuild the code index", has_solution),
