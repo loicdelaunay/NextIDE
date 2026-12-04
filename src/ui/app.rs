@@ -137,6 +137,8 @@ pub(super) enum Pending {
     Hover { kind: ServerKind, path: PathBuf, at: usize, pinned: bool },
     Signature { path: PathBuf },
     Definition { path: PathBuf, at: usize },
+    /// A type hint clicked: the type, by name when the server does not know it.
+    TypeDefinition { name: String },
     References,
     Rename,
     Format { path: PathBuf, version: u64, save: bool },
@@ -1247,6 +1249,7 @@ impl App {
                 EditorAction::Hover { at, pinned } => self.hover_at(index, at, pinned),
                 EditorAction::ExplainHover => self.explain_hover(index),
                 EditorAction::GotoDefinition { at } => self.go_to_definition(index, at),
+                EditorAction::GotoTypeDefinition { at, name } => self.go_to_type(index, at, name),
                 EditorAction::OpenLocation { path, line } => {
                     if let Some(doc) = self.docs.get_mut(index) {
                         doc.hover = None;
@@ -1428,7 +1431,9 @@ impl App {
                 self.ctx.request_repaint_after_secs(0.3);
                 continue;
             }
-            let Some(kind) = self.server_kind(index).filter(|k| self.server_ready(*k)) else { continue };
+            // Asked while the projects still load too (what is loaded already gets its hints);
+            // asked again once they are.
+            let Some(kind) = self.server_kind(index).filter(|_| self.doc_server_usable(index)) else { continue };
             self.sync_doc(index);
             let (Some(client), Some(doc)) = (self.client(kind), self.docs.get(index)) else { continue };
             let id = client.inlay_hints(&doc.path, doc.buffer.to_lsp(doc.buffer.len_chars()));
@@ -1627,6 +1632,16 @@ impl App {
                     }
                 }
             }
+            Pending::TypeDefinition { name } => {
+                let locations = lsp::parse_locations(&value);
+                match locations.first() {
+                    Some(location) => {
+                        let location = location.clone();
+                        self.open_location(&location);
+                    }
+                    None => self.type_by_name(&name),
+                }
+            }
             Pending::References => {
                 let locations = lsp::parse_locations(&value);
                 let items = self.to_usages(&locations);
@@ -1674,14 +1689,7 @@ impl App {
                 if let Some(index) = self.doc_index(&path) {
                     let doc = &mut self.docs[index];
                     if doc.buffer.version == version {
-                        let mut hints: Vec<super::editor::Inlay> = lsp::parse_inlay_hints(&value)
-                            .into_iter()
-                            .map(|h| super::editor::Inlay {
-                                at: doc.buffer.from_lsp(h.position.line, h.position.character),
-                                text: format!("{}{}{}", if h.padding_left { " " } else { "" }, h.label, if h.padding_right { " " } else { "" }),
-                                caret_after: h.kind == 2 || h.padding_right,
-                            })
-                            .collect();
+                        let mut hints: Vec<super::editor::Inlay> = lsp::parse_inlay_hints(&value).into_iter().map(|h| inlay_from_lsp(&doc.buffer, h)).collect();
                         hints.sort_by_key(|h| h.at);
                         doc.inlay_hints = hints;
                         doc.inlay_version = Some(version);
@@ -1689,6 +1697,34 @@ impl App {
                 }
             }
             Pending::Command => {}
+        }
+    }
+
+    /// A type hint clicked: where its type is declared, as the server says.
+    fn go_to_type(&mut self, index: usize, at: usize, name: String) {
+        if let Some(kind) = self.server_kind(index).filter(|_| self.doc_server_usable(index)) {
+            self.sync_doc(index);
+            if let (Some(client), Some(doc)) = (self.client(kind), self.docs.get(index)) {
+                let id = client.type_definition(&doc.path, Self::lsp_position(doc, at));
+                self.pending.insert((kind, id), Pending::TypeDefinition { name });
+                return;
+            }
+        }
+        self.type_by_name(&name);
+    }
+
+    /// A type declared in the solution, found by its name (`List<int>?` → `List`).
+    fn type_by_name(&mut self, label: &str) {
+        let name: String = label.trim_start_matches(':').trim().chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.').collect();
+        let name = name.rsplit('.').next().unwrap_or(&name).to_string();
+        let root = self.solution.as_ref().map(|s| s.root.clone());
+        let hit = root.and_then(|root| self.index.search_symbols(&root, &name, 40).into_iter().find(|h| h.name == name && h.kind.is_type()));
+        match hit {
+            Some(hit) => {
+                let length = hit.name.chars().count();
+                self.open_at(&hit.path, hit.line, hit.column.saturating_sub(1), length);
+            }
+            None => self.toast(format!("{} has no source in the solution.", label.trim_start_matches(':').trim()), None),
         }
     }
 
@@ -2503,5 +2539,31 @@ impl Drop for App {
         self.lsp = None;
         self.servers.clear();
         self.db.optimize();
+    }
+}
+
+/// A hint of the server as the editor draws it, as in Rider: a type given before a name
+/// (Roslyn's `var int total`) goes after it (`var total :int`), and a type hint can be clicked
+/// to go to its type.
+fn inlay_from_lsp(buffer: &Buffer, hint: lsp::InlayHint) -> super::editor::Inlay {
+    let at = buffer.from_lsp(hint.position.line, hint.position.character);
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let starts_name = buffer.char(at).is_some_and(|c| is_name(c) || c == '@');
+    if hint.kind == 1 && starts_name {
+        let mut end = at + 1;
+        while buffer.char(end).is_some_and(is_name) {
+            end += 1;
+        }
+        let label = if hint.label.starts_with(':') { hint.label } else { format!(":{}", hint.label) };
+        return super::editor::Inlay { at: end, text: label, caret_after: false, pad_left: true, pad_right: false, target: Some(at) };
+    }
+    super::editor::Inlay {
+        at,
+        text: hint.label,
+        caret_after: hint.kind == 2 || hint.padding_right,
+        pad_left: hint.padding_left,
+        pad_right: hint.padding_right,
+        // `new()` → `new Customer()`: the type of what `new` creates.
+        target: (hint.kind == 1).then(|| at.saturating_sub(1)),
     }
 }

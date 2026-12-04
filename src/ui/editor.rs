@@ -95,6 +95,8 @@ pub enum EditorAction {
     Hover { at: usize, pinned: bool },
     SignatureHelp,
     GotoDefinition { at: usize },
+    /// A type hint was clicked: the type of what is at `at` (named `name` in the hint).
+    GotoTypeDefinition { at: usize, name: String },
     FindReferences { at: usize },
     Rename { at: usize },
     Format,
@@ -166,13 +168,36 @@ const LOCAL_SYNTAX: &str = "nextide-syntax";
 /// Inlay hints (Settings > Features), as `inlay::InlayOptions` bits.
 pub static INLAY_HINTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(63);
 
-/// A hint the server shows inside the code: where (char index), its text (with its padding),
-/// and whether the caret at that place stands after it (parameter names) or before (types).
+/// A hint the server shows inside the code, drawn as a discreet chip: where (char index), its
+/// label, the gaps around it, and whether the caret at that place stands after it (parameter
+/// names) or before (types). A type hint can be clicked: `target` is where to ask for the type.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inlay {
     pub at: usize,
     pub text: String,
     pub caret_after: bool,
+    pub pad_left: bool,
+    pub pad_right: bool,
+    pub target: Option<usize>,
+}
+
+/// An inlay hint of a line being drawn: its column in the line.
+#[derive(Debug, Clone, PartialEq)]
+struct LineHint {
+    column: usize,
+    text: String,
+    caret_after: bool,
+    pad_left: bool,
+    pad_right: bool,
+    target: Option<usize>,
+}
+
+impl LineHint {
+    /// Characters it takes in the line as drawn: the gaps around the chip, the chip's own
+    /// margins, and the label.
+    fn len(&self) -> usize {
+        self.text.chars().count() + 2 + usize::from(self.pad_left) + usize::from(self.pad_right)
+    }
 }
 
 /// What follows an accepted completion (Settings > Features), as `completion::Options` bits.
@@ -1263,67 +1288,94 @@ fn column_x(galley: &egui::Galley, column: usize) -> f32 {
     galley.pos_from_cursor(CCursor::new(column)).min.x
 }
 
-/// The inlay hints of a line, while they match the text: (column, text, caret after it).
-fn line_hints(doc: &Doc, line_start: usize, line_len: usize) -> Vec<(usize, String, bool)> {
+/// The inlay hints of a line, while they match the text.
+fn line_hints(doc: &Doc, line_start: usize, line_len: usize) -> Vec<LineHint> {
     if doc.inlay_version != Some(doc.buffer.version) || doc.inlay_hints.is_empty() || INLAY_HINTS.load(std::sync::atomic::Ordering::Relaxed) & 1 == 0 {
         return Vec::new();
     }
     let first = doc.inlay_hints.partition_point(|h| h.at < line_start);
-    doc.inlay_hints[first..].iter().take_while(|h| h.at <= line_start + line_len).map(|h| (h.at - line_start, h.text.clone(), h.caret_after)).collect()
+    doc.inlay_hints[first..]
+        .iter()
+        .take_while(|h| h.at <= line_start + line_len)
+        .map(|h| LineHint { column: h.at - line_start, text: h.text.clone(), caret_after: h.caret_after, pad_left: h.pad_left, pad_right: h.pad_right, target: h.target })
+        .collect()
 }
 
 /// Column of the text → index in the line as drawn (with the hints before it).
-fn to_display(column: usize, hints: &[(usize, String, bool)]) -> usize {
-    column + hints.iter().filter(|(at, _, after)| *at < column || (*at == column && *after)).map(|(_, text, _)| text.chars().count()).sum::<usize>()
+fn to_display(column: usize, hints: &[LineHint]) -> usize {
+    column + hints.iter().filter(|h| h.column < column || (h.column == column && h.caret_after)).map(LineHint::len).sum::<usize>()
 }
 
 /// Index in the line as drawn → column of the text (a place inside a hint goes to the hint's).
-fn from_display(index: usize, hints: &[(usize, String, bool)]) -> usize {
+fn from_display(index: usize, hints: &[LineHint]) -> usize {
     let mut offset = 0;
-    for (at, text, _) in hints {
-        let start = at + offset;
-        let length = text.chars().count();
+    for hint in hints {
+        let start = hint.column + offset;
+        let length = hint.len();
         if index < start {
             break;
         }
         if index < start + length {
-            return *at;
+            return hint.column;
         }
         offset += length;
     }
     index.saturating_sub(offset)
 }
 
-/// How hints look: smaller, dimmed, on a light background.
+/// Where each chip is in the line as drawn: (hint index, display range of the chip itself,
+/// without the gaps around it).
+fn chip_ranges(hints: &[LineHint]) -> Vec<(usize, Range<usize>)> {
+    let mut offset = 0;
+    hints
+        .iter()
+        .enumerate()
+        .map(|(index, hint)| {
+            let start = hint.column + offset + usize::from(hint.pad_left);
+            offset += hint.len();
+            (index, start..start + hint.text.chars().count() + 2)
+        })
+        .collect()
+}
+
+/// How hint labels look: smaller and dimmed (the chip behind them is painted apart).
 fn hint_format(font: &FontId, th: &Theme) -> TextFormat {
     TextFormat {
         font_id: FontId::new(font.size * 0.86, font.family.clone()),
-        color: Theme::alpha(th.c.on_surface_variant, 0.85),
-        background: Theme::alpha(th.c.on_surface, 0.07),
+        color: Theme::alpha(th.c.on_surface_variant, 0.9),
         valign: egui::Align::Center,
         ..Default::default()
     }
 }
 
 /// A line as drawn: its text coloured by `spans` (byte ranges), with the hints inserted.
-fn line_job(text: &str, hints: &[(usize, String, bool)], spans: &[(Range<usize>, Color32)], base: &TextFormat, hint: &TextFormat) -> LayoutJob {
+fn line_job(text: &str, hints: &[LineHint], spans: &[(Range<usize>, Color32)], base: &TextFormat, hint: &TextFormat) -> LayoutJob {
     let mut job = LayoutJob::default();
+    // Narrow spaces: the gaps around a chip and its margins.
+    let gap = TextFormat { font_id: FontId::new(hint.font_id.size * 0.45, hint.font_id.family.clone()), valign: egui::Align::Center, ..Default::default() };
+    let push_hint = |job: &mut LayoutJob, h: &LineHint| {
+        if h.pad_left {
+            job.append(" ", 0.0, gap.clone());
+        }
+        job.append(" ", 0.0, gap.clone());
+        job.append(&h.text, 0.0, hint.clone());
+        job.append(" ", 0.0, gap.clone());
+        if h.pad_right {
+            job.append(" ", 0.0, gap.clone());
+        }
+    };
     // Hints by byte offset in the line.
-    let mut hint_bytes: Vec<(usize, &str)> = Vec::new();
-    for (column, label, _) in hints {
-        let byte = text.char_indices().nth(*column).map(|(b, _)| b).unwrap_or(text.len());
-        hint_bytes.push((byte, label.as_str()));
-    }
+    let hint_bytes: Vec<usize> = hints.iter().map(|h| text.char_indices().nth(h.column).map(|(b, _)| b).unwrap_or(text.len())).collect();
     let mut next = 0;
     let mut append = |job: &mut LayoutJob, from: usize, to: usize, format: &TextFormat| {
         let mut start = from;
-        while next < hint_bytes.len() && hint_bytes[next].0 < to {
-            let at = hint_bytes[next].0.max(start);
+        while next < hint_bytes.len() && hint_bytes[next] < to {
+            let at = hint_bytes[next].max(start);
             if at > start {
                 job.append(&text[start..at], 0.0, format.clone());
                 start = at;
             }
-            job.append(hint_bytes[next].1, 0.0, hint.clone());
+            push_hint(job, &hints[next]);
             next += 1;
         }
         if to > start {
@@ -1346,8 +1398,8 @@ fn line_job(text: &str, hints: &[(usize, String, bool)], spans: &[(Range<usize>,
         append(&mut job, cursor, text.len(), base);
     }
     // Hints at the end of the line.
-    while next < hint_bytes.len() {
-        job.append(hint_bytes[next].1, 0.0, hint.clone());
+    while next < hints.len() {
+        push_hint(&mut job, &hints[next]);
         next += 1;
     }
     if job.sections.is_empty() {
@@ -1356,8 +1408,28 @@ fn line_job(text: &str, hints: &[(usize, String, bool)], spans: &[(Range<usize>,
     job
 }
 
+/// Paints the chips of a line's hints behind its text; the one under the pointer, when it
+/// can be clicked, stands out.
+fn paint_chips(painter: &egui::Painter, galley: &egui::Galley, hints: &[LineHint], origin: Pos2, height: f32, hovered: Option<usize>, th: &Theme) {
+    for (index, range) in chip_ranges(hints) {
+        let left = origin.x + column_x(galley, range.start);
+        let right = origin.x + column_x(galley, range.end);
+        let rect = Rect::from_min_max(pos2(left, origin.y + height * 0.12), pos2(right, origin.y + height * 0.88));
+        let strong = hovered == Some(index) && hints[index].target.is_some();
+        painter.rect_filled(rect, CornerRadius::same(4), Theme::alpha(th.c.on_surface, if strong { 0.16 } else { 0.075 }));
+    }
+}
+
+/// The clickable chip (type hint) under `x` in a line as drawn: (hint index, its target).
+fn chip_at(galley: &egui::Galley, hints: &[LineHint], x: f32) -> Option<(usize, usize)> {
+    chip_ranges(hints).into_iter().find_map(|(index, range)| {
+        let inside = x >= column_x(galley, range.start) && x <= column_x(galley, range.end);
+        hints[index].target.filter(|_| inside).map(|target| (index, target))
+    })
+}
+
 /// The galley of a line as drawn (for hit tests), and its hints.
-fn display_galley(ui: &Ui, doc: &Doc, line: usize, font: &FontId, th: &Theme) -> (Arc<egui::Galley>, Vec<(usize, String, bool)>) {
+fn display_galley(ui: &Ui, doc: &Doc, line: usize, font: &FontId, th: &Theme) -> (Arc<egui::Galley>, Vec<LineHint>) {
     let text = doc.buffer.line(line);
     let line_start = doc.buffer.rope.line_to_char(line);
     let hints = line_hints(doc, line_start, text.chars().count());
@@ -1436,6 +1508,20 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
+        // A type hint under the pointer is a link to its type: (line, hint, target, label).
+        let chip_hover: Option<(usize, usize, usize, String)> = if doc.inlay_hints.is_empty() || response.dragged() {
+            None
+        } else {
+            response.hover_pos().filter(|p| p.x >= m.text_left() && !in_lens(doc, *p)).and_then(|pos| {
+                let line = m.line_at(pos.y - m.origin.y, doc.buffer.line_count()).min(doc.buffer.line_count().saturating_sub(1));
+                let (galley, hints) = display_galley(ui, doc, line, &m.font, th);
+                chip_at(&galley, &hints, pos.x - m.text_left()).map(|(index, target)| (line, index, target, hints[index].text.trim_start_matches(':').trim().to_string()))
+            })
+        };
+        if let Some((_, _, _, name)) = &chip_hover {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            response.clone().on_hover_text_at_pointer(format!("Go to {name}"));
+        }
         // Ctrl held over a word: it becomes a link (Ctrl+click goes to its declaration, or shows
         // the documentation of a keyword).
         let mut link_word: Option<Range<usize>> = None;
@@ -1466,6 +1552,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             } else if response.double_clicked() {
                 let word = doc.buffer.word_range(at);
                 doc.sel = Selection { anchor: word.start, head: word.end };
+            } else if let Some((_, _, target, name)) = chip_hover.clone().filter(|_| response.clicked() && !modifiers.shift) {
+                actions.push(EditorAction::GotoTypeDefinition { at: target, name });
             } else if response.clicked() && modifiers.command {
                 doc.sel = Selection::caret(at);
                 actions.push(EditorAction::GotoDefinition { at });
@@ -1799,6 +1887,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let galley = painter.layout_job(job);
             let x0 = m.text_left();
             let text_y = top + (row_height - galley.size().y.max(1.0)) / 2.0;
+            let chip_line_hover = chip_hover.as_ref().filter(|h| h.0 == line).map(|h| h.1);
 
             // Selection and find matches behind the text.
             let line_range = line_start_char..line_start_char + line_len;
@@ -1834,10 +1923,14 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 let ghost_galley = painter.layout_job(ghost_job);
                 let width = ghost_galley.size().x;
                 let row = |left: f32, right: f32| Rect::from_min_max(pos2(left, top), pos2(right, top + row_height)).intersect(clip);
-                painter.with_clip_rect(row(clip.left(), caret_x)).galley(pos2(x0, text_y), galley.clone(), c.on_surface);
+                let (before, after) = (painter.with_clip_rect(row(clip.left(), caret_x)), painter.with_clip_rect(row(caret_x + width, clip.right())));
+                paint_chips(&before, &galley, &hints, pos2(x0, text_y), galley.size().y, chip_line_hover, th);
+                paint_chips(&after, &galley, &hints, pos2(x0 + width, text_y), galley.size().y, chip_line_hover, th);
+                before.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
                 painter.galley(pos2(caret_x, text_y), ghost_galley, c.on_surface_variant);
-                painter.with_clip_rect(row(caret_x + width, clip.right())).galley(pos2(x0 + width, text_y), galley.clone(), c.on_surface);
+                after.galley(pos2(x0 + width, text_y), galley.clone(), c.on_surface);
             } else {
+                paint_chips(&painter, &galley, &hints, pos2(x0, text_y), galley.size().y, chip_line_hover, th);
                 painter.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
             }
 
@@ -2528,6 +2621,19 @@ mod tests {
 
     fn caret(doc: &mut Doc, at: usize) {
         doc.sel = Selection::caret(at);
+    }
+
+    #[test]
+    fn hint_chips_map_columns_and_clicks() {
+        // `var total = 1;` drawn as `var total :int = 1;`: the chip sits after the name.
+        let hint = LineHint { column: 9, text: ":int".into(), caret_after: false, pad_left: true, pad_right: false, target: Some(4) };
+        let hints = [hint];
+        assert_eq!(hints[0].len(), 7);
+        assert_eq!(to_display(9, &hints), 9, "the caret at the end of the name stays before the chip");
+        assert_eq!(to_display(10, &hints), 17);
+        assert_eq!(from_display(12, &hints), 9, "inside the chip: its place");
+        assert_eq!(from_display(17, &hints), 10);
+        assert_eq!(chip_ranges(&hints), vec![(0, 10..16)]);
     }
 
     #[test]

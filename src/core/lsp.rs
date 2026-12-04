@@ -896,6 +896,11 @@ impl LspClient {
         self.request("textDocument/definition", Self::position_params(path, position))
     }
 
+    /// Where the type of what is at `position` is declared (a variable's, a parameter's…).
+    pub fn type_definition(&self, path: &Path, position: LspPosition) -> i64 {
+        self.request("textDocument/typeDefinition", Self::position_params(path, position))
+    }
+
     pub fn references(&self, path: &Path, position: LspPosition) -> i64 {
         let mut params = Self::position_params(path, position);
         params["context"] = json!({ "includeDeclaration": true });
