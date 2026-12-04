@@ -6,11 +6,61 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::build::{OutputKind, Severity};
-use crate::core::paths::format_size;
+use crate::core::db::keys;
+use crate::core::paths::{format_size, same_path};
 use crate::core::sdk::{self, Component, InstallProgress, KNOWN_WORKLOADS};
 use crate::core::toolchain::{self, Component as ToolComponent, ServerKind, Toolchain};
 use egui::{Align, Align2, Layout, Sense, Ui, pos2, vec2};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+/// Files the Problems window lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProblemsScope {
+    File,
+    Project,
+    All,
+}
+
+impl ProblemsScope {
+    pub fn id(self) -> &'static str {
+        match self {
+            ProblemsScope::File => "file",
+            ProblemsScope::Project => "project",
+            ProblemsScope::All => "all",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "file" => ProblemsScope::File,
+            "project" => ProblemsScope::Project,
+            _ => ProblemsScope::All,
+        }
+    }
+}
+
+/// One entry of the Problems window.
+pub(super) struct Problem<'a> {
+    pub severity: Severity,
+    pub code: &'a str,
+    pub message: &'a str,
+    pub path: Option<&'a Path>,
+    /// The project of a build problem that names no file.
+    pub project: Option<&'a Path>,
+    /// 1-based; 0 when the problem has no line.
+    pub line: usize,
+    /// 0-based.
+    pub column: usize,
+    pub length: usize,
+}
+
+/// A path as a lookup key: Windows paths without regard to case or slash direction, as
+/// `same_path` compares them.
+fn path_key(path: &Path) -> Cow<'_, str> {
+    if cfg!(windows) { Cow::Owned(path.to_string_lossy().replace('/', "\\").to_lowercase()) } else { path.to_string_lossy() }
+}
 
 fn relative(root: Option<&Path>, path: &Path) -> String {
     root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path).to_string_lossy().to_string()
@@ -1003,87 +1053,158 @@ impl App {
 
     // ------------------------------------------------------------- bottom panels
 
+    /// Every problem known, without repeats: the live ones of open files, what the servers
+    /// analysing the whole solution say about the other files, and the last build for the rest.
+    pub(super) fn collect_problems(&self) -> Vec<Problem<'_>> {
+        let mut problems: Vec<Problem> = Vec::new();
+        let open: HashSet<Cow<str>> = self.docs.iter().map(|d| path_key(&d.path)).collect();
+        for doc in &self.docs {
+            for d in &doc.diagnostics {
+                problems.push(Problem { severity: d.severity, code: &d.code, message: &d.message, path: Some(&doc.path), project: None, line: d.line, column: d.column.saturating_sub(1), length: d.range.len() });
+            }
+        }
+        let mut covered: HashSet<Cow<str>> = HashSet::new();
+        let mut analysed: HashSet<(Cow<str>, usize, &str)> = HashSet::new();
+        for files in self.workspace_diagnostics.values() {
+            for (path, items) in files {
+                let key = path_key(path);
+                if open.contains(&key) {
+                    continue;
+                }
+                for d in items.iter().filter(|d| d.severity != Severity::Hint) {
+                    let length = if d.range.end.line == d.range.start.line { d.range.end.character.saturating_sub(d.range.start.character) } else { 0 };
+                    let line = d.range.start.line + 1;
+                    problems.push(Problem { severity: d.severity, code: &d.code, message: &d.message, path: Some(path), project: None, line, column: d.range.start.character, length });
+                    analysed.insert((key.clone(), line, &d.code));
+                }
+                covered.insert(key);
+            }
+        }
+        if !self.build_diagnostics.is_empty() {
+            let served: HashSet<Cow<str>> = self.docs.iter().filter(|d| ServerKind::for_language(d.language).is_some_and(|k| self.server_ready(k))).map(|d| path_key(&d.path)).collect();
+            for d in &self.build_diagnostics {
+                if let Some(file) = &d.file {
+                    let key = path_key(file);
+                    // A file the solution-wide analysis covers: its compiler errors are live
+                    // there; analyzer warnings (not analysed in closed files) come from the build.
+                    let repeated = covered.contains(&key) && (d.code.starts_with("CS") || analysed.contains(&(key.clone(), d.line, d.code.as_str())));
+                    if served.contains(&key) || repeated {
+                        continue;
+                    }
+                }
+                problems.push(Problem { severity: d.severity, code: &d.code, message: &d.message, path: d.file.as_deref(), project: d.project.as_deref().map(Path::new), line: d.line, column: d.column.saturating_sub(1), length: 0 });
+            }
+        }
+        problems
+    }
+
     pub(super) fn problems_panel(&mut self, ui: &mut Ui) {
         let th = self.th.clone();
         let c = th.c;
-        struct Problem {
-            severity: Severity,
-            code: String,
-            message: String,
-            path: Option<PathBuf>,
-            line: usize,
-            column: usize,
-            length: usize,
-        }
-        let mut problems: Vec<Problem> = Vec::new();
-        for doc in &self.docs {
-            for diagnostic in &doc.diagnostics {
-                problems.push(Problem { severity: diagnostic.severity, code: diagnostic.code.clone(), message: diagnostic.message.clone(), path: Some(doc.path.clone()), line: diagnostic.line, column: diagnostic.column.saturating_sub(1), length: diagnostic.range.len() });
+        self.problems_shown_at = ui.input(|i| i.time);
+        let mut problems = self.collect_problems();
+
+        // Scopes, as in Rider: the current file, its project, every project.
+        let active = self.docs.get(self.active).filter(|d| d.media.is_none()).map(|d| d.path.as_path());
+        let project = active.and_then(|a| self.solution.as_ref()?.project_for_file(a));
+        let in_file = |p: &Problem| p.path.zip(active).is_some_and(|(path, active)| same_path(path, active));
+        let in_project = |p: &Problem| match (project, p.path, p.project) {
+            (Some(project), Some(path), _) => path.starts_with(project.dir()),
+            (Some(project), None, Some(owner)) => same_path(owner, &project.path),
+            _ => false,
+        };
+        let counts = [problems.iter().filter(|p| in_file(p)).count(), problems.iter().filter(|p| in_project(p)).count(), problems.len()];
+        let file_name = active.and_then(|a| a.file_name()).map(|n| n.to_string_lossy().to_string());
+        let mut scope = self.problems_scope;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let options = [
+                (ProblemsScope::File, "Current file", file_name.as_ref().map(|n| format!("Problems of {n}")).unwrap_or_else(|| "No file is open".into())),
+                (ProblemsScope::Project, "Project", project.map(|p| format!("Problems of the {} project", p.name)).unwrap_or_else(|| "The current file belongs to no project".into())),
+                (ProblemsScope::All, "All projects", "Problems of every project of the solution".into()),
+            ];
+            for ((value, label, tip), count) in options.into_iter().zip(counts) {
+                let text = if count > 0 { format!("{label}  {count}") } else { label.to_string() };
+                if widgets::chip(ui, &th, None, &text, scope == value).on_hover_text(tip).clicked() {
+                    scope = value;
+                }
             }
-        }
-        for diagnostic in &self.build_diagnostics {
-            // Live diagnostics of open documents supersede what the last build said about them.
-            let open = diagnostic.file.as_ref().map(|f| self.docs.iter().any(|d| &d.path == f && d.is_csharp())).unwrap_or(false);
-            if open && self.lsp_state == LspState::Ready {
-                continue;
-            }
-            problems.push(Problem { severity: diagnostic.severity, code: diagnostic.code.clone(), message: diagnostic.message.clone(), path: diagnostic.file.clone(), line: diagnostic.line, column: diagnostic.column.saturating_sub(1), length: 0 });
+        });
+        ui.add_space(4.0);
+        match scope {
+            ProblemsScope::File => problems.retain(|p| in_file(p)),
+            ProblemsScope::Project => problems.retain(|p| in_project(p)),
+            ProblemsScope::All => {}
         }
         problems.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
 
+        let mut open: Option<(PathBuf, usize, usize, usize)> = None;
         if problems.is_empty() {
-            empty_state(ui, &th, icons::TASK_ALT, "No problems", "Errors and warnings from the editor and from builds are listed here.");
-            return;
-        }
-        let root = self.solution.as_ref().map(|s| s.root.clone());
-        let mut open = None;
-        // Code column as wide as the longest code (CS0103, E0308, UnusedVariable…), within bounds.
-        let longest = problems.iter().map(|p| p.code.as_str()).max_by_key(|c| c.chars().count()).unwrap_or("");
-        let code_width = ui.painter().layout_no_wrap(longest.to_string(), widgets::mono(11.5), c.on_surface_variant).size().x.clamp(52.0, 150.0);
-        let message_x = 36.0 + code_width + 12.0;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show_rows(ui, 26.0, problems.len(), |ui, range| {
-            for (index, problem) in problems[range.clone()].iter().enumerate() {
-                let (rect, response) = widgets::row(ui, &th, ("problem", range.start + index), 26.0, false);
-                let glyph = match problem.severity {
-                    Severity::Error => icons::ERROR,
-                    Severity::Warning => icons::WARNING,
-                    _ => icons::INFO,
-                };
-                widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 3.0), egui::Vec2::splat(20.0)), glyph, 16.0, th.severity(problem.severity));
-                let location = match &problem.path {
-                    Some(path) if problem.line > 0 => format!("{}:{}", relative(root.as_deref(), path), problem.line),
-                    Some(path) => relative(root.as_deref(), path),
-                    None => String::new(),
-                };
-                let location_width = ui.painter().layout_no_wrap(location.clone(), widgets::small(), c.outline).size().x.min(rect.width() * 0.4);
-                widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.center().y), code_width, &problem.code, widgets::mono(11.5), c.on_surface_variant);
-                widgets::paint_text_clipped(ui, pos2(rect.left() + message_x, rect.center().y), rect.width() - message_x - 24.0 - location_width, &problem.message, widgets::body(), c.on_surface);
-                widgets::paint_text_clipped(ui, pos2(rect.right() - 12.0 - location_width, rect.center().y), location_width, &location, widgets::small(), c.outline);
-                let response = response.on_hover_text(&problem.message);
-                if response.clicked() {
-                    if let Some(path) = &problem.path {
-                        open = Some((path.clone(), problem.line.max(1), problem.column, problem.length));
+            let detail = match scope {
+                ProblemsScope::File => match &file_name {
+                    Some(name) => format!("{name} has no errors or warnings."),
+                    None => "Open a file to see its problems.".into(),
+                },
+                ProblemsScope::Project => match project {
+                    Some(project) => format!("The {} project has no errors or warnings.", project.name),
+                    None => "The current file belongs to no project.".into(),
+                },
+                ProblemsScope::All => "Errors and warnings of every project, from the editor, the language servers and builds, are listed here.".into(),
+            };
+            empty_state(ui, &th, icons::TASK_ALT, "No problems", &detail);
+        } else {
+            let root = self.solution.as_ref().map(|s| s.root.as_path());
+            // Code column as wide as the longest code (CS0103, E0308, UnusedVariable…), within bounds.
+            let longest = problems.iter().map(|p| p.code).max_by_key(|c| c.chars().count()).unwrap_or("");
+            let code_width = ui.painter().layout_no_wrap(longest.to_string(), widgets::mono(11.5), c.on_surface_variant).size().x.clamp(52.0, 150.0);
+            let message_x = 36.0 + code_width + 12.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show_rows(ui, 26.0, problems.len(), |ui, range| {
+                for (index, problem) in problems[range.clone()].iter().enumerate() {
+                    let (rect, response) = widgets::row(ui, &th, ("problem", range.start + index), 26.0, false);
+                    let glyph = match problem.severity {
+                        Severity::Error => icons::ERROR,
+                        Severity::Warning => icons::WARNING,
+                        _ => icons::INFO,
+                    };
+                    widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 3.0), egui::Vec2::splat(20.0)), glyph, 16.0, th.severity(problem.severity));
+                    let location = match problem.path {
+                        Some(path) if problem.line > 0 => format!("{}:{}", relative(root, path), problem.line),
+                        Some(path) => relative(root, path),
+                        None => String::new(),
+                    };
+                    let location_width = ui.painter().layout_no_wrap(location.clone(), widgets::small(), c.outline).size().x.min(rect.width() * 0.4);
+                    widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.center().y), code_width, problem.code, widgets::mono(11.5), c.on_surface_variant);
+                    widgets::paint_text_clipped(ui, pos2(rect.left() + message_x, rect.center().y), rect.width() - message_x - 24.0 - location_width, problem.message, widgets::body(), c.on_surface);
+                    widgets::paint_text_clipped(ui, pos2(rect.right() - 12.0 - location_width, rect.center().y), location_width, &location, widgets::small(), c.outline);
+                    let target = problem.path.map(|path| (path.to_path_buf(), problem.line.max(1), problem.column, problem.length));
+                    let response = response.on_hover_text(problem.message);
+                    if response.clicked() && target.is_some() {
+                        open = target.clone();
                     }
-                }
-                response.context_menu(|ui| {
-                    if widgets::menu_item(ui, &th, icons::OPEN_IN_NEW, "Go to the problem", "", problem.path.is_some()) {
-                        if let Some(path) = &problem.path {
-                            open = Some((path.clone(), problem.line.max(1), problem.column, problem.length));
+                    response.context_menu(|ui| {
+                        if widgets::menu_item(ui, &th, icons::OPEN_IN_NEW, "Go to the problem", "", target.is_some()) {
+                            open = target.clone();
                         }
-                    }
-                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy message", "", true) {
-                        ui.ctx().copy_text(problem.message.clone());
-                    }
-                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy with code and location", "", true) {
-                        ui.ctx().copy_text(format!("{} {}: {}", location, problem.code, problem.message));
-                    }
-                    if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, &format!("Look up {} online", problem.code), "", !problem.code.is_empty()) {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://www.bing.com/search?q={}+C%23", problem.code)));
-                    }
-                });
-            }
-        });
+                        if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy message", "", true) {
+                            ui.ctx().copy_text(problem.message.to_string());
+                        }
+                        if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy with code and location", "", true) {
+                            ui.ctx().copy_text(format!("{} {}: {}", location, problem.code, problem.message));
+                        }
+                        if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, &format!("Look up {} online", problem.code), "", !problem.code.is_empty()) {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://www.bing.com/search?q={}+C%23", problem.code)));
+                        }
+                    });
+                }
+            });
+        }
+        if scope != self.problems_scope {
+            self.problems_scope = scope;
+            self.db.set_setting(keys::PROBLEMS_SCOPE, scope.id());
+            self.workspace_outdated = true;
+        }
         if let Some((path, line, column, length)) = open {
             self.open_at(&path, line, column, length);
         }

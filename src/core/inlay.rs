@@ -36,11 +36,16 @@ impl InlayOptions {
         if self.enabled { self } else { InlayOptions { enabled: false, types: false, lambda_types: false, object_creation: false, parameters: false, hide_redundant: self.hide_redundant } }
     }
 
-    /// Roslyn: options asked with `workspace/configuration` as `csharp|inlay_hints.<name>`.
+    /// Roslyn: options asked with `workspace/configuration` as `csharp|inlay_hints.<name>`
+    /// (with the scope of its analysis: compiler problems of every file, for the Problems panel).
     pub fn csharp(self) -> Value {
         let o = self.effective();
         let text = |on: bool| Value::String(on.to_string());
         json!({
+            "csharp|background_analysis": {
+                "dotnet_compiler_diagnostics_scope": "fullSolution",
+                "dotnet_analyzer_diagnostics_scope": "openFiles",
+            },
             "csharp|inlay_hints": {
                 "dotnet_enable_inlay_hints_for_parameters": text(o.parameters),
                 "dotnet_enable_inlay_hints_for_literal_parameters": text(o.parameters),

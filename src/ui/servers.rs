@@ -239,6 +239,7 @@ impl App {
             LspEvent::Initialized => {
                 server.state = LspState::Ready;
                 server.status.clear();
+                self.workspace_outdated = true;
                 for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
                     doc.diagnostics_pulled_version = None;
                 }
@@ -268,6 +269,7 @@ impl App {
                 self.tools_log.push((format!("{} stopped.", kind.label()), OutputKind::Error));
                 self.tools_log.extend(recent.into_iter().map(|line| (line, OutputKind::Standard)));
                 self.pending.retain(|(k, _), _| *k != kind);
+                self.workspace_diagnostics.retain(|(k, _), _| *k != kind);
                 true
             }
             _ => false,

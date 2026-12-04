@@ -190,6 +190,18 @@ pub fn parse_code_actions(result: &Value) -> Vec<CodeAction> {
     actions
 }
 
+/// The full reports of a `workspace/diagnostic` answer, by file.
+pub fn parse_workspace_diagnostics(report: &Value) -> Vec<(PathBuf, Vec<LspDiagnostic>)> {
+    report
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("kind").and_then(Value::as_str) != Some("unchanged"))
+        .filter_map(|item| Some((uri_to_path(item.get("uri")?.as_str()?)?, parse_diagnostics(item.get("items").unwrap_or(&Value::Null)))))
+        .collect()
+}
+
 pub fn parse_diagnostics(items: &Value) -> Vec<LspDiagnostic> {
     items
         .as_array()
@@ -579,6 +591,8 @@ pub enum LspEvent {
     ApplyEdit(Value),
     /// The server's inlay hints changed (options, projects loaded): ask for them again.
     RefreshInlayHints,
+    /// Diagnostics of every file of the workspace from one source (`workspace/diagnostic`).
+    WorkspaceDiagnostics { source: String, files: Vec<(PathBuf, Vec<LspDiagnostic>)> },
 }
 
 struct Shared {
@@ -587,6 +601,9 @@ struct Shared {
     outbox: Mutex<Option<Vec<Value>>>,
     diagnostic_sources: Mutex<Vec<String>>,
     pulls: Mutex<HashMap<i64, (PathBuf, String)>>,
+    /// Sources that report on every file of the workspace, and their requests in flight.
+    workspace_sources: Mutex<Vec<String>>,
+    workspace_pulls: Mutex<HashMap<i64, String>>,
     next_id: AtomicI64,
     /// Settings by section (`python`, `json`…): answers `workspace/configuration`, and is sent
     /// with `workspace/didChangeConfiguration` once initialized.
@@ -663,6 +680,8 @@ impl LspClient {
             outbox: Mutex::new(Some(Vec::new())),
             diagnostic_sources: Mutex::new(Vec::new()),
             pulls: Mutex::new(HashMap::new()),
+            workspace_sources: Mutex::new(Vec::new()),
+            workspace_pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
             settings: Mutex::new(launch.settings.clone()),
         });
@@ -810,6 +829,26 @@ impl LspClient {
     pub fn files_changed(&self, paths: &[PathBuf]) {
         let changes: Vec<Value> = paths.iter().map(|p| json!({ "uri": path_to_uri(p), "type": if p.exists() { 2 } else { 3 } })).collect();
         self.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+    }
+
+    /// Asks the sources that cover the whole workspace for their diagnostics (one request at
+    /// a time per source). False when the server has no such source.
+    pub fn pull_workspace_diagnostics(&self) -> bool {
+        let sources = self.shared.workspace_sources.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut in_flight = self.shared.workspace_pulls.lock().unwrap_or_else(|p| p.into_inner());
+        for source in &sources {
+            if in_flight.values().any(|s| s == source) {
+                continue;
+            }
+            let mut params = json!({ "previousResultIds": [] });
+            if !source.is_empty() {
+                params["identifier"] = json!(source);
+            }
+            let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+            in_flight.insert(id, source.clone());
+            self.shared.send(json!({ "jsonrpc": "2.0", "id": id, "method": "workspace/diagnostic", "params": params }));
+        }
+        !sources.is_empty()
     }
 
     /// Asks every diagnostic source the server registered for fresh diagnostics.
@@ -973,6 +1012,12 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                     for registration in params.get("registrations").and_then(Value::as_array).into_iter().flatten() {
                         if registration.get("method").and_then(Value::as_str) == Some("textDocument/diagnostic") {
                             let source = registration.get("registerOptions").and_then(|o| o.get("identifier")).and_then(Value::as_str).unwrap_or("").to_string();
+                            if registration.pointer("/registerOptions/workspaceDiagnostics").and_then(Value::as_bool) == Some(true) {
+                                let mut workspace = shared.workspace_sources.lock().unwrap_or_else(|p| p.into_inner());
+                                if !workspace.contains(&source) {
+                                    workspace.push(source.clone());
+                                }
+                            }
                             if !sources.contains(&source) {
                                 sources.push(source);
                                 events.push(LspEvent::RefreshDiagnostics);
@@ -1024,6 +1069,9 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                 let capabilities = result.as_ref().ok().and_then(|r| r.get("capabilities")).cloned().unwrap_or(Value::Null);
                 if let Some(provider) = capabilities.get("diagnosticProvider").filter(|p| !p.is_null()) {
                     let source = provider.get("identifier").and_then(Value::as_str).unwrap_or("").to_string();
+                    if provider.get("workspaceDiagnostics").and_then(Value::as_bool) == Some(true) {
+                        shared.workspace_sources.lock().unwrap_or_else(|p| p.into_inner()).push(source.clone());
+                    }
                     let mut sources = shared.diagnostic_sources.lock().unwrap_or_else(|p| p.into_inner());
                     if !sources.contains(&source) {
                         sources.push(source);
@@ -1044,6 +1092,13 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                 return vec![LspEvent::Initialized];
             }
 
+            if let Some(source) = shared.workspace_pulls.lock().unwrap_or_else(|p| p.into_inner()).remove(&id) {
+                // A failed pull (cancelled, server busy) keeps what we have: it is asked again later.
+                return match result {
+                    Ok(report) => vec![LspEvent::WorkspaceDiagnostics { source, files: parse_workspace_diagnostics(&report) }],
+                    Err(_) => Vec::new(),
+                };
+            }
             if let Some((path, source)) = shared.pulls.lock().unwrap_or_else(|p| p.into_inner()).remove(&id) {
                 return match result {
                     // "unchanged" reports carry no items: keep what we have.
@@ -1217,6 +1272,8 @@ mod tests {
             outbox: Mutex::new(Some(vec![json!({ "queued": true })])),
             diagnostic_sources: Mutex::new(vec![]),
             pulls: Mutex::new(HashMap::new()),
+            workspace_sources: Mutex::new(Vec::new()),
+            workspace_pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
             settings: Mutex::new(json!({ "python": { "pythonPath": "/venv/bin/python", "analysis": { "autoSearchPaths": true } }, "csharp|inlay_hints": { "csharp_enable_inlay_hints_for_types": "true" } })),
         };
@@ -1244,6 +1301,27 @@ mod tests {
         ]}}), &open);
         assert!(matches!(events[..], [LspEvent::RefreshDiagnostics]));
         assert_eq!(*shared.diagnostic_sources.lock().unwrap(), ["syntax", "DocumentCompilerSemantic"]);
+
+        // A source of the whole workspace: its report lists every file (unchanged ones skipped).
+        dispatch(&shared, &json!({ "id": 10, "method": "client/registerCapability", "params": { "registrations": [
+            { "id": "w", "method": "textDocument/diagnostic", "registerOptions": { "identifier": "WorkspaceDocumentsAndProject", "workspaceDiagnostics": true } },
+        ]}}), &open);
+        assert_eq!(*shared.workspace_sources.lock().unwrap(), ["WorkspaceDocumentsAndProject"]);
+        shared.workspace_pulls.lock().unwrap().insert(43, "WorkspaceDocumentsAndProject".into());
+        let uri = path_to_uri(Path::new(if cfg!(windows) { r"C:\src\B.cs" } else { "/src/B.cs" }));
+        let report = json!({ "id": 43, "result": { "items": [
+            { "kind": "full", "uri": uri, "items": [{ "range": { "start": { "line": 2, "character": 4 }, "end": { "line": 2, "character": 9 } }, "severity": 2, "code": "CS0168", "message": "unused" }] },
+            { "kind": "unchanged", "uri": uri, "resultId": "1" },
+        ] } });
+        match &dispatch(&shared, &report, &open)[..] {
+            [LspEvent::WorkspaceDiagnostics { source, files }] => {
+                assert_eq!((source.as_str(), files.len(), files[0].1[0].code.as_str()), ("WorkspaceDocumentsAndProject", 1, "CS0168"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        shared.workspace_pulls.lock().unwrap().insert(44, "WorkspaceDocumentsAndProject".into());
+        assert!(dispatch(&shared, &json!({ "id": 44, "error": { "code": -32802, "message": "cancelled" } }), &open).is_empty());
+        assert!(shared.workspace_pulls.lock().unwrap().is_empty());
 
         // Pull response routed to its document and source.
         shared.pulls.lock().unwrap().insert(42, (PathBuf::from("/src/A.cs"), "syntax".into()));

@@ -378,6 +378,15 @@ pub struct App {
     /// was closed with "Later".
     pub(super) update_checked_at: Option<f64>,
     pub(super) update_notice_closed: Option<String>,
+    /// Problems of every file of the solution, from the servers that analyse it all
+    /// (`workspace/diagnostic`): by server and source, then by file.
+    pub(super) workspace_diagnostics: HashMap<(ServerKind, String), HashMap<PathBuf, Vec<lsp::LspDiagnostic>>>,
+    /// When they were last asked for, and whether a change (save, build, reload) outdated them.
+    pub(super) workspace_pulled_at: f64,
+    pub(super) workspace_outdated: bool,
+    /// When the Problems window was last painted, and which files it lists.
+    pub(super) problems_shown_at: f64,
+    pub(super) problems_scope: super::panels::ProblemsScope,
     /// Editor splits and editor windows.
     pub(super) editors: super::editorgroups::EditorLayout,
     /// An editor window asked to be docked back (its button or tab menu).
@@ -496,6 +505,11 @@ impl App {
             tab_drag: None,
             update_checked_at: None,
             update_notice_closed: None,
+            workspace_diagnostics: HashMap::new(),
+            workspace_pulled_at: f64::NEG_INFINITY,
+            workspace_outdated: true,
+            problems_shown_at: f64::NEG_INFINITY,
+            problems_scope: super::panels::ProblemsScope::from_id(&db.setting_or(keys::PROBLEMS_SCOPE, "all")),
             editors: Default::default(),
             editor_dock_requested: None,
             system_fonts: None,
@@ -976,6 +990,7 @@ impl App {
                     }
                 }
                 self.code_vision_outdated();
+                self.workspace_outdated = true;
                 if let Some(solution) = self.solution.clone() {
                     let index = self.index.clone();
                     let file = path.clone();
@@ -1422,6 +1437,29 @@ impl App {
         }
     }
 
+    /// Problems of the whole solution, asked again while the Problems window shows more than
+    /// the current file: after a change (save, build, projects loaded), and every 30 seconds.
+    /// Hidden, only changes ask for them (for the counts), at most every 15 seconds.
+    fn pump_workspace_diagnostics(&mut self, now: f64) {
+        use super::panels::ProblemsScope;
+        let shown = now - self.problems_shown_at < 1.0 && self.problems_scope != ProblemsScope::File;
+        let due = if shown { self.workspace_outdated && now - self.workspace_pulled_at > 2.0 || now - self.workspace_pulled_at > 30.0 } else { self.workspace_outdated && now - self.workspace_pulled_at > 15.0 };
+        if !due {
+            return;
+        }
+        let ready: Vec<ServerKind> = self.all_clients().into_iter().map(|(k, _)| k).filter(|k| self.server_ready(*k)).collect();
+        if ready.is_empty() {
+            return;
+        }
+        for kind in ready {
+            if let Some(client) = self.client(kind) {
+                client.pull_workspace_diagnostics();
+            }
+        }
+        self.workspace_pulled_at = now;
+        self.workspace_outdated = false;
+    }
+
     /// Fixes and refactorings at `at` (the problems of its line go with the request).
     pub(super) fn request_code_actions(&mut self, index: usize, at: usize) {
         self.sync_doc(index);
@@ -1464,6 +1502,7 @@ impl App {
                 LspEvent::ProjectsLoaded => {
                     self.lsp_state = LspState::Ready;
                     self.lsp_status.clear();
+                    self.workspace_outdated = true;
                     for doc in &mut self.docs {
                         doc.diagnostics_pulled_version = None;
                         // Hints asked while the projects were loading may have come back empty.
@@ -1471,6 +1510,7 @@ impl App {
                     }
                 }
                 LspEvent::RefreshDiagnostics => {
+                    self.workspace_outdated = true;
                     for doc in &mut self.docs {
                         if ServerKind::for_language(doc.language) == Some(kind) {
                             doc.diagnostics_pulled_version = None;
@@ -1498,11 +1538,25 @@ impl App {
                     }
                 }
                 LspEvent::Exited => {
+                    self.workspace_diagnostics.retain(|(k, _), _| *k != ServerKind::CSharp);
                     self.lsp = None;
                     self.lsp_state = LspState::Off("The C# language server stopped. Restart it from the SDK panel.".into());
                     self.pending.retain(|(k, _), _| *k != ServerKind::CSharp);
                 }
+                LspEvent::WorkspaceDiagnostics { source, files } => {
+                    self.workspace_diagnostics.insert((kind, source), files.into_iter().collect());
+                }
                 LspEvent::Diagnostics { path, source, items } => {
+                    // Pushed problems also cover files that are not open (rust-analyzer, gopls):
+                    // kept for the Problems window, and for a file after it is closed.
+                    if source == "push" {
+                        let files = self.workspace_diagnostics.entry((kind, source.clone())).or_default();
+                        if items.is_empty() {
+                            files.remove(&path);
+                        } else {
+                            files.insert(path.clone(), items.clone());
+                        }
+                    }
                     if let Some(index) = self.doc_index(&path) {
                         let doc = &mut self.docs[index];
                         doc.diagnostic_sources.insert(source, items);
@@ -2428,19 +2482,17 @@ impl App {
         self.pump_ai(now);
         self.pump_code_vision(now);
         self.pump_inlay_hints(now);
+        self.pump_workspace_diagnostics(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;
         }
     }
 
+    /// Errors and warnings of the whole solution, as the Problems window lists them.
     pub(super) fn problem_counts(&self) -> (usize, usize) {
-        let mut errors = self.build_diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
-        let mut warnings = self.build_diagnostics.iter().filter(|d| d.severity == Severity::Warning).count();
-        for doc in &self.docs {
-            errors += doc.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
-            warnings += doc.diagnostics.iter().filter(|d| d.severity == Severity::Warning).count();
-        }
-        (errors, warnings)
+        let problems = self.collect_problems();
+        let count = |severity: Severity| problems.iter().filter(|p| p.severity == severity).count();
+        (count(Severity::Error), count(Severity::Warning))
     }
 }
 

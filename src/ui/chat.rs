@@ -312,21 +312,14 @@ impl App {
             Severity::Info => "info",
             Severity::Hint => "hint",
         };
+        // Errors first, so that they survive the cut.
+        let mut problems = self.collect_problems();
+        problems.retain(|p| only.is_none_or(|only| p.path.is_some_and(|path| crate::core::paths::same_path(path, only))));
+        problems.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
         let mut lines: Vec<String> = Vec::new();
-        for doc in &self.docs {
-            if only.is_some_and(|p| p != doc.path) {
-                continue;
-            }
-            for d in &doc.diagnostics {
-                lines.push(format!("{}:{}:{} {} {}: {}", self.chat_relative(&doc.path), d.line, d.column, label(d.severity), d.code, d.message));
-            }
-        }
-        for d in &self.build_diagnostics {
-            if only.is_some_and(|p| d.file.as_deref() != Some(p)) {
-                continue;
-            }
-            let place = d.file.as_ref().map(|f| format!("{}:{}:{} ", self.chat_relative(f), d.line, d.column)).unwrap_or_default();
-            lines.push(format!("{place}{} {}: {}", label(d.severity), d.code, d.message));
+        for p in problems {
+            let place = p.path.map(|f| format!("{}:{}:{} ", self.chat_relative(f), p.line, p.column + 1)).unwrap_or_default();
+            lines.push(format!("{place}{} {}: {}", label(p.severity), p.code, p.message));
         }
         lines.dedup();
         lines.truncate(200);
@@ -385,7 +378,7 @@ impl App {
                     Some(path) => items.extend(self.file_item(path, "Active file ")),
                     None => missing.push("No file is open.".into()),
                 },
-                Reference::Problems => items.push(ContextItem { label: "Problems".into(), title: "Problems (build and editor)".into(), fence: String::new(), body: self.chat_problems(None) }),
+                Reference::Problems => items.push(ContextItem { label: "Problems".into(), title: "Problems of the solution".into(), fence: String::new(), body: self.chat_problems(None) }),
                 Reference::Solution => items.extend(self.solution_item()),
             }
         }
@@ -396,7 +389,7 @@ impl App {
                     None => missing.push(format!("Cannot read {}", path.display())),
                 },
                 Attachment::Selection { .. } => items.extend(self.selection_item(&attachment)),
-                Attachment::Problems => items.push(ContextItem { label: "Problems".into(), title: "Problems (build and editor)".into(), fence: String::new(), body: self.chat_problems(None) }),
+                Attachment::Problems => items.push(ContextItem { label: "Problems".into(), title: "Problems of the solution".into(), fence: String::new(), body: self.chat_problems(None) }),
                 Attachment::Solution => items.extend(self.solution_item()),
             }
         }
