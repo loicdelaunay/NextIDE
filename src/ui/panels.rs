@@ -258,6 +258,21 @@ impl App {
             Build(project) => self.build_project(crate::core::build::BuildAction::Build, project),
             InstallDependencies(project) => self.build_project(crate::core::build::BuildAction::Restore, project),
             Preview(path) => self.open_preview(&path),
+            ManageReferences(path) => {
+                // The other .NET projects of the solution, ticked when referenced.
+                let Some(solution) = self.solution.clone() else { return };
+                let referenced: Vec<PathBuf> = solution.projects.iter().find(|p| p.path == path).map(|p| p.project_refs.clone()).unwrap_or_default();
+                let others: Vec<(PathBuf, bool, bool)> = solution
+                    .projects
+                    .iter()
+                    .filter(|p| p.is_dotnet() && p.path != path)
+                    .map(|p| {
+                        let on = referenced.iter().any(|r| crate::core::paths::same_path(r, &p.path) || std::fs::canonicalize(r).ok() == std::fs::canonicalize(&p.path).ok());
+                        (p.path.clone(), on, on)
+                    })
+                    .collect();
+                self.dialog = Some(Dialog::References { project: path, others });
+            }
             RunTests(None) => self.run_tests(vec![]),
             RunTests(Some(project)) => {
                 let ids: Vec<String> = self.tests.cases.iter().filter(|c| c.project == project).map(|c| c.id.clone()).collect();

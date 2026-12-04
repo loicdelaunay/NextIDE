@@ -98,6 +98,8 @@ pub enum Dialog {
     Update,
     /// A solution is open and another one is being opened: here or in a new window?
     OpenWhere { path: PathBuf, remember: bool },
+    /// The projects a .NET project references: (other project, referenced now, at the start).
+    References { project: PathBuf, others: Vec<(PathBuf, bool, bool)> },
 }
 
 impl Dialog {
@@ -416,6 +418,76 @@ impl App {
                             keep = false;
                         }
                     });
+                }
+
+                Dialog::References { project, others } => {
+                    ui.set_width(520.0);
+                    let name = project.file_stem().and_then(|n| n.to_str()).unwrap_or("project").to_string();
+                    dialog_title(ui, &th, icons::HUB, &format!("References of {name}"));
+                    ui.add(egui::Label::new(egui::RichText::new("The projects of the solution it uses (ProjectReference). NuGet packages are managed in the Libs window.").font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add_space(4.0);
+                    if others.is_empty() {
+                        widgets::text(ui, "No other .NET project in this solution.", widgets::small(), c.outline);
+                    }
+                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                        let root = self.solution.as_ref().map(|s| s.root.clone());
+                        for (other, on, _) in others.iter_mut() {
+                            ui.horizontal(|ui| {
+                                widgets::switch(ui, &th, on);
+                                ui.add_space(6.0);
+                                let label = other.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                widgets::text(ui, &label, widgets::label(), c.on_surface);
+                                let shown = root.as_ref().and_then(|r| other.strip_prefix(r).ok()).unwrap_or(other).display().to_string();
+                                widgets::text(ui, shown, widgets::small(), c.outline);
+                            });
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let mut apply = false;
+                    let mut edit = false;
+                    let mut packages = false;
+                    ui.horizontal(|ui| {
+                        if widgets::button(ui, &th, Btn::Text, Some(icons::EDIT), &format!("Edit {}", project.file_name().and_then(|n| n.to_str()).unwrap_or("project"))).clicked() {
+                            edit = true;
+                        }
+                        if widgets::button(ui, &th, Btn::Text, Some(icons::PACKAGE_2), "Packages").clicked() {
+                            packages = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let changed = others.iter().any(|(_, on, was)| on != was);
+                            ui.add_enabled_ui(changed, |ui| {
+                                if widgets::button(ui, &th, Btn::Filled, Some(icons::CHECK), "Apply").clicked() {
+                                    apply = true;
+                                }
+                            });
+                            if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                                keep = false;
+                            }
+                        });
+                    });
+                    if edit {
+                        keep = false;
+                        let path = project.clone();
+                        self.open_file(&path);
+                    }
+                    if packages {
+                        keep = false;
+                        let path = project.clone();
+                        if let Some(solution) = &self.solution {
+                            self.nuget.project = solution.projects.iter().position(|p| p.path == path).unwrap_or(0);
+                        }
+                        self.show_tool(super::app::Tool::NuGet);
+                    }
+                    if apply {
+                        keep = false;
+                        let add: Vec<PathBuf> = others.iter().filter(|(_, on, was)| *on && !*was).map(|(p, ..)| p.clone()).collect();
+                        let remove: Vec<PathBuf> = others.iter().filter(|(_, on, was)| !*on && *was).map(|(p, ..)| p.clone()).collect();
+                        let project = project.clone();
+                        self.run_tool(&format!("References of {name}"), true, move |env, sink| {
+                            let sink: std::sync::Arc<dyn Fn(&str, bool) + Send + Sync> = std::sync::Arc::from(sink);
+                            crate::core::nuget::set_references(env, &project, &add, &remove, &crate::core::process::CancelToken::new(), move |line: &str, error: bool| sink(line, error))
+                        });
+                    }
                 }
 
                 Dialog::OpenWhere { path, remember } => {

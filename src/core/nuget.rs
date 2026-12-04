@@ -92,6 +92,25 @@ pub fn remove_package(env: &DotnetEnv, project: &Path, id: &str, cancel: &Cancel
     process::run(&env.dotnet(&["remove", &project_text, "package", id], project.parent())?, cancel, output)
 }
 
+/// Adds and removes project references of a .NET project (`dotnet add/remove reference`).
+pub fn set_references(env: &DotnetEnv, project: &Path, add: &[std::path::PathBuf], remove: &[std::path::PathBuf], cancel: &CancelToken, output: impl Fn(&str, bool) + Send + Sync + Clone + 'static) -> Res<()> {
+    let project_text = project.to_string_lossy().to_string();
+    for (verb, list) in [("add", add), ("remove", remove)] {
+        if list.is_empty() {
+            continue;
+        }
+        let paths: Vec<String> = list.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        let mut args = vec![verb, project_text.as_str(), "reference"];
+        args.extend(paths.iter().map(String::as_str));
+        match process::run(&env.dotnet(&args, project.parent())?, cancel, output.clone())? {
+            Some(0) => {}
+            Some(code) => return Err(format!("dotnet {verb} reference exited with code {code}.")),
+            None => return Err("Cancelled.".into()),
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------- updates
 
 /// Compares two NuGet versions (`1.2.10` > `1.2.9`, `2.0.0` > `2.0.0-rc.1`).
