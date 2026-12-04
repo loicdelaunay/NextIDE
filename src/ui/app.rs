@@ -140,6 +140,7 @@ pub(super) enum Pending {
     Format { path: PathBuf, version: u64, save: bool },
     CodeActions { path: PathBuf, version: u64, at: usize },
     ResolveCodeAction { kind: ServerKind, title: String },
+    PreviewCodeAction { path: PathBuf, title: String },
     Command,
 }
 
@@ -1198,6 +1199,7 @@ impl App {
                 EditorAction::RunSql { sql } => self.run_sql_in_console(sql),
                 EditorAction::CodeActions { at } => self.request_code_actions(index, at),
                 EditorAction::ApplyCodeAction { action } => self.apply_code_action(index, action),
+                EditorAction::PreviewCodeAction { action } => self.preview_code_action(index, action),
                 EditorAction::ShowLocations { title, targets } => self.show_locations(title, targets),
                 EditorAction::ToggleBreakpoint { line } => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
@@ -1556,11 +1558,12 @@ impl App {
                 if let Some(index) = self.doc_index(&path) {
                     let doc = &mut self.docs[index];
                     if doc.code_actions.as_ref().is_some_and(|c| c.at == at && c.version == version) {
-                        doc.code_actions = Some(super::editor::CodeActions { at, version, items: Some(lsp::parse_code_actions(&value)) });
+                        doc.code_actions = Some(super::editor::CodeActions { at, version, items: Some(lsp::parse_code_actions(&value)), previews: HashMap::new() });
                     }
                 }
             }
             Pending::ResolveCodeAction { kind, title } => self.run_code_action(kind, &value, &title),
+            Pending::PreviewCodeAction { path, title } => self.store_code_preview(&path, &title, &value),
             Pending::Command => {}
         }
     }
@@ -1595,10 +1598,67 @@ impl App {
         (count, files.len())
     }
 
+    /// A fix hovered in the context menu: its edit (resolved first when the server sends it
+    /// later), turned into the changed lines shown beside the menu.
+    pub(super) fn preview_code_action(&mut self, index: usize, action: lsp::CodeAction) {
+        let Some(kind) = self.server_kind(index) else { return };
+        let Some(doc) = self.docs.get_mut(index) else { return };
+        let Some(actions) = doc.code_actions.as_mut() else { return };
+        if actions.previews.contains_key(&action.title) {
+            return;
+        }
+        actions.previews.insert(action.title.clone(), super::editor::CodePreview::Loading);
+        let path = doc.path.clone();
+        if action.raw.get("edit").is_none() && action.raw.get("data").is_some() {
+            if let Some(client) = self.client(kind) {
+                let id = client.resolve_code_action(&action.raw);
+                self.pending.insert((kind, id), Pending::PreviewCodeAction { path, title: action.title.clone() });
+            }
+        } else {
+            self.store_code_preview(&path, &action.title, &action.raw);
+        }
+    }
+
+    fn store_code_preview(&mut self, path: &Path, title: &str, resolved: &serde_json::Value) {
+        let Some(index) = self.doc_index(path) else { return };
+        let preview = match resolved.get("edit") {
+            Some(edit) => {
+                let files = lsp::parse_workspace_edit(edit);
+                let doc = &self.docs[index];
+                let mut lines = Vec::new();
+                let mut others = Vec::new();
+                for (file, edits) in &files {
+                    if crate::core::paths::same_path(file, &doc.path) {
+                        let old = doc.buffer.text();
+                        let mut buffer = crate::core::buffer::Buffer::from_text(&old);
+                        lsp::apply_text_edits(&mut buffer, edits);
+                        lines = lsp::preview_lines(&old, &buffer.text(), 2, 24);
+                    } else {
+                        others.push((file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), edits.len()));
+                    }
+                }
+                super::editor::CodePreview::Ready { lines, others, resolved: resolved.clone() }
+            }
+            None => super::editor::CodePreview::Unavailable,
+        };
+        if let Some(actions) = self.docs[index].code_actions.as_mut() {
+            actions.previews.insert(title.to_string(), preview);
+        }
+    }
+
     /// A code action chosen in the context menu: its edit, else resolved first (Roslyn), and
     /// its command if it has one.
     pub(super) fn apply_code_action(&mut self, index: usize, action: lsp::CodeAction) {
         let Some(kind) = self.server_kind(index) else { return };
+        // Already resolved for its preview: applied as is.
+        let resolved = self.docs.get(index).and_then(|d| d.code_actions.as_ref()).and_then(|c| match c.previews.get(&action.title) {
+            Some(super::editor::CodePreview::Ready { resolved, .. }) => Some(resolved.clone()),
+            _ => None,
+        });
+        if let Some(resolved) = resolved {
+            self.run_code_action(kind, &resolved, &action.title);
+            return;
+        }
         let raw = &action.raw;
         if raw.get("edit").is_none() && raw.get("data").is_some() {
             if let Some(client) = self.client(kind) {

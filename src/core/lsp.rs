@@ -394,6 +394,46 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+/// One line of an edit preview: ' ' context, '-' removed, '+' added; with its 1-based number
+/// in the old text (removed and context) or the new one (added).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewLine {
+    pub kind: char,
+    pub number: usize,
+    pub text: String,
+}
+
+/// The lines that change between `old` and `new` (one changed block: common lines at both
+/// ends are cut), with `context` lines around, at most `max` lines.
+pub fn preview_lines(old: &str, new: &str, context: usize, max: usize) -> Vec<PreviewLine> {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    if prefix == a.len() && prefix == b.len() {
+        return vec![];
+    }
+    let mut lines = Vec::new();
+    for i in prefix.saturating_sub(context)..prefix {
+        lines.push(PreviewLine { kind: ' ', number: i + 1, text: a[i].to_string() });
+    }
+    for (i, text) in a.iter().enumerate().take(a.len() - suffix).skip(prefix) {
+        lines.push(PreviewLine { kind: '-', number: i + 1, text: text.to_string() });
+    }
+    for (i, text) in b.iter().enumerate().take(b.len() - suffix).skip(prefix) {
+        lines.push(PreviewLine { kind: '+', number: i + 1, text: text.to_string() });
+    }
+    let after = a.len() - suffix;
+    for (i, text) in a.iter().enumerate().skip(after).take(context) {
+        lines.push(PreviewLine { kind: ' ', number: i + 1, text: text.to_string() });
+    }
+    if lines.len() > max {
+        lines.truncate(max);
+        lines.push(PreviewLine { kind: '…', number: 0, text: String::new() });
+    }
+    lines
+}
+
 pub fn parse_text_edits(result: &Value) -> Vec<TextEdit> {
     result
         .as_array()
@@ -1050,6 +1090,17 @@ mod tests {
         assert_eq!(parse_hover(&result).unwrap(), "string Greeter.Greet()\n\nBuilds the greeting.");
         assert!(parse_hover(&json!({ "contents": "" })).is_none());
         assert!(parse_hover(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn edit_previews_show_the_changed_block() {
+        let old = "a\nb\nc\nd\ne\n";
+        let new = "a\nb\nC1\nC2\nd\ne\n";
+        let lines = preview_lines(old, new, 1, 20);
+        let shown: Vec<(char, usize, &str)> = lines.iter().map(|l| (l.kind, l.number, l.text.as_str())).collect();
+        assert_eq!(shown, [(' ', 2, "b"), ('-', 3, "c"), ('+', 3, "C1"), ('+', 4, "C2"), (' ', 4, "d")]);
+        assert!(preview_lines(old, old, 2, 20).is_empty());
+        assert_eq!(preview_lines("x\n", "using A;\nx\n", 2, 20)[0].text, "using A;");
     }
 
     #[test]

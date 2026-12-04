@@ -117,6 +117,19 @@ pub enum EditorAction {
     CodeActions { at: usize },
     /// One of those fixes was chosen.
     ApplyCodeAction { action: crate::core::lsp::CodeAction },
+    /// One of those fixes is hovered: what it would change.
+    PreviewCodeAction { action: crate::core::lsp::CodeAction },
+}
+
+/// What a fix would change, shown beside the menu while it is hovered.
+#[derive(Debug, Clone)]
+pub enum CodePreview {
+    Loading,
+    /// The changed lines of this file, the other files touched (name, edits), and the action
+    /// with its edit once resolved (applied as is when chosen).
+    Ready { lines: Vec<crate::core::lsp::PreviewLine>, others: Vec<(String, usize)>, resolved: serde_json::Value },
+    /// The fix runs a command of the server: nothing to show beforehand.
+    Unavailable,
 }
 
 /// Fixes and refactorings offered at a place, for the context menu: `None` while the server
@@ -126,6 +139,8 @@ pub struct CodeActions {
     pub at: usize,
     pub version: u64,
     pub items: Option<Vec<crate::core::lsp::CodeAction>>,
+    /// Previews by action title.
+    pub previews: HashMap<String, CodePreview>,
 }
 
 /// The pointer resting on a word, waiting for the documentation delay.
@@ -1282,7 +1297,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             doc.hover = None;
             ui.memory_mut(|mem| mem.request_focus(editor_id));
             if lsp_ready {
-                doc.code_actions = Some(CodeActions { at: doc.sel.head, version: doc.buffer.version, items: None });
+                doc.code_actions = Some(CodeActions { at: doc.sel.head, version: doc.buffer.version, items: None, previews: HashMap::new() });
                 actions.push(EditorAction::CodeActions { at: doc.sel.head });
             } else {
                 doc.code_actions = None;
@@ -1304,11 +1319,23 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                     let fixes: Vec<&crate::core::lsp::CodeAction> = items.iter().take(3).collect();
                     let title = if fixes.iter().any(|a| a.is_fix()) { "QUICK FIXES" } else { "SUGGESTIONS" };
                     ui.label(egui::RichText::new(format!("  {title}")).font(widgets::label_small()).color(th.c.primary));
+                    let previews = doc.code_actions.as_ref().map(|c| c.previews.clone()).unwrap_or_default();
                     for action in fixes {
                         let glyph = if action.is_fix() { icons::LIGHTBULB } else { icons::AUTO_FIX_HIGH };
                         let label: String = if action.title.chars().count() > 60 { format!("{}…", action.title.chars().take(60).collect::<String>()) } else { action.title.clone() };
-                        if widgets::menu_item(ui, th, glyph, &label, "", !doc.read_only) {
+                        let response = widgets::menu_item_response(ui, th, glyph, &label, !doc.read_only);
+                        if response.clicked() {
                             actions.push(EditorAction::ApplyCodeAction { action: action.clone() });
+                        }
+                        // Hovered: what it would change, beside the menu.
+                        if response.hovered() {
+                            match previews.get(&action.title) {
+                                None => actions.push(EditorAction::PreviewCodeAction { action: action.clone() }),
+                                Some(preview) => {
+                                    let menu_right = ui.max_rect().right().max(ui.min_rect().right()).max(response.rect.right());
+                                    show_code_preview(ui.ctx(), th, pos2(menu_right + 12.0, response.rect.top() - 6.0), preview, doc.language);
+                                }
+                            }
                         }
                     }
                     ui.separator();
@@ -2550,4 +2577,76 @@ mod tests {
         find_step(&mut d, false);
         assert_eq!(d.sel.range(), 8..11);
     }
+}
+
+/// The lines a fix changes, beside the context menu: removed ones in red, added ones in
+/// green, with the lines around, coloured like the code.
+fn show_code_preview(ctx: &egui::Context, th: &Theme, at: Pos2, preview: &CodePreview, language: Language) {
+    let c = th.c;
+    egui::Area::new(egui::Id::unique("code-action-preview")).order(egui::Order::Tooltip).fixed_pos(at).interactable(false).show(ctx, |ui| {
+        widgets::popup_frame(th).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.set_max_width(640.0);
+            match preview {
+                CodePreview::Loading => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        widgets::text(ui, "Computing the change…", widgets::small(), c.on_surface_variant);
+                    });
+                }
+                CodePreview::Unavailable => {
+                    widgets::text(ui, "This fix is applied by the language server: no preview.", widgets::small(), c.on_surface_variant);
+                }
+                CodePreview::Ready { lines, others, .. } => {
+                    if lines.is_empty() && others.is_empty() {
+                        widgets::text(ui, "Nothing changes in the code.", widgets::small(), c.on_surface_variant);
+                    }
+                    let font = widgets::mono(12.5);
+                    let mut syntax = Syntax::new(language);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for line in lines {
+                        let (background, sign, sign_color) = match line.kind {
+                            '-' => (Theme::alpha(c.error, 0.16), "−", c.error),
+                            '+' => (Theme::alpha(c.success, 0.16), "+", c.success),
+                            '…' => (Color32::TRANSPARENT, "…", c.outline),
+                            _ => (Color32::TRANSPARENT, " ", c.outline),
+                        };
+                        let mut job = LayoutJob::default();
+                        let number = if line.number > 0 { format!("{:>4} ", line.number) } else { "     ".to_string() };
+                        job.append(&number, 0.0, TextFormat { font_id: font.clone(), color: c.outline, ..Default::default() });
+                        job.append(&format!("{sign} "), 0.0, TextFormat { font_id: font.clone(), color: sign_color, ..Default::default() });
+                        // The line coloured on its own (enough for one line of code).
+                        let text = line.text.replace('\t', "    ");
+                        let mut spans = Vec::new();
+                        if let Some(syntax) = syntax.as_mut() {
+                            let rope = ropey::Rope::from_str(&text);
+                            syntax.reparse(&rope);
+                            spans = syntax.highlights(&rope, 0..text.len());
+                        }
+                        let mut cursor = 0;
+                        for (range, token) in spans {
+                            if range.start > cursor {
+                                job.append(&text[cursor..range.start], 0.0, TextFormat { font_id: font.clone(), color: c.on_surface, ..Default::default() });
+                            }
+                            job.append(&text[range.clone()], 0.0, TextFormat { font_id: font.clone(), color: th.syntax(token), ..Default::default() });
+                            cursor = range.end;
+                        }
+                        if cursor < text.len() {
+                            job.append(&text[cursor..], 0.0, TextFormat { font_id: font.clone(), color: c.on_surface, ..Default::default() });
+                        }
+                        job.wrap.max_width = 620.0;
+                        job.wrap.max_rows = 1;
+                        job.wrap.overflow_character = Some('…');
+                        let galley = ui.painter().layout_job(job);
+                        let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x.max(200.0), galley.size().y + 2.0), Sense::hover());
+                        ui.painter().rect_filled(rect, CornerRadius::same(2), background);
+                        ui.painter().galley(pos2(rect.left(), rect.top() + 1.0), galley, c.on_surface);
+                    }
+                    for (file, edits) in others {
+                        ui.add_space(4.0);
+                        widgets::text(ui, format!("and {edits} change(s) in {file}"), widgets::small(), c.on_surface_variant);
+                    }
+                }
+            }
+        });
+    });
 }

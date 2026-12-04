@@ -338,6 +338,18 @@ pub fn sash(ui: &mut Ui, th: &Theme, id: &str, rect: Rect, resize_width: bool) -
 }
 
 /// A menu entry with a leading icon and an optional shortcut. Closes the menu when clicked.
+/// A menu entry whose response is kept (to show something while it is hovered).
+pub fn menu_item_response(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, enabled: bool) -> Response {
+    let icon_color = if enabled { th.c.on_surface_variant } else { Theme::alpha(th.c.on_surface_variant, 0.38) };
+    let icon = egui::RichText::new(glyph).font(icon_font(17.0)).color(icon_color);
+    let button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, 28.0));
+    let response = ui.add_enabled(enabled, button);
+    if response.clicked() {
+        ui.close();
+    }
+    response
+}
+
 pub fn menu_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, shortcut: &str, enabled: bool) -> bool {
     let icon_color = if enabled { th.c.on_surface_variant } else { Theme::alpha(th.c.on_surface_variant, 0.38) };
     let icon = egui::RichText::new(glyph).font(icon_font(17.0)).color(icon_color);
