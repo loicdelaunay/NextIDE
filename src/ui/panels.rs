@@ -238,7 +238,7 @@ impl App {
             NewFolder(directory) => self.dialog = Some(Dialog::input(InputKind::NewFolder(directory))),
             Rename(path) => self.dialog = Some(Dialog::input(InputKind::RenamePath(path))),
             Delete(path) => self.dialog = Some(Dialog::confirm_delete(&path)),
-            SetStartup(path) => self.startup_project = Some(path),
+            SetStartup(path) => self.set_startup_project(path),
             ManagePackages(path) => {
                 if let Some(solution) = &self.solution {
                     self.nuget.project = solution.projects.iter().position(|p| p.path == path).unwrap_or(0);

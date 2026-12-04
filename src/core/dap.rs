@@ -170,10 +170,10 @@ impl DapClient {
         )
     }
 
-    pub fn launch(&self, program: &Path, cwd: &Path, env: &HashMap<String, String>) -> i64 {
+    pub fn launch(&self, program: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>) -> i64 {
         self.request(
             "launch",
-            json!({ "name": ".NET Launch", "type": "coreclr", "request": "launch", "program": program.to_string_lossy(), "args": [], "cwd": cwd.to_string_lossy(), "env": env, "stopAtEntry": false, "justMyCode": true, "console": "internalConsole" }),
+            json!({ "name": ".NET Launch", "type": "coreclr", "request": "launch", "program": program.to_string_lossy(), "args": args, "cwd": cwd.to_string_lossy(), "env": env, "stopAtEntry": false, "justMyCode": true, "console": "internalConsole" }),
         )
     }
 
@@ -300,7 +300,7 @@ mod tests {
         };
 
         response(&client, client.initialize());
-        client.launch(Path::new("/app/Demo.dll"), Path::new("/app"), &HashMap::new());
+        client.launch(Path::new("/app/Demo.dll"), &["--demo".to_string()], Path::new("/app"), &HashMap::new());
         loop {
             if next(&client) == DapEvent::Initialized {
                 break;

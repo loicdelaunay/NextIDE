@@ -455,17 +455,39 @@ impl App {
                 ui.add_space(4.0);
 
                 if let Some(solution) = self.solution.clone() {
-                    let runnable: Vec<_> = solution.projects.iter().filter(|p| p.is_runnable()).collect();
-                    if !runnable.is_empty() {
-                        let current = self.startup_project.as_ref().and_then(|p| runnable.iter().find(|x| &x.path == p)).map(|p| p.name.clone()).unwrap_or_else(|| "Select project".into());
-                        egui::ComboBox::from_id_salt("startup").width(150.0).selected_text(egui::RichText::new(current).font(widgets::label())).show_ui(ui, |ui| {
-                            for project in runnable {
-                                let selected = self.startup_project.as_ref() == Some(&project.path);
-                                if ui.selectable_label(selected, &project.name).clicked() {
-                                    self.startup_project = Some(project.path.clone());
+                    // The run configuration Run and Debug start, as in Rider.
+                    let runnable = solution.projects.iter().any(|p| p.is_runnable());
+                    if runnable || !self.run_configs.configs.is_empty() {
+                        let current = self.run_configs.selected().map(|c| c.name.clone());
+                        let shown = current.clone().unwrap_or_else(|| "Add configuration…".into());
+                        let mut choose: Option<String> = None;
+                        let mut edit = false;
+                        let kind_of = |config: &crate::core::runconfig::RunConfig| solution.projects.iter().find(|p| p.path == config.project).map(|p| super::explorer::project_icon(p.kind)).unwrap_or(icons::ERROR);
+                        let glyph = self.run_configs.selected().map(kind_of).unwrap_or(icons::TUNE);
+                        let icon = |glyph: &str| egui::RichText::new(glyph.to_string()).font(widgets::icon_font(16.0)).color(c.primary);
+                        egui::ComboBox::from_id_salt("run-config").width(170.0).selected_text((icon(glyph), egui::RichText::new(shown).font(widgets::label()))).show_ui(ui, |ui| {
+                            ui.set_min_width(240.0);
+                            for config in &self.run_configs.configs {
+                                let selected = current.as_ref() == Some(&config.name);
+                                if ui.selectable_label(selected, (icon(kind_of(config)), egui::RichText::new(&config.name).font(widgets::body()))).clicked() {
+                                    choose = Some(config.name.clone());
                                 }
                             }
-                        });
+                            if !self.run_configs.configs.is_empty() {
+                                ui.separator();
+                            }
+                            if widgets::menu_item(ui, th, icons::TUNE, "Edit configurations…", "", true) {
+                                edit = true;
+                            }
+                        })
+                        .response
+                        .on_hover_text("Run configuration: what Run and Debug start");
+                        if let Some(name) = choose {
+                            self.select_run_config(&name);
+                        }
+                        if edit {
+                            self.edit_run_configs();
+                        }
                     }
                     egui::ComboBox::from_id_salt("configuration").width(86.0).selected_text(egui::RichText::new(&self.configuration).font(widgets::label())).show_ui(ui, |ui| {
                         for configuration in ["Debug", "Release"] {
@@ -583,6 +605,9 @@ impl App {
             entry(ui, idle || debugging, if debugging { "Continue" } else { "Debug" }, Command::Debug);
             entry(ui, idle && !debugging, "Run without debugging", Command::Run);
             entry(ui, self.run_cancel.is_some() || self.build_cancel.is_some() || debugging, "Stop", Command::Stop);
+            if plain(ui, has_solution, icons::TUNE, "Edit configurations…") {
+                other = Some("run-configs");
+            }
             ui.separator();
             entry(ui, debugging, "Step over", Command::StepOver);
             entry(ui, debugging, "Step into", Command::StepInto);
@@ -649,6 +674,7 @@ impl App {
             Some("reindex") => self.reindex(),
             Some("restart-lsp") => self.restart_language_server(),
             Some("update") => self.check_for_updates(true),
+            Some("run-configs") => self.edit_run_configs(),
             Some("tests-all") => self.run_tests(vec![]),
             Some("tests-file") => {
                 // Every test of the file: the run icons hold them (class marks repeat ids).

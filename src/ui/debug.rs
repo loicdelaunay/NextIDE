@@ -32,6 +32,7 @@ pub struct DebugSession {
     client: DapClient,
     pub state: DebugState,
     program: PathBuf,
+    args: Vec<String>,
     cwd: PathBuf,
     environment: HashMap<String, String>,
     thread: i64,
@@ -87,8 +88,12 @@ impl App {
             self.toast("A build or a run is already in progress.", None);
             return;
         }
-        let Some(project) = self.startup_project.as_ref().and_then(|p| solution.projects.iter().find(|x| &x.path == p)).cloned() else {
+        let Some(config) = self.run_config() else {
             self.toast("No runnable project in this solution.", None);
+            return;
+        };
+        let Some(project) = solution.projects.iter().find(|x| x.path == config.project).cloned() else {
+            self.toast(format!("The project of the run configuration \"{}\" is not in the solution.", config.name), None);
             return;
         };
         if let Some(toolchain) = project.toolchain() {
@@ -112,14 +117,24 @@ impl App {
         }
 
         self.save_all();
+        self.run_log.clear();
+        let env = self.env.clone();
+        let configuration = self.configuration.clone();
+        let launch = config.resolve();
+        self.run_log.push((format!("Run configuration: {}", config.name), OutputKind::Info));
+        if !launch.build {
+            // Not built first: the output of the last build is launched.
+            self.spawn(move |tx, _| {
+                let target = build::resolve_target_path(&env, &project, &configuration, launch.framework.as_deref()).map(|dll| (dll, launch));
+                let _ = tx.send(Msg::DebugReady(target));
+            });
+            return;
+        }
         self.build_log.clear();
         self.build_diagnostics.clear();
-        self.run_log.clear();
         self.show_tool(Tool::Build);
         let cancel = CancelToken::new();
         self.build_cancel = Some(cancel.clone());
-        let env = self.env.clone();
-        let configuration = self.configuration.clone();
         self.spawn(move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
             let result = build::run_build(&env, BuildAction::Build, &project.path, &configuration, Default::default(), &cancel, move |line, kind| {
@@ -129,18 +144,21 @@ impl App {
             let built = matches!(&result, Ok(r) if r.success);
             let _ = tx.send(Msg::BuildFinished(result));
             if built {
-                let target = build::resolve_target_path(&env, &project, &configuration).map(|dll| (dll, project.dir().to_path_buf()));
+                let target = build::resolve_target_path(&env, &project, &configuration, launch.framework.as_deref()).map(|dll| (dll, launch));
                 let _ = tx.send(Msg::DebugReady(target));
             }
         });
     }
 
-    /// The build succeeded: start the adapter and launch the program under it.
-    pub(super) fn launch_debugger(&mut self, program: PathBuf, cwd: PathBuf) {
+    /// The build succeeded: start the adapter and launch the program under it, as its run
+    /// configuration says (arguments, working directory, environment).
+    pub(super) fn launch_debugger(&mut self, program: PathBuf, launch: crate::core::runconfig::Launch) {
         let (Some(debugger), Some(installation)) = (sdk::debugger_executable(&self.paths), self.env.active()) else { return };
         let mut environment = self.env.environment(Some(&installation));
         environment.insert("DOTNET_ENVIRONMENT".into(), "Development".into());
         environment.insert("ASPNETCORE_ENVIRONMENT".into(), "Development".into());
+        environment.extend(launch.environment.iter().cloned());
+        let cwd = launch.working_directory.clone();
         let ctx = self.ctx.clone();
         match DapClient::start(&debugger, &["--interpreter=vscode"], &environment, &cwd, move || ctx.request_repaint()) {
             Ok(client) => {
@@ -151,6 +169,7 @@ impl App {
                     client,
                     state: DebugState::Starting,
                     program,
+                    args: launch.arguments.clone(),
                     cwd,
                     environment,
                     thread: 0,
@@ -220,7 +239,7 @@ impl App {
             match event {
                 DapEvent::Response { seq, success, message, body, .. } => match session.pending.remove(&seq) {
                     Some(Pending::Initialize) if success => {
-                        let id = session.client.launch(&session.program, &session.cwd, &session.environment);
+                        let id = session.client.launch(&session.program, &session.args, &session.cwd, &session.environment);
                         session.pending.insert(id, Pending::Launch);
                     }
                     Some(Pending::Initialize) | Some(Pending::Launch) if !success => {

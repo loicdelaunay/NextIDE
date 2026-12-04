@@ -67,8 +67,8 @@ pub enum Msg {
     /// The restore of every .NET project checked; `true` when the solution was just opened for
     /// the first time (its dependencies are then installed if needed).
     RestoreChecked(Vec<crate::core::nuget::RestoreCheck>, bool),
-    /// The project was built for debugging: (program, working directory).
-    DebugReady(Result<(PathBuf, PathBuf), String>),
+    /// The project was built for debugging: the program and how to launch it.
+    DebugReady(Result<(PathBuf, crate::core::runconfig::Launch), String>),
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
     UpdateProgress(InstallProgress),
     UpdateInstalled(Result<(), String>),
@@ -367,6 +367,10 @@ pub struct App {
     pub(super) run_cancel: Option<CancelToken>,
     pub(super) configuration: String,
     pub(super) startup_project: Option<PathBuf>,
+    /// The solution's run configurations (Rider's); the startup project is the selected one's.
+    pub(super) run_configs: crate::core::runconfig::RunConfigs,
+    /// They were saved (edited); otherwise they are the ones offered for the projects.
+    pub(super) run_configs_saved: bool,
 
     pub(super) lsp: Option<LspClient>,
     pub(super) lsp_state: LspState,
@@ -525,6 +529,8 @@ impl App {
             build_options: Default::default(),
             run_cancel: None,
             startup_project: None,
+            run_configs: Default::default(),
+            run_configs_saved: false,
             lsp: None,
             lsp_state: LspState::Off("No solution is open.".into()),
             lsp_status: String::new(),
@@ -801,9 +807,9 @@ impl App {
         self.explorer = Explorer::for_solution(&solution);
         self.explorer.options = options;
         self.explorer_followed = None;
-        self.startup_project = solution.projects.iter().find(|p| p.is_runnable()).map(|p| p.path.clone());
         self.show_tool(Tool::Explorer);
         self.solution = Some(solution.clone());
+        self.load_run_configs();
 
         // Restore the tabs that were open last time.
         let tabs = self.db.load_tabs(&solution.path.to_string_lossy());
@@ -935,10 +941,8 @@ impl App {
             Ok(solution) => {
                 let solution = Arc::new(solution);
                 self.explorer.set_solution(&solution);
-                if self.startup_project.as_ref().map(|p| !solution.projects.iter().any(|x| &x.path == p)).unwrap_or(true) {
-                    self.startup_project = solution.projects.iter().find(|p| p.is_runnable()).map(|p| p.path.clone());
-                }
                 self.solution = Some(solution);
+                self.load_run_configs();
                 self.refresh_resources(false);
                 self.discover_tests(None);
             }
@@ -2165,13 +2169,84 @@ impl App {
         });
     }
 
+    // ------------------------------------------------------- run configurations
+
+    /// The run configurations of the open solution: the saved ones, or one per runnable project
+    /// and launch profile. The selected one gives the startup project.
+    pub(super) fn load_run_configs(&mut self) {
+        let Some(solution) = self.solution.clone() else {
+            self.run_configs = Default::default();
+            self.run_configs_saved = false;
+            return;
+        };
+        let path = solution.path.to_string_lossy().to_string();
+        let saved = self.db.setting(&format!("{}{path}", keys::RUN_CONFIGS_PREFIX)).map(|text| crate::core::runconfig::RunConfigs::from_json(&text)).filter(|c| !c.configs.is_empty());
+        self.run_configs_saved = saved.is_some();
+        let mut configs = saved.unwrap_or_else(|| crate::core::runconfig::RunConfigs { configs: crate::core::runconfig::defaults(&solution.projects), selected: String::new() });
+        configs.selected = self.db.setting(&format!("{}{path}", keys::RUN_SELECTED_PREFIX)).unwrap_or_default();
+        self.run_configs = configs;
+        self.sync_startup_project();
+    }
+
+    fn sync_startup_project(&mut self) {
+        let runnable = self.solution.as_ref().and_then(|s| s.projects.iter().find(|p| p.is_runnable()).map(|p| p.path.clone()));
+        self.startup_project = self.run_configs.selected().map(|c| c.project.clone()).or(runnable);
+    }
+
+    /// The run configuration Run and Debug start.
+    pub(super) fn run_config(&self) -> Option<crate::core::runconfig::RunConfig> {
+        self.run_configs.selected().cloned()
+    }
+
+    pub(super) fn select_run_config(&mut self, name: &str) {
+        self.run_configs.selected = name.to_string();
+        if let Some(solution) = &self.solution {
+            self.db.set_setting(&format!("{}{}", keys::RUN_SELECTED_PREFIX, solution.path.to_string_lossy()), name);
+        }
+        self.sync_startup_project();
+    }
+
+    /// Edited in the run configurations dialog: saved for the solution.
+    pub(super) fn save_run_configs(&mut self, configs: crate::core::runconfig::RunConfigs) {
+        let Some(solution) = self.solution.clone() else { return };
+        let path = solution.path.to_string_lossy().to_string();
+        self.db.set_setting(&format!("{}{path}", keys::RUN_CONFIGS_PREFIX), &configs.to_json());
+        self.run_configs_saved = true;
+        let selected = configs.selected.clone();
+        self.run_configs = configs;
+        self.select_run_config(&selected);
+    }
+
+    /// "Set as startup project": its first run configuration, made if it has none.
+    pub(super) fn set_startup_project(&mut self, project: PathBuf) {
+        if let Some(name) = self.run_configs.configs.iter().find(|c| c.project == project).map(|c| c.name.clone()) {
+            self.select_run_config(&name);
+            return;
+        }
+        let mut configs = self.run_configs.clone();
+        let base = project.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Project".into());
+        let name = configs.unique_name(&base);
+        configs.configs.push(crate::core::runconfig::RunConfig { name: name.clone(), project, ..Default::default() });
+        configs.selected = name;
+        self.save_run_configs(configs);
+    }
+
+    pub(super) fn edit_run_configs(&mut self) {
+        let Some(solution) = &self.solution else { return };
+        self.dialog = Some(super::dialogs::Dialog::run_configs(&self.run_configs, solution));
+    }
+
     pub(super) fn run(&mut self) {
         let Some(solution) = self.solution.clone() else { return };
         if self.run_cancel.is_some() {
             return;
         }
-        let Some(project) = self.startup_project.as_ref().and_then(|p| solution.projects.iter().find(|x| &x.path == p)).cloned() else {
+        let Some(config) = self.run_config() else {
             self.toast("No runnable project in this solution.", None);
+            return;
+        };
+        let Some(project) = solution.projects.iter().find(|x| x.path == config.project).cloned() else {
+            self.toast(format!("The project of the run configuration \"{}\" is not in the solution.", config.name), None);
             return;
         };
         if project.is_dotnet() && self.env.active().is_none() {
@@ -2186,6 +2261,8 @@ impl App {
         let env = self.env.clone();
         let paths = self.paths.clone();
         let configuration = self.configuration.clone();
+        let launch = config.resolve();
+        self.run_log.push((format!("Run configuration: {}", config.name), OutputKind::Info));
         self.spawn(move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
             let output = move |line, kind| {
@@ -2193,9 +2270,9 @@ impl App {
                 line_ctx.request_repaint();
             };
             let result = if project.is_dotnet() {
-                build::run_project(&env, &project, &configuration, &cancel, output)
+                build::run_project(&env, &project, &configuration, &launch, &cancel, output)
             } else {
-                build::run_native_project(&paths, &project, &configuration, &cancel, output)
+                build::run_native_project(&paths, &project, &configuration, &launch, &cancel, output)
             };
             let _ = tx.send(Msg::RunFinished(result));
         });
@@ -2700,7 +2777,7 @@ impl App {
                     self.system_fonts = Some(fonts);
                 }
                 Msg::DebugReady(result) => match result {
-                    Ok((program, cwd)) => self.launch_debugger(program, cwd),
+                    Ok((program, launch)) => self.launch_debugger(program, launch),
                     Err(error) => self.error(error),
                 },
                 Msg::UpdateChecked { result, manual } => {

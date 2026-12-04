@@ -9,6 +9,7 @@ use super::theme::{self, Theme, ThemePreset};
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
 use crate::core::paths::format_size;
+use crate::core::runconfig::{self, RunConfig, RunConfigs};
 use crate::core::sdk::{MissingResource, ResourceKind};
 use crate::core::templates::{self, NewProject, TEMPLATES};
 use egui::{Align, CornerRadius, Id, Key, Layout, Sense, Ui, pos2, vec2};
@@ -100,9 +101,50 @@ pub enum Dialog {
     OpenWhere { path: PathBuf, remember: bool },
     /// The projects a .NET project references: (other project, referenced now, at the start).
     References { project: PathBuf, others: Vec<(PathBuf, bool, bool)> },
+    /// Rider's Run/Debug Configurations.
+    RunConfigs(RunConfigsState),
+}
+
+/// A runnable project, as the run configurations dialog offers it.
+pub struct RunnableProject {
+    pub name: String,
+    pub path: PathBuf,
+    pub kind: crate::core::project::ProjectKind,
+    pub frameworks: Vec<String>,
+    pub dotnet: bool,
+}
+
+/// The run configurations being edited.
+pub struct RunConfigsState {
+    pub configs: Vec<RunConfig>,
+    /// Their environment variables as typed, "NAME=value" lines.
+    pub environments: Vec<String>,
+    /// The configuration shown on the right; it is the selected one once saved.
+    pub current: usize,
+    pub projects: Vec<RunnableProject>,
+    /// The launch profiles of each project, read once.
+    pub profiles: std::collections::HashMap<PathBuf, Vec<String>>,
 }
 
 impl Dialog {
+    pub fn run_configs(configs: &RunConfigs, solution: &crate::core::project::Solution) -> Self {
+        let projects: Vec<RunnableProject> = solution
+            .projects
+            .iter()
+            .filter(|p| p.is_runnable())
+            .map(|p| RunnableProject { name: p.name.clone(), path: p.path.clone(), kind: p.kind, frameworks: p.target_frameworks.clone(), dotnet: p.is_dotnet() })
+            .collect();
+        let profiles = projects.iter().filter(|p| p.dotnet).map(|p| (p.path.clone(), runconfig::launch_profiles(&p.path).into_iter().map(|l| l.name).collect())).collect();
+        let current = configs.selected().and_then(|s| configs.configs.iter().position(|c| c.name == s.name)).unwrap_or(0);
+        Self::RunConfigs(RunConfigsState {
+            environments: configs.configs.iter().map(|c| runconfig::format_environment(&c.environment)).collect(),
+            configs: configs.configs.clone(),
+            current,
+            projects,
+            profiles,
+        })
+    }
+
     pub fn resources(missing: &[MissingResource]) -> Self {
         Self::Resources { items: missing.iter().cloned().map(|m| (m, true)).collect(), dont_ask: false }
     }
@@ -488,6 +530,10 @@ impl App {
                             crate::core::nuget::set_references(env, &project, &add, &remove, &crate::core::process::CancelToken::new(), move |line: &str, error: bool| sink(line, error))
                         });
                     }
+                }
+
+                Dialog::RunConfigs(state) => {
+                    keep = self.run_configs_dialog(ui, &th, state);
                 }
 
                 Dialog::OpenWhere { path, remember } => {
@@ -1108,5 +1154,220 @@ impl App {
                 }
             }
         }
+    }
+}
+
+impl App {
+    /// Rider's Run/Debug Configurations: the list at the left, the one chosen at the right.
+    /// Returns false once closed.
+    fn run_configs_dialog(&mut self, ui: &mut Ui, th: &Theme, state: &mut RunConfigsState) -> bool {
+        let c = th.c;
+        ui.set_width(860.0);
+        dialog_title(ui, th, icons::TUNE, "Run configurations");
+        ui.add(egui::Label::new(egui::RichText::new("What Run and Debug start: the project, its launch profile, the program's arguments, working directory and environment. The selected configuration is the one in the top bar.").font(widgets::body()).color(c.on_surface_variant)).wrap());
+        ui.add_space(4.0);
+        let mut keep = true;
+        let mut remove: Option<usize> = None;
+        let mut add: Option<RunConfig> = None;
+        ui.horizontal_top(|ui| {
+            // The list.
+            ui.vertical(|ui| {
+                ui.set_width(250.0);
+                egui::ScrollArea::vertical().id_salt("run-configs").max_height(330.0).min_scrolled_height(330.0).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if state.configs.is_empty() {
+                        widgets::text(ui, "No configuration: add one with +.", widgets::small(), c.outline);
+                    }
+                    for (index, config) in state.configs.iter().enumerate() {
+                        let selected = index == state.current;
+                        let (rect, response) = widgets::row(ui, th, ("run-config", index), 40.0, selected);
+                        let fg = if selected { c.on_secondary_container } else { c.on_surface };
+                        let kind = state.projects.iter().find(|p| p.path == config.project).map(|p| project_icon(p.kind)).unwrap_or(icons::ERROR);
+                        ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, kind, widgets::icon_font(18.0), if selected { fg } else { c.primary });
+                        let name = if config.name.trim().is_empty() { "(no name)" } else { config.name.as_str() };
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 38.0, rect.top() + 13.0), rect.width() - 46.0, name, widgets::label(), fg);
+                        let detail = config.launch_profile.as_ref().map(|p| format!("profile {p}")).unwrap_or_else(|| config.project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 38.0, rect.top() + 29.0), rect.width() - 46.0, &detail, widgets::small(), Theme::alpha(fg, 0.7));
+                        if response.clicked() {
+                            state.current = index;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let icon = egui::RichText::new(icons::ADD).font(widgets::icon_font(20.0)).color(c.on_surface_variant);
+                    ui.menu_button(icon, |ui| {
+                        ui.set_min_width(220.0);
+                        for project in &state.projects {
+                            if widgets::menu_item(ui, th, project_icon(project.kind), &project.name, "", true) {
+                                let names = RunConfigs { configs: state.configs.clone(), selected: String::new() };
+                                add = Some(RunConfig { name: names.unique_name(&project.name), project: project.path.clone(), ..Default::default() });
+                            }
+                        }
+                        if state.projects.is_empty() {
+                            widgets::text(ui, "No runnable project in the solution.", widgets::small(), c.outline);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Add a configuration");
+                    let has = state.current < state.configs.len();
+                    ui.add_enabled_ui(has, |ui| {
+                        if widgets::icon_button(ui, th, icons::CONTENT_COPY, "Copy this configuration").clicked() {
+                            let mut copy = state.configs[state.current].clone();
+                            let names = RunConfigs { configs: state.configs.clone(), selected: String::new() };
+                            copy.name = names.unique_name(&copy.name);
+                            add = Some(copy);
+                        }
+                        if widgets::icon_button(ui, th, icons::DELETE, "Remove this configuration").clicked() {
+                            remove = Some(state.current);
+                        }
+                    });
+                });
+            });
+            ui.add_space(12.0);
+
+            // The configuration.
+            ui.vertical(|ui| {
+                let Some(config) = state.configs.get_mut(state.current) else {
+                    widgets::text(ui, "Choose or add a configuration.", widgets::body(), c.outline);
+                    return;
+                };
+                let label_width = 150.0;
+                let field_width = ui.available_width() - label_width - 8.0;
+                let field = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(label_width, 32.0), Sense::hover());
+                        ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, widgets::body(), c.on_surface_variant);
+                        add(ui);
+                    });
+                };
+                field(ui, "Name", &mut |ui| {
+                    widgets::text_field(ui, th, &mut config.name, "Configuration name", None, field_width, false);
+                });
+                let project = state.projects.iter().find(|p| p.path == config.project);
+                field(ui, "Project", &mut |ui| {
+                    let shown = project.map(|p| p.name.clone()).unwrap_or_else(|| format!("{} (not in the solution)", config.project.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                    egui::ComboBox::from_id_salt("run-config-project").width(field_width - 8.0).selected_text(shown).show_ui(ui, |ui| {
+                        for candidate in &state.projects {
+                            if ui.selectable_label(candidate.path == config.project, &candidate.name).clicked() && candidate.path != config.project {
+                                config.project = candidate.path.clone();
+                                config.launch_profile = None;
+                                config.framework = None;
+                            }
+                        }
+                    });
+                });
+                if project.is_some_and(|p| p.dotnet) {
+                    let profiles = state.profiles.get(&config.project).cloned().unwrap_or_default();
+                    field(ui, "Launch profile", &mut |ui| {
+                        let shown = config.launch_profile.clone().unwrap_or_else(|| "None".into());
+                        egui::ComboBox::from_id_salt("run-config-profile").width(field_width - 8.0).selected_text(shown).show_ui(ui, |ui| {
+                            if ui.selectable_label(config.launch_profile.is_none(), "None").clicked() {
+                                config.launch_profile = None;
+                            }
+                            for profile in &profiles {
+                                if ui.selectable_label(config.launch_profile.as_ref() == Some(profile), profile).clicked() {
+                                    config.launch_profile = Some(profile.clone());
+                                }
+                            }
+                        });
+                    });
+                    if profiles.is_empty() {
+                        field(ui, "", &mut |ui| {
+                            widgets::text(ui, "No profile in Properties/launchSettings.json.", widgets::small(), c.outline);
+                        });
+                    }
+                }
+                if let Some(project) = project.filter(|p| p.frameworks.len() > 1) {
+                    field(ui, "Target framework", &mut |ui| {
+                        let shown = config.framework.clone().unwrap_or_else(|| "Default".into());
+                        egui::ComboBox::from_id_salt("run-config-framework").width(field_width - 8.0).selected_text(shown).show_ui(ui, |ui| {
+                            if ui.selectable_label(config.framework.is_none(), "Default").clicked() {
+                                config.framework = None;
+                            }
+                            for framework in &project.frameworks {
+                                if ui.selectable_label(config.framework.as_ref() == Some(framework), framework).clicked() {
+                                    config.framework = Some(framework.clone());
+                                }
+                            }
+                        });
+                    });
+                }
+                field(ui, "Program arguments", &mut |ui| {
+                    let hint = if config.launch_profile.is_some() { "The profile's, or: --port 5001 \"a b\"" } else { "--port 5001 \"a b\"" };
+                    widgets::text_field(ui, th, &mut config.arguments, hint, None, field_width, false);
+                });
+                field(ui, "Working directory", &mut |ui| {
+                    widgets::text_field(ui, th, &mut config.working_directory, "The project's folder", None, field_width, false);
+                });
+                let environment = &mut state.environments[state.current];
+                ui.horizontal_top(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(label_width, 32.0), Sense::hover());
+                    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, "Environment", widgets::body(), c.on_surface_variant);
+                    ui.add(egui::TextEdit::multiline(environment).font(widgets::mono(13.0)).desired_rows(4).desired_width(field_width - 8.0).hint_text("NAME=value, one per line"));
+                });
+                field(ui, "Build before launch", &mut |ui| {
+                    widgets::switch(ui, th, &mut config.build_before);
+                });
+            });
+        });
+        if let Some(index) = remove {
+            state.configs.remove(index);
+            state.environments.remove(index);
+            state.current = state.current.min(state.configs.len().saturating_sub(1));
+        }
+        if let Some(config) = add {
+            state.environments.push(runconfig::format_environment(&config.environment));
+            state.configs.push(config);
+            state.current = state.configs.len() - 1;
+        }
+
+        // Names must be given and different.
+        let mut names = std::collections::HashSet::new();
+        let problem = if state.configs.iter().any(|c| c.name.trim().is_empty()) {
+            Some("Every configuration needs a name.")
+        } else if !state.configs.iter().all(|c| names.insert(c.name.trim().to_string())) {
+            Some("Two configurations have the same name.")
+        } else {
+            None
+        };
+        ui.add_space(8.0);
+        let mut save = false;
+        let mut open: Option<PathBuf> = None;
+        ui.horizontal(|ui| {
+            if let Some(project) = state.configs.get(state.current).map(|c| c.project.clone()) {
+                let settings = runconfig::launch_settings_path(&project);
+                if settings.is_file() && widgets::button(ui, th, Btn::Text, Some(icons::EDIT), "Edit launchSettings.json").clicked() {
+                    open = Some(settings);
+                }
+            }
+            if let Some(problem) = problem {
+                widgets::text(ui, problem, widgets::small(), c.error);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(problem.is_none(), |ui| {
+                    if widgets::button(ui, th, Btn::Filled, Some(icons::CHECK), "Save").clicked() {
+                        save = true;
+                    }
+                });
+                if widgets::button(ui, th, Btn::Text, None, "Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    keep = false;
+                }
+            });
+        });
+        if save {
+            let mut configs = std::mem::take(&mut state.configs);
+            for (config, environment) in configs.iter_mut().zip(&state.environments) {
+                config.name = config.name.trim().to_string();
+                config.environment = runconfig::parse_environment(environment);
+            }
+            let selected = configs.get(state.current).map(|c| c.name.clone()).unwrap_or_default();
+            self.save_run_configs(RunConfigs { configs, selected });
+            keep = false;
+        }
+        if let Some(path) = open {
+            keep = false;
+            self.open_file(&path);
+        }
+        keep
     }
 }

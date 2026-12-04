@@ -361,6 +361,10 @@ pub mod keys {
     pub const AUTO_RESTORE: &str = "build.autoRestore";
     /// Prefix of the per-solution flag "its dependencies were installed once".
     pub const RESTORED_PREFIX: &str = "build.restored:";
+    /// The run configurations of a solution (JSON), by its path.
+    pub const RUN_CONFIGS_PREFIX: &str = "run.configs:";
+    /// The name of a solution's selected run configuration, by its path.
+    pub const RUN_SELECTED_PREFIX: &str = "run.selected:";
     pub const UI_FONT: &str = "ui.font";
     pub const EDITOR_FONT: &str = "editor.font";
     pub const TEXT_RENDERING: &str = "text.rendering";

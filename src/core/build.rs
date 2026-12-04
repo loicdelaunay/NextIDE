@@ -4,6 +4,7 @@
 use super::paths::WorkspacePaths;
 use super::process::{self, CancelToken, ProcessSpec};
 use super::project::Project;
+use super::runconfig::Launch;
 use super::sdk::DotnetEnv;
 use super::toolchain::{self, Toolchain};
 use super::Res;
@@ -215,23 +216,42 @@ pub fn run_build(
     Ok(result)
 }
 
-/// Starts a project with `dotnet run` and streams its console until it exits or is stopped.
+/// The `dotnet run` arguments of a run configuration.
+pub fn run_arguments(project: &Project, configuration: &str, launch: &Launch) -> Vec<String> {
+    let mut args: Vec<String> = vec!["run".into(), "--project".into(), project.path.to_string_lossy().to_string(), "-c".into(), configuration.into()];
+    if let Some(framework) = launch.framework.clone().or_else(|| project.default_run_framework()) {
+        args.extend(["-f".into(), framework]);
+    }
+    match &launch.launch_profile {
+        Some(profile) => args.extend(["--launch-profile".into(), profile.clone()]),
+        None => args.push("--no-launch-profile".into()),
+    }
+    if !launch.build {
+        args.push("--no-build".into());
+    }
+    if !launch.arguments.is_empty() {
+        args.push("--".into());
+        args.extend(launch.arguments.iter().cloned());
+    }
+    args
+}
+
+/// Starts a project with `dotnet run` as its run configuration says, and streams its console
+/// until it exits or is stopped.
 pub fn run_project(
     env: &DotnetEnv,
     project: &Project,
     configuration: &str,
+    launch: &Launch,
     cancel: &CancelToken,
     output: impl Fn(String, OutputKind) + Send + Sync + 'static,
 ) -> Res<Option<i32>> {
-    let path = project.path.to_string_lossy().to_string();
-    let mut args = vec!["run", "--project", &path, "-c", configuration];
-    let framework = project.default_run_framework();
-    if let Some(framework) = &framework {
-        args.extend(["-f", framework]);
-    }
-    let mut spec = env.dotnet(&args, Some(project.dir()))?;
+    let args = run_arguments(project, configuration, launch);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut spec = env.dotnet(&arg_refs, Some(&launch.working_directory))?;
     spec.env.insert("DOTNET_ENVIRONMENT".into(), "Development".into());
     spec.env.insert("ASPNETCORE_ENVIRONMENT".into(), "Development".into());
+    spec.env.extend(launch.environment.iter().cloned());
     let output = Arc::new(output);
     output(spec.display(), OutputKind::Command);
     let line_output = output.clone();
@@ -247,11 +267,11 @@ pub fn run_project(
 }
 
 /// Asks MSBuild where the build output of a project is (the .dll the debugger launches).
-pub fn resolve_target_path(env: &DotnetEnv, project: &Project, configuration: &str) -> Res<PathBuf> {
+pub fn resolve_target_path(env: &DotnetEnv, project: &Project, configuration: &str, framework: Option<&str>) -> Res<PathBuf> {
     let path = project.path.to_string_lossy().to_string();
     let configuration = format!("-p:Configuration={configuration}");
     let mut args = vec!["msbuild", path.as_str(), "-nologo", "-getProperty:TargetPath", configuration.as_str()];
-    let framework = project.default_run_framework().map(|f| format!("-p:TargetFramework={f}"));
+    let framework = framework.map(str::to_string).or_else(|| project.default_run_framework()).map(|f| format!("-p:TargetFramework={f}"));
     if let Some(framework) = &framework {
         args.push(framework);
     }
@@ -639,23 +659,33 @@ pub fn run_native_project(
     paths: &WorkspacePaths,
     project: &Project,
     configuration: &str,
+    launch: &Launch,
     cancel: &CancelToken,
     output: impl Fn(String, OutputKind) + Send + Sync + 'static,
 ) -> Res<Option<i32>> {
     let output = Arc::new(output);
-    if project.toolchain() == Some(Toolchain::Cpp) {
+    if project.toolchain() == Some(Toolchain::Cpp) && launch.build {
         let build_output = output.clone();
         let result = run_native_build(paths, project, BuildAction::Build, configuration, cancel, move |line, kind| build_output(line, kind))?;
         if !result.success {
             return Ok(if result.cancelled { None } else { Some(1) });
         }
     }
-    let step = native_run_step(project, configuration)?;
-    let spec = if Path::new(&step.program).is_absolute() {
+    let mut step = native_run_step(project, configuration)?;
+    if !launch.arguments.is_empty() {
+        // cargo run and npm pass what follows `--` to the program.
+        if step.program == "cargo" || step.program == "npm" {
+            step.args.push("--".into());
+        }
+        step.args.extend(launch.arguments.iter().cloned());
+    }
+    let mut spec = if Path::new(&step.program).is_absolute() {
         ProcessSpec { program: PathBuf::from(&step.program), args: step.args.clone(), cwd: Some(project.dir().to_path_buf()), env: toolchain::environment(paths) }
     } else {
         step_process(paths, &step, project.dir())?
     };
+    spec.cwd = Some(launch.working_directory.clone());
+    spec.env.extend(launch.environment.iter().cloned());
     output(spec.display(), OutputKind::Command);
     let line_output = output.clone();
     let code = process::run(&spec, cancel, move |line, is_error| line_output(line.to_string(), if is_error { OutputKind::Error } else { OutputKind::Standard }))?;
@@ -702,6 +732,28 @@ mod tests {
         let args = build_arguments(BuildAction::Rebuild, Path::new("/s/Demo.sln"), "Release", BuildOptions::default());
         assert_eq!(args, ["build", "--no-incremental", "/s/Demo.sln", "-c", "Release", "-nologo", "-tl:off", "-clp:NoSummary", "-p:GenerateFullPaths=true"]);
         assert!(!build_arguments(BuildAction::Restore, Path::new("/s"), "Debug", BuildOptions::default()).contains(&"-c".to_string()));
+    }
+
+    #[test]
+    fn run_configuration_arguments() {
+        let project = Project {
+            name: "Api".into(),
+            path: PathBuf::from("/s/Api/Api.csproj"),
+            sdk: "Microsoft.NET.Sdk.Web".into(),
+            target_frameworks: vec!["net8.0".into(), "net10.0".into()],
+            output_type: "Exe".into(),
+            kind: crate::core::project::ProjectKind::AspNetCore,
+            packages: vec![],
+            project_refs: vec![],
+            solution_folder: String::new(),
+            load_error: None,
+        };
+        let launch = Launch { arguments: vec!["--port".into(), "5001".into()], working_directory: PathBuf::from("/s/Api"), environment: vec![], launch_profile: Some("https".into()), framework: Some("net8.0".into()), build: false };
+        let args = run_arguments(&project, "Debug", &launch);
+        assert_eq!(args, ["run", "--project", "/s/Api/Api.csproj", "-c", "Debug", "-f", "net8.0", "--launch-profile", "https", "--no-build", "--", "--port", "5001"]);
+        let plain = Launch { arguments: vec![], launch_profile: None, framework: None, build: true, ..launch };
+        let args = run_arguments(&project, "Release", &plain);
+        assert_eq!(args, ["run", "--project", "/s/Api/Api.csproj", "-c", "Release", "-f", "net10.0", "--no-launch-profile"]);
     }
 
     #[test]
