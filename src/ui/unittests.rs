@@ -520,7 +520,7 @@ impl App {
         let mut action: Option<TreeAction> = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt("tests-tree").auto_shrink([false, false]).show_rows(ui, 24.0, rows.len(), |ui, range| {
+            egui::ScrollArea::vertical().id_salt("tests-tree").auto_shrink([false, false]).show_rows(ui, widgets::dense(24.0), rows.len(), |ui, range| {
                 for row in &rows[range] {
                     let selected = self.tests.selected.as_deref() == Some(row.key.as_str());
                     let (rect, response) = widgets::row(ui, &th, ("test-row", &row.key), 24.0, selected);

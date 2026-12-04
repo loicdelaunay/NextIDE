@@ -363,7 +363,7 @@ impl Explorer {
         let rows = self.rows();
         let c = th.c;
         let solution = self.solution.clone();
-        let row_height = 26.0;
+        let row_height = widgets::dense(26.0);
         ui.spacing_mut().item_spacing.y = 0.0;
 
         // Two projects in one folder (a Python project with a package.json) list the same files:
@@ -383,7 +383,7 @@ impl Explorer {
         area.show_rows(ui, row_height, rows.len(), |ui, range| {
             for (row, occurrence) in rows[range.clone()].iter().zip(&occurrence[range]) {
                 let selected = self.selected.as_deref() == Some(row.path.as_path()) && matches!(row.kind, RowKind::Dir | RowKind::File | RowKind::Project(_));
-                let (rect, response) = widgets::row(ui, th, (&row.key, *occurrence), row_height, selected);
+                let (rect, response) = widgets::row(ui, th, (&row.key, *occurrence), 26.0, selected);
                 // Files and folders can be dragged to other applications, as in the file explorer.
                 let response = response.interact(Sense::drag());
                 if response.drag_started() {

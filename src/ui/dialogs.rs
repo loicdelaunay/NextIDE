@@ -802,6 +802,19 @@ impl App {
             self.ctx.set_zoom_factor(scale);
         }
 
+        // Density, as JetBrains' compact mode: the height of rows, tabs, menus and lines of code.
+        let density = widgets::DENSITY.load(std::sync::atomic::Ordering::Relaxed);
+        let mut chosen = density;
+        setting_row(ui, "Density", "Compact fits more rows, tabs and lines of code on the screen; large gives them more room. The text keeps its size.", &mut |ui| {
+            if let Some(clicked) = widgets::segmented(ui, th, &[("", "Compact"), ("", "Normal"), ("", "Large")], density as usize) {
+                chosen = clicked as u8;
+            }
+        });
+        if chosen != density {
+            widgets::DENSITY.store(chosen, std::sync::atomic::Ordering::Relaxed);
+            self.db.set_setting(keys::UI_DENSITY, &chosen.to_string());
+        }
+
         ui.add_space(4.0);
         }
         if page == SettingsTab::Editor {

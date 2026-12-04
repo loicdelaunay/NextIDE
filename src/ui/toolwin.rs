@@ -331,7 +331,7 @@ impl App {
         let c = th.c;
         let response = ui
             .horizontal(|ui| {
-                ui.set_height(40.0);
+                ui.set_height(widgets::dense(40.0));
                 ui.add_space(12.0);
                 widgets::icon(ui, tool_icon(tool), 17.0, c.primary);
                 widgets::text(ui, tool.title(), FontId::new(14.0, super::theme::medium()), c.on_surface);
@@ -462,7 +462,7 @@ impl App {
     fn floating_title_bar(&mut self, ui: &mut Ui, th: &Theme, tool: Tool, actions: &mut Vec<ToolAction>) {
         let c = th.c;
         ui.horizontal(|ui| {
-            ui.set_height(40.0);
+            ui.set_height(widgets::dense(40.0));
             ui.add_space(12.0);
             widgets::icon(ui, tool_icon(tool), 17.0, c.primary);
             widgets::text(ui, tool.title(), FontId::new(14.0, super::theme::medium()), c.on_surface);

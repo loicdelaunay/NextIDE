@@ -69,7 +69,7 @@ pub fn icon(ui: &mut Ui, glyph: &str, size: f32, color: Color32) -> Response {
 
 /// Standard icon button: 32 dp target with a circular state layer.
 pub fn icon_button(ui: &mut Ui, th: &Theme, glyph: &str, tooltip: &str) -> Response {
-    icon_button_colored(ui, th, glyph, tooltip, th.c.on_surface_variant, 32.0)
+    icon_button_colored(ui, th, glyph, tooltip, th.c.on_surface_variant, dense(32.0))
 }
 
 pub fn icon_button_colored(ui: &mut Ui, _th: &Theme, glyph: &str, tooltip: &str, color: Color32, size: f32) -> Response {
@@ -159,11 +159,32 @@ pub fn ctrl_wheel_step(ui: &Ui) -> i32 {
     })
 }
 
+/// How dense the interface is (Settings > Appearance): 0 compact, 1 normal, 2 large.
+pub static DENSITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// A height of the normal density at the chosen density (rows, tabs, chips, menus, headers).
+pub fn dense(height: f32) -> f32 {
+    match DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => (height * 0.84).round(),
+        2 => (height * 1.18).round(),
+        _ => height,
+    }
+}
+
+/// Space added below each line of code, by density.
+pub fn code_line_gap() -> f32 {
+    match DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => 1.0,
+        2 => 7.0,
+        _ => 3.0,
+    }
+}
+
 /// Assist / filter chip.
 pub fn chip(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, selected: bool) -> Response {
     let font = FontId::new(12.0, medium());
     let icon_w = if glyph.is_some() { 20.0 } else { 0.0 };
-    let size = vec2(10.0 + icon_w + text_width(ui, text, &font) + 12.0, 28.0);
+    let size = vec2(10.0 + icon_w + text_width(ui, text, &font) + 12.0, dense(28.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let c = &th.c;
     let radius = CornerRadius::same(RADIUS_S);
@@ -185,9 +206,9 @@ pub fn chip(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, selected: 
 
 /// Navigation rail destination: icon inside a pill indicator, label underneath.
 pub fn rail_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, selected: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 54.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, dense(54.0)), Sense::click());
     let c = &th.c;
-    let pill = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 18.0), vec2(52.0, 30.0));
+    let pill = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + dense(18.0)), vec2(52.0, 30.0));
     let t = ui.ctx().animate_bool_with_time(response.id.with("sel"), selected, 0.15);
     let painter = ui.painter();
     if t > 0.0 {
@@ -197,7 +218,7 @@ pub fn rail_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, selected: boo
     let fg = if selected { c.on_secondary_container } else { c.on_surface_variant };
     painter.rect_filled(pill, CornerRadius::same(15), state_layer(&response, c.on_surface));
     painter.text(pill.center(), Align2::CENTER_CENTER, glyph, icon_font(21.0), fg);
-    painter.text(Pos2::new(rect.center().x, rect.top() + 43.0), Align2::CENTER_CENTER, text, label_small(), if selected { c.on_surface } else { c.on_surface_variant });
+    painter.text(Pos2::new(rect.center().x, rect.top() + dense(43.0)), Align2::CENTER_CENTER, text, label_small(), if selected { c.on_surface } else { c.on_surface_variant });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -208,7 +229,7 @@ pub fn tab(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, badge: Opti
     let badge_text = badge.filter(|b| b.0 > 0).map(|b| (b.0.to_string(), b.1));
     let badge_w = badge_text.as_ref().map(|b| text_width(ui, &b.0, &label_small()) + 12.0 + 6.0).unwrap_or(0.0);
     let text_w = text_width(ui, text, &font);
-    let (rect, response) = ui.allocate_exact_size(vec2(14.0 + icon_w + text_w + badge_w + 14.0, 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(14.0 + icon_w + text_w + badge_w + 14.0, dense(34.0)), Sense::click());
     let c = &th.c;
     let fg = if selected { c.primary } else { c.on_surface_variant };
     let painter = ui.painter();
@@ -353,7 +374,7 @@ pub fn sash(ui: &mut Ui, th: &Theme, id: &str, rect: Rect, resize_width: bool) -
 /// whether it was clicked (the menu stays open).
 pub fn menu_check(ui: &mut Ui, th: &Theme, on: bool, text: &str) -> bool {
     let mark = egui::RichText::new(super::icons::CHECK).font(icon_font(17.0)).color(if on { th.c.primary } else { Color32::TRANSPARENT });
-    let button = egui::Button::new((mark, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, 28.0));
+    let button = egui::Button::new((mark, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, dense(28.0)));
     ui.add(button).clicked()
 }
 
@@ -362,7 +383,7 @@ pub fn menu_check(ui: &mut Ui, th: &Theme, on: bool, text: &str) -> bool {
 pub fn menu_item_response(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, enabled: bool) -> Response {
     let icon_color = if enabled { th.c.on_surface_variant } else { Theme::alpha(th.c.on_surface_variant, 0.38) };
     let icon = egui::RichText::new(glyph).font(icon_font(17.0)).color(icon_color);
-    let button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, 28.0));
+    let button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, dense(28.0)));
     let response = ui.add_enabled(enabled, button);
     if response.clicked() {
         ui.close();
@@ -373,7 +394,7 @@ pub fn menu_item_response(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, enab
 pub fn menu_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, shortcut: &str, enabled: bool) -> bool {
     let icon_color = if enabled { th.c.on_surface_variant } else { Theme::alpha(th.c.on_surface_variant, 0.38) };
     let icon = egui::RichText::new(glyph).font(icon_font(17.0)).color(icon_color);
-    let mut button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, 28.0));
+    let mut button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, dense(28.0)));
     if !shortcut.is_empty() {
         button = button.shortcut_text(egui::RichText::new(shortcut).font(small()));
     }
@@ -409,7 +430,7 @@ pub fn secret_field(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str) -> R
 
 /// A row in a list: full-width, rounded state layer, selected state uses the secondary container.
 pub fn row(ui: &mut Ui, th: &Theme, id: impl std::hash::Hash + std::fmt::Debug, height: f32, selected: bool) -> (Rect, Response) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), dense(height)), Sense::hover());
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let visible = rect.shrink2(vec2(4.0, 0.5));
     let c = &th.c;

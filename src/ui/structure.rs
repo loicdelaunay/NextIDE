@@ -131,7 +131,7 @@ pub fn show(ui: &mut Ui, th: &Theme, view: &mut StructureView, file: Option<Stru
     }
     let list = rows(file.symbols, &view.collapsed, view.sort);
     let current = at_caret(file.symbols, file.caret_line);
-    let row_height = 24.0;
+    let row_height = widgets::dense(24.0);
     // Follow the caret: scroll to its member once each time it changes.
     let mut scroll_to = None;
     if let Some(current) = current {
@@ -155,7 +155,7 @@ pub fn show(ui: &mut Ui, th: &Theme, view: &mut StructureView, file: Option<Stru
         for &(index, level, has_children) in &list[range] {
             let symbol = &file.symbols[index];
             let selected = current == Some(index);
-            let (rect, response) = widgets::row(ui, th, ("structure", index), row_height, selected);
+            let (rect, response) = widgets::row(ui, th, ("structure", index), 24.0, selected);
             let mid = rect.center().y;
             let mut x = rect.left() + 8.0 + level as f32 * 14.0;
             let chevron = egui::Rect::from_min_max(pos2(x, rect.top()), pos2(x + 16.0, rect.bottom()));

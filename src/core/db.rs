@@ -342,6 +342,8 @@ pub mod keys {
     pub const THEME_DARK: &str = "ui.theme.dark";
     pub const THEME_SEED: &str = "ui.theme.seed";
     pub const UI_SCALE: &str = "ui.scale";
+    /// Density of the interface: 0 compact, 1 normal, 2 large.
+    pub const UI_DENSITY: &str = "ui.density";
     pub const EDITOR_FONT_SIZE: &str = "editor.font.size";
     pub const EDITOR_FORMAT_ON_SAVE: &str = "editor.formatOnSave";
     pub const PREFER_WORKSPACE_SDK: &str = "sdk.preferWorkspace";

@@ -415,7 +415,7 @@ impl App {
         let mut open: Option<(PathBuf, usize)> = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt(("security-list", self.security.view == View::Code)).auto_shrink([false, false]).show_rows(ui, 44.0, rows.len(), |ui, range| {
+            egui::ScrollArea::vertical().id_salt(("security-list", self.security.view == View::Code)).auto_shrink([false, false]).show_rows(ui, widgets::dense(44.0), rows.len(), |ui, range| {
                 for &index in &rows[range] {
                     let selected = self.security.selected == Some(index);
                     let (rect, response) = widgets::row(ui, &th, ("security-row", self.security.view == View::Code, index), 44.0, selected);

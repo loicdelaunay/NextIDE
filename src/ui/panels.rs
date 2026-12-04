@@ -95,7 +95,7 @@ fn relative(root: Option<&Path>, path: &Path) -> String {
 
 fn panel_header(ui: &mut Ui, th: &Theme, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.set_height(40.0);
+        ui.set_height(widgets::dense(40.0));
         ui.add_space(14.0);
         widgets::text(ui, title, widgets::title(), th.c.on_surface);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -358,7 +358,7 @@ impl App {
         let root = self.solution.as_ref().map(|s| s.root.clone());
         let mut open: Option<(PathBuf, usize, usize, usize)> = None;
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().id_salt("search-results").auto_shrink([false, false]).show_rows(ui, 24.0, rows.len(), |ui, range| {
+        egui::ScrollArea::vertical().id_salt("search-results").auto_shrink([false, false]).show_rows(ui, widgets::dense(24.0), rows.len(), |ui, range| {
             for (index, row) in rows[range.clone()].iter().enumerate() {
                 let (rect, response) = widgets::row(ui, &th, ("search", range.start + index), 24.0, false);
                 match row {
@@ -1450,7 +1450,7 @@ impl App {
             let code_width = ui.painter().layout_no_wrap(longest.to_string(), widgets::mono(11.5), c.on_surface_variant).size().x.clamp(52.0, 150.0);
             let message_x = 36.0 + code_width + 12.0;
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show_rows(ui, 26.0, problems.len(), |ui, range| {
+            egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show_rows(ui, widgets::dense(26.0), problems.len(), |ui, range| {
                 for (index, problem) in problems[range.clone()].iter().enumerate() {
                     let (rect, response) = widgets::row(ui, &th, ("problem", range.start + index), 26.0, false);
                     let glyph = match problem.severity {
@@ -1458,7 +1458,7 @@ impl App {
                         Severity::Warning => icons::WARNING,
                         _ => icons::INFO,
                     };
-                    widgets::paint_icon(ui, egui::Rect::from_min_size(rect.min + vec2(10.0, 3.0), egui::Vec2::splat(20.0)), glyph, 16.0, th.severity(problem.severity));
+                    widgets::paint_icon(ui, egui::Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), egui::Vec2::splat(20.0)), glyph, 16.0, th.severity(problem.severity));
                     let location = match problem.path {
                         Some(path) if problem.line > 0 => format!("{}:{}", relative(root, path), problem.line),
                         Some(path) => relative(root, path),
@@ -1602,7 +1602,7 @@ impl App {
         let mut open: Option<Usage> = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         let usages = &self.usages.1;
-        egui::ScrollArea::vertical().id_salt("usages").auto_shrink([false, false]).show_rows(ui, 24.0, usages.len(), |ui, range| {
+        egui::ScrollArea::vertical().id_salt("usages").auto_shrink([false, false]).show_rows(ui, widgets::dense(24.0), usages.len(), |ui, range| {
             for (index, usage) in usages[range.clone()].iter().enumerate() {
                 let (rect, response) = widgets::row(ui, &th, ("usage", range.start + index), 24.0, false);
                 let location = format!("{}:{}", relative(root.as_deref(), &usage.path), usage.line);

@@ -1692,7 +1692,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     }
 
     let font = widgets::mono(th.editor_font_size);
-    let (row_height, char_width) = ui.ctx().fonts_mut(|f| (f.row_height(&font).ceil() + 3.0, f.glyph_width(&font, 'm')));
+    let (row_height, char_width) = ui.ctx().fonts_mut(|f| (f.row_height(&font).ceil() + widgets::code_line_gap(), f.glyph_width(&font, 'm')));
     let line_count = doc.buffer.line_count();
     let digits = line_count.max(1).ilog10() as usize + 1;
     // Room for the run icons when the file has tests.

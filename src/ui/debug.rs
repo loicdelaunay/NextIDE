@@ -419,7 +419,7 @@ impl App {
                     push(session, scope.reference, 1, &mut rows);
                 }
             }
-            egui::ScrollArea::vertical().id_salt("variables").auto_shrink([false, false]).show_rows(ui, 24.0, rows.len(), |ui, range| {
+            egui::ScrollArea::vertical().id_salt("variables").auto_shrink([false, false]).show_rows(ui, widgets::dense(24.0), rows.len(), |ui, range| {
                 for (index, row) in rows[range.clone()].iter().enumerate() {
                     let (rect, response) = widgets::row(ui, &th, ("variable", range.start + index), 24.0, false);
                     let mut x = rect.left() + 10.0 + row.depth as f32 * 14.0;
