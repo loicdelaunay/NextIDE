@@ -354,7 +354,7 @@ pub fn clean_suggestion(raw: &str, prefix: &str, suffix: &str) -> String {
 
 // ------------------------------------------------------------------ local model
 
-/// A small coding model NextIDE can download and run locally.
+/// A coding model NextIDE can download and run locally (GGUF for llama.cpp).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalModel {
     pub id: &'static str,
@@ -363,9 +363,13 @@ pub struct LocalModel {
     pub file: &'static str,
     pub url: &'static str,
     pub size_mb: u32,
+    /// Video memory it needs to run entirely on the graphics card (0: made for the CPU).
+    pub min_vram_mb: u32,
 }
 
-pub const LOCAL_MODELS: [LocalModel; 2] = [
+/// From the smallest to the strongest: the small ones for the CPU, the larger ones for a
+/// graphics card with enough memory. All complete code in the middle of a line (FIM).
+pub const LOCAL_MODELS: [LocalModel; 7] = [
     LocalModel {
         id: "qwen2.5-coder-0.5b",
         title: "Qwen2.5-Coder 0.5B",
@@ -373,6 +377,7 @@ pub const LOCAL_MODELS: [LocalModel; 2] = [
         file: "qwen2.5-coder-0.5b-instruct-q8_0.gguf",
         url: "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q8_0.gguf",
         size_mb: 531,
+        min_vram_mb: 0,
     },
     LocalModel {
         id: "qwen2.5-coder-1.5b",
@@ -381,11 +386,122 @@ pub const LOCAL_MODELS: [LocalModel; 2] = [
         file: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
         url: "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
         size_mb: 1120,
+        min_vram_mb: 0,
+    },
+    LocalModel {
+        id: "qwen2.5-coder-3b",
+        title: "Qwen2.5-Coder 3B",
+        detail: "Whole lines and blocks · graphics card with 4 GB",
+        file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+        url: "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+        size_mb: 2007,
+        min_vram_mb: 3_500,
+    },
+    LocalModel {
+        id: "qwen2.5-coder-7b",
+        title: "Qwen2.5-Coder 7B",
+        detail: "Good suggestions and chat · graphics card with 6–8 GB",
+        file: "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+        url: "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+        size_mb: 4466,
+        min_vram_mb: 6_000,
+    },
+    LocalModel {
+        id: "qwen2.5-coder-14b",
+        title: "Qwen2.5-Coder 14B",
+        detail: "Very good code and explanations · graphics card with 12 GB",
+        file: "qwen2.5-coder-14b-instruct-q4_k_m.gguf",
+        url: "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/resolve/main/qwen2.5-coder-14b-instruct-q4_k_m.gguf",
+        size_mb: 8572,
+        min_vram_mb: 11_000,
+    },
+    LocalModel {
+        id: "qwen3-coder-30b-a3b",
+        title: "Qwen3-Coder 30B-A3B",
+        detail: "The strongest, and fast (mixture of experts) · graphics card with 24 GB",
+        file: "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+        url: "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+        size_mb: 17_697,
+        min_vram_mb: 21_000,
+    },
+    LocalModel {
+        id: "qwen2.5-coder-32b",
+        title: "Qwen2.5-Coder 32B",
+        detail: "Dense 32B, the most careful · graphics card with 24 GB",
+        file: "qwen2.5-coder-32b-instruct-q4_k_m.gguf",
+        url: "https://huggingface.co/Qwen/Qwen2.5-Coder-32B-Instruct-GGUF/resolve/main/qwen2.5-coder-32b-instruct-q4_k_m.gguf",
+        size_mb: 18_932,
+        min_vram_mb: 22_000,
     },
 ];
 
 pub fn local_model(id: &str) -> LocalModel {
     LOCAL_MODELS.into_iter().find(|m| m.id == id).unwrap_or(LOCAL_MODELS[0])
+}
+
+/// The model to recommend: the strongest that fits in the graphics card's memory (with room
+/// for the context), else for the CPU by the machine's memory.
+pub fn recommended_model(vram_mb: Option<u64>, ram_mb: Option<u64>) -> LocalModel {
+    if let Some(vram) = vram_mb {
+        // The MoE model is preferred to the dense 32B: as good for code, much faster.
+        let fitting = LOCAL_MODELS.iter().filter(|m| m.min_vram_mb > 0 && (m.min_vram_mb as u64) <= vram && m.id != "qwen2.5-coder-32b");
+        if let Some(model) = fitting.max_by_key(|m| m.min_vram_mb) {
+            return *model;
+        }
+    }
+    if ram_mb.is_some_and(|ram| ram < 6_000) { LOCAL_MODELS[0] } else { LOCAL_MODELS[1] }
+}
+
+/// Which build of llama.cpp runs the model: on the CPU, or on the graphics card through CUDA
+/// (NVIDIA, Windows) or Vulkan (any card, Linux).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    Cpu,
+    Cuda,
+    Vulkan,
+}
+
+impl Runtime {
+    pub fn id(self) -> &'static str {
+        match self {
+            Runtime::Cpu => "cpu",
+            Runtime::Cuda => "cuda",
+            Runtime::Vulkan => "vulkan",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Runtime::Cpu => "CPU",
+            Runtime::Cuda => "CUDA (NVIDIA graphics card)",
+            Runtime::Vulkan => "Vulkan (graphics card)",
+        }
+    }
+
+    pub fn uses_gpu(self) -> bool {
+        self != Runtime::Cpu
+    }
+}
+
+/// The build installed in the workspace.
+pub fn installed_runtime(paths: &WorkspacePaths) -> Option<Runtime> {
+    server_executable(paths)?;
+    let id = std::fs::read_to_string(runtime_dir(paths).join("runtime.txt")).unwrap_or_default();
+    Some(match id.trim() {
+        "cuda" => Runtime::Cuda,
+        "vulkan" => Runtime::Vulkan,
+        _ => Runtime::Cpu,
+    })
+}
+
+/// The build wanted for this machine: CUDA for an NVIDIA card on Windows (llama.cpp
+/// publishes it there), Vulkan for a graphics card elsewhere, the CPU otherwise.
+pub fn wanted_runtime(gpu: Option<&super::gpu::Gpu>) -> Runtime {
+    match gpu {
+        Some(_) if cfg!(windows) => Runtime::Cuda,
+        Some(_) if cfg!(target_os = "linux") => Runtime::Vulkan,
+        _ => Runtime::Cpu,
+    }
 }
 
 pub fn models_dir(paths: &WorkspacePaths) -> PathBuf {
@@ -420,29 +536,60 @@ pub fn server_executable(paths: &WorkspacePaths) -> Option<PathBuf> {
 
 /// Picks the CPU build of llama.cpp for this platform among the assets of a release.
 pub fn pick_runtime_asset(names: &[String]) -> Option<String> {
+    pick_runtime_assets(names, Runtime::Cpu, None).map(|(_, assets)| assets[0].clone())
+}
+
+/// The archives of the wanted build (CUDA comes with its runtime libraries, `cudart-…`), the
+/// newest CUDA the driver supports; else Vulkan, else the CPU build. Returns the build
+/// chosen and its archives.
+pub fn pick_runtime_assets(names: &[String], wanted: Runtime, cuda: Option<(u32, u32)>) -> Option<(Runtime, Vec<String>)> {
     let os_tag = match std::env::consts::OS {
         "windows" => "bin-win",
         "macos" => "bin-macos",
         _ => "bin-ubuntu",
     };
     let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "x64" };
+    let archive = |n: &str| n.ends_with(".zip") || n.ends_with(".tar.gz");
+    let platform = |n: &str| {
+        let lower = n.to_lowercase();
+        lower.contains(os_tag) && lower.contains(arch) && archive(&lower)
+    };
+    let version_of = |n: &str| -> Option<(u32, u32)> {
+        let rest = n.to_lowercase().split("cuda-").nth(1)?.to_string();
+        let mut parts = rest.split(['.', '-']);
+        Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+    };
+    if wanted == Runtime::Cuda {
+        let mut builds: Vec<&String> = names.iter().filter(|n| platform(n) && n.to_lowercase().contains("cuda") && !n.to_lowercase().starts_with("cudart")).collect();
+        builds.retain(|n| match (version_of(n), cuda) {
+            (Some(build), Some(driver)) => build <= driver,
+            _ => true,
+        });
+        builds.sort_by_key(|n| std::cmp::Reverse(version_of(n)));
+        if let Some(build) = builds.first() {
+            let version = version_of(build);
+            let runtime = names.iter().find(|n| n.to_lowercase().starts_with("cudart") && platform(n) && version_of(n) == version);
+            let mut assets = vec![build.to_string()];
+            assets.extend(runtime.cloned());
+            return Some((Runtime::Cuda, assets));
+        }
+    }
+    if wanted.uses_gpu() {
+        if let Some(build) = names.iter().filter(|n| platform(n) && n.to_lowercase().contains("vulkan")).min_by_key(|n| n.len()) {
+            return Some((Runtime::Vulkan, vec![build.clone()]));
+        }
+    }
     let gpu = ["cuda", "vulkan", "hip", "sycl", "kompute", "opencl", "rocm", "cudart", "musa", "openvino", "s390x"];
-    let mut candidates: Vec<&String> = names
-        .iter()
-        .filter(|n| {
-            let lower = n.to_lowercase();
-            lower.contains(os_tag) && lower.contains(arch) && (lower.ends_with(".zip") || lower.ends_with(".tar.gz")) && !gpu.iter().any(|g| lower.contains(g))
-        })
-        .collect();
+    let mut candidates: Vec<&String> = names.iter().filter(|n| platform(n) && !gpu.iter().any(|g| n.to_lowercase().contains(g))).collect();
     // Prefer the explicit CPU build, then zip archives.
     candidates.sort_by_key(|n| (!n.to_lowercase().contains("cpu"), !n.ends_with(".zip"), n.len()));
-    candidates.first().map(|n| n.to_string())
+    candidates.first().map(|n| (Runtime::Cpu, vec![n.to_string()]))
 }
 
 /// Downloads llama.cpp's server for this platform into `workspace/tools/llama.cpp`.
-pub fn install_runtime(paths: &WorkspacePaths, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<()> {
-    let (name, url) = match std::env::var("NEXTIDE_LLAMA_URL") {
-        Ok(url) if !url.is_empty() => (url.rsplit('/').next().unwrap_or("llama.zip").to_string(), url),
+pub fn install_runtime(paths: &WorkspacePaths, gpu: Option<&super::gpu::Gpu>, cancel: &CancelToken, progress: &dyn Fn(InstallProgress)) -> Res<Runtime> {
+    let (runtime, downloads): (Runtime, Vec<(String, String)>) = match std::env::var("NEXTIDE_LLAMA_URL") {
+        Ok(url) if !url.is_empty() => (Runtime::Cpu, vec![(url.rsplit('/').next().unwrap_or("llama.zip").to_string(), url)]),
         _ => {
             let release = super::sdk::http_get_json("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")?;
             let assets: Vec<(String, String)> = release
@@ -453,29 +600,34 @@ pub fn install_runtime(paths: &WorkspacePaths, cancel: &CancelToken, progress: &
                 .filter_map(|a| Some((a.get("name")?.as_str()?.to_string(), a.get("browser_download_url")?.as_str()?.to_string())))
                 .collect();
             let names: Vec<String> = assets.iter().map(|a| a.0.clone()).collect();
-            let chosen = pick_runtime_asset(&names).ok_or("llama.cpp publishes no CPU build for this platform.")?;
-            assets.into_iter().find(|a| a.0 == chosen).ok_or("asset vanished")?
+            let (runtime, chosen) = pick_runtime_assets(&names, wanted_runtime(gpu), gpu.and_then(|g| g.cuda)).ok_or("llama.cpp publishes no build for this platform.")?;
+            (runtime, chosen.iter().filter_map(|c| assets.iter().find(|a| &a.0 == c).cloned()).collect())
         }
     };
     paths.ensure_created().map_err(err)?;
-    let archive = paths.downloads.join(format!("{name}.partial"));
     let target = runtime_dir(paths);
-    let result = (|| {
-        download_file(&url, &archive, cancel, progress)?;
-        progress(InstallProgress::Extracting);
-        let _ = std::fs::remove_dir_all(&target);
-        extract(&archive, &target, name.ends_with(".zip"), cancel)?;
-        let server = server_executable(paths).ok_or("The llama.cpp archive does not contain llama-server.")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755));
-        }
-        let _ = server;
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(&archive);
-    result
+    let _ = std::fs::remove_dir_all(&target);
+    for (index, (name, url)) in downloads.iter().enumerate() {
+        let archive = paths.downloads.join(format!("{name}.partial"));
+        let result = (|| {
+            download_file(url, &archive, cancel, progress)?;
+            progress(InstallProgress::Extracting);
+            // The CUDA libraries go next to llama-server.
+            let into = if index == 0 { target.clone() } else { server_executable(paths).and_then(|s| s.parent().map(Path::to_path_buf)).unwrap_or(target.clone()) };
+            extract(&archive, &into, name.ends_with(".zip"), cancel)
+        })();
+        let _ = std::fs::remove_file(&archive);
+        result?;
+    }
+    let server = server_executable(paths).ok_or("The llama.cpp archive does not contain llama-server.")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755));
+    }
+    let _ = server;
+    std::fs::write(target.join("runtime.txt"), runtime.id()).map_err(err)?;
+    Ok(runtime)
 }
 
 /// Downloads a model file into `workspace/models`.
@@ -509,13 +661,18 @@ pub struct LocalServer {
 
 impl LocalServer {
     /// Starts the server and waits until the model is loaded (or the timeout expires).
-    pub fn start(server: &Path, model: &Path, log: &Path, timeout: Duration) -> Res<Self> {
+    /// With `gpu`, every layer goes to the graphics card (`-ngl 999`) and the context is larger.
+    pub fn start(server: &Path, model: &Path, log: &Path, timeout: Duration, gpu: bool) -> Res<Self> {
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(err)?;
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
         let log_file = std::fs::File::create(log).map_err(err)?;
         let mut command = Command::new(server);
+        let context = if gpu { "8192" } else { "4096" };
+        command.args(["-m", &model.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", context, "-t", &threads.to_string()]);
+        if gpu {
+            command.args(["-ngl", "999"]);
+        }
         command
-            .args(["-m", &model.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "4096", "-t", &threads.to_string()])
             .current_dir(server.parent().unwrap_or(Path::new(".")))
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file.try_clone().map_err(err)?))
@@ -647,6 +804,23 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         }
         assert!(pick_runtime_asset(&["source.tar.gz".to_string()]).is_none());
         assert_eq!(local_model("nope").id, LOCAL_MODELS[0].id);
+        // An NVIDIA card: the newest CUDA build the driver supports, with its libraries (Windows);
+        // Vulkan where there is no CUDA build.
+        let more: Vec<String> = names.iter().cloned().chain(["llama-b6123-bin-win-cuda-13.1-x64.zip", "cudart-llama-bin-win-cuda-13.1-x64.zip"].map(String::from)).collect();
+        if cfg!(windows) && std::env::consts::ARCH == "x86_64" {
+            assert_eq!(pick_runtime_assets(&more, Runtime::Cuda, Some((12, 8))).unwrap(), (Runtime::Cuda, vec!["llama-b6123-bin-win-cuda-12.4-x64.zip".to_string(), "cudart-llama-bin-win-cuda-12.4-x64.zip".to_string()]));
+            assert_eq!(pick_runtime_assets(&more, Runtime::Cuda, Some((13, 2))).unwrap().1[0], "llama-b6123-bin-win-cuda-13.1-x64.zip");
+        }
+        if cfg!(target_os = "linux") && std::env::consts::ARCH == "x86_64" {
+            assert_eq!(pick_runtime_assets(&more, Runtime::Vulkan, None).unwrap(), (Runtime::Vulkan, vec!["llama-b6123-bin-ubuntu-vulkan-x64.zip".to_string()]));
+            assert_eq!(pick_runtime_assets(&more, Runtime::Cuda, Some((12, 8))).unwrap().0, Runtime::Vulkan, "no CUDA build for Linux: Vulkan");
+        }
+        // Recommendations by video memory, else by the machine's memory.
+        assert_eq!(recommended_model(Some(12_282), None).id, "qwen2.5-coder-14b");
+        assert_eq!(recommended_model(Some(8_192), None).id, "qwen2.5-coder-7b");
+        assert_eq!(recommended_model(Some(24_576), None).id, "qwen3-coder-30b-a3b");
+        assert_eq!(recommended_model(Some(2_048), Some(16_000)).id, "qwen2.5-coder-1.5b");
+        assert_eq!(recommended_model(None, Some(4_000)).id, "qwen2.5-coder-0.5b");
     }
 
     #[test]

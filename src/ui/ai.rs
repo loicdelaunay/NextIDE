@@ -45,6 +45,10 @@ pub struct AiState {
     pub usage: HashMap<String, (u32, i64)>,
     pub usage_loaded: bool,
     last_local_check: Option<Instant>,
+    /// The NVIDIA card (None inside: none found) and the machine's memory, once looked for.
+    pub gpu: Option<Option<crate::core::gpu::Gpu>>,
+    pub ram_mb: Option<u64>,
+    gpu_detecting: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,8 +331,9 @@ impl App {
         self.ai.local = None;
         self.ai.local_status = LocalStatus::Starting;
         let log = self.paths.logs.join("llama-server.log");
+        let gpu = ai::installed_runtime(&self.paths).is_some_and(|r| r.uses_gpu());
         self.spawn(move |tx, _| {
-            let _ = tx.send(Msg::LocalAiStarted(LocalServer::start(&server, &weights, &log, Duration::from_secs(180))));
+            let _ = tx.send(Msg::LocalAiStarted(LocalServer::start(&server, &weights, &log, Duration::from_secs(300), gpu)));
         });
     }
 
@@ -361,14 +366,18 @@ impl App {
         self.stop_local_ai();
         self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
         let paths = self.paths.clone();
+        let gpu = self.ai.gpu.clone().flatten();
         self.spawn(move |tx, ctx| {
             let report = |progress: InstallProgress| {
                 let _ = tx.send(Msg::InstallProgress(key.clone(), progress));
                 ctx.request_repaint();
             };
             let result = (|| {
-                if ai::server_executable(&paths).is_none() {
-                    ai::install_runtime(&paths, &CancelToken::new(), &report)?;
+                // The runtime for this machine: CUDA / Vulkan with a graphics card, else the CPU
+                // (a CPU runtime installed before the card was used is replaced).
+                let wanted = ai::wanted_runtime(gpu.as_ref());
+                if ai::installed_runtime(&paths) != Some(wanted) {
+                    ai::install_runtime(&paths, gpu.as_ref(), &CancelToken::new(), &report)?;
                 }
                 if ai::model_path(&paths, &model).is_none() {
                     ai::install_model(&paths, &model, &CancelToken::new(), &report)?;
@@ -497,9 +506,71 @@ impl App {
         );
     }
 
+    /// Looks for an NVIDIA card (once, in the background).
+    pub(super) fn detect_gpu(&mut self) {
+        if self.ai.gpu.is_some() || self.ai.gpu_detecting {
+            return;
+        }
+        self.ai.gpu_detecting = true;
+        self.spawn(move |tx, _| {
+            let _ = tx.send(Msg::GpuDetected(crate::core::gpu::detect_nvidia(), crate::core::gpu::system_memory_mb()));
+        });
+    }
+
+    pub(super) fn on_gpu_detected(&mut self, gpu: Option<crate::core::gpu::Gpu>, ram_mb: Option<u64>) {
+        self.ai.gpu_detecting = false;
+        self.ai.gpu = Some(gpu);
+        self.ai.ram_mb = ram_mb;
+    }
+
     fn local_model_settings(&mut self, ui: &mut Ui, th: &Theme) {
         let c = th.c;
-        let current = self.db.setting_or(keys::AI_LOCAL_MODEL, ai::LOCAL_MODELS[0].id);
+        self.detect_gpu();
+        let gpu = self.ai.gpu.clone().flatten();
+        let recommended = ai::recommended_model(gpu.as_ref().map(|g| g.vram_mb), self.ai.ram_mb);
+        let runtime = ai::installed_runtime(&self.paths);
+        let wanted = ai::wanted_runtime(gpu.as_ref());
+        // The machine: graphics card, where the model runs.
+        widgets::card(ui, c.surface_container, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                widgets::icon(ui, if gpu.is_some() { icons::DEVELOPER_BOARD } else { icons::MEMORY }, 22.0, if gpu.is_some() { c.success } else { c.on_surface_variant });
+                ui.vertical(|ui| {
+                    match (&self.ai.gpu, &gpu) {
+                        (None, _) => {
+                            widgets::text(ui, "Looking for a graphics card…", widgets::label(), c.on_surface);
+                        }
+                        (Some(_), Some(card)) => {
+                            widgets::text(ui, card.summary(), widgets::label(), c.on_surface);
+                            let place = match runtime {
+                                Some(r) if r.uses_gpu() => format!("Models run on the graphics card ({}).", r.label()),
+                                Some(_) => format!("The runtime installed uses the CPU: download a model (or click Use the graphics card) to switch to {}.", wanted.label()),
+                                None => format!("Models will run on the graphics card ({}): all their layers in its memory.", wanted.label()),
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(place).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        }
+                        (Some(_), None) => {
+                            widgets::text(ui, "No NVIDIA graphics card found", widgets::label(), c.on_surface);
+                            let memory = self.ai.ram_mb.map(|m| format!(" ({:.0} GB of memory)", m as f64 / 1024.0)).unwrap_or_default();
+                            ui.add(egui::Label::new(egui::RichText::new(format!("Models run on the CPU{memory}: the small ones are recommended.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        }
+                    }
+                });
+                if gpu.is_some() && runtime.is_some_and(|r| !r.uses_gpu()) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let busy = self.sdk.installs.contains_key(LOCAL_AI_KEY);
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if widgets::button(ui, th, Btn::Tonal, Some(icons::BOLT), "Use the graphics card").clicked() {
+                                let current = self.db.setting_or(keys::AI_LOCAL_MODEL, ai::LOCAL_MODELS[0].id);
+                                self.install_local_ai(&current);
+                            }
+                        });
+                    });
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let current = self.db.setting_or(keys::AI_LOCAL_MODEL, recommended.id);
         let installing = self.sdk.installs.get(LOCAL_AI_KEY).cloned();
         let mut install: Option<&'static str> = None;
         let mut delete: Option<&'static str> = None;
@@ -510,10 +581,20 @@ impl App {
             widgets::card(ui, if chosen { c.secondary_container } else { c.surface_container_highest }, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    widgets::icon(ui, icons::MEMORY, 22.0, if chosen { c.on_secondary_container } else { c.primary });
+                    widgets::icon(ui, if model.min_vram_mb > 0 { icons::DEVELOPER_BOARD } else { icons::MEMORY }, 22.0, if chosen { c.on_secondary_container } else { c.primary });
+                    let too_big = model.min_vram_mb > 0 && gpu.as_ref().is_none_or(|g| (model.min_vram_mb as u64) > g.vram_mb);
                     ui.vertical(|ui| {
-                        widgets::text(ui, model.title, widgets::title(), if chosen { c.on_secondary_container } else { c.on_surface });
+                        ui.horizontal(|ui| {
+                            widgets::text(ui, model.title, widgets::title(), if chosen { c.on_secondary_container } else { c.on_surface });
+                            if model.id == recommended.id {
+                                widgets::badge(ui, if gpu.is_some() { "Recommended for your graphics card" } else { "Recommended for your computer" }, c.success, c.surface);
+                            }
+                        });
                         widgets::text(ui, format!("{} · {}", model.detail, format_size(model.size_mb as u64 * 1024 * 1024)), widgets::small(), c.on_surface_variant);
+                        if too_big {
+                            let need = format!("Needs {:.0} GB of video memory to run fast; on the CPU it is slow.", model.min_vram_mb as f64 / 1024.0);
+                            widgets::text(ui, need, widgets::small(), c.warning);
+                        }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if downloaded {

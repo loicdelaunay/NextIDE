@@ -60,6 +60,8 @@ pub enum Msg {
     AiModels(Result<Vec<String>, String>),
     AiTest(Result<(String, f32), String>),
     LocalAiStarted(Result<crate::core::ai::LocalServer, String>),
+    /// The NVIDIA card found (if any) and the machine's memory, in MB.
+    GpuDetected(Option<crate::core::gpu::Gpu>, Option<u64>),
     FontsScanned(Vec<crate::core::fonts::SystemFont>),
     NuGetUpdates(HashMap<PathBuf, Vec<crate::core::nuget::PackageUpdate>>),
     /// The project was built for debugging: (program, working directory).
@@ -2347,6 +2349,7 @@ impl App {
                 Msg::ChatDone { generation, error } => self.on_chat_done(generation, error),
                 Msg::CodeVision { path, version, lenses } => self.on_code_vision(path, version, lenses),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),
+                Msg::GpuDetected(gpu, ram) => self.on_gpu_detected(gpu, ram),
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;
                     self.nuget.updates = updates;
