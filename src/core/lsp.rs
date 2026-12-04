@@ -311,6 +311,54 @@ pub fn parse_completion(result: &Value) -> Vec<CompletionItem> {
         .collect()
 }
 
+/// What `completionItem/resolve` says about an item: its signature (the first line of code
+/// of its documentation, or its detail), its documentation as plain text, and the edits to
+/// make elsewhere (a `using` to add).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResolvedCompletion {
+    pub signature: String,
+    pub documentation: String,
+    pub additional_edits: Vec<TextEdit>,
+}
+
+pub fn parse_resolved_completion(item: &Value) -> ResolvedCompletion {
+    let markdown = match item.get("documentation") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Object(map)) => map.get("value").and_then(Value::as_str).unwrap_or("").to_string(),
+        _ => String::new(),
+    };
+    // The first code block holds the signature; the rest is the documentation.
+    let mut signature = String::new();
+    let mut prose = Vec::new();
+    let mut in_code = false;
+    let mut code_seen = false;
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            if in_code {
+                code_seen = true;
+            }
+            in_code = !in_code;
+            continue;
+        }
+        if in_code && !code_seen {
+            if signature.is_empty() && !line.trim().is_empty() {
+                signature = line.trim().to_string();
+            }
+        } else {
+            prose.push(line);
+        }
+    }
+    let detail = item.get("detail").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if signature.is_empty() {
+        signature = detail;
+    }
+    ResolvedCompletion {
+        signature,
+        documentation: strip_markdown(&prose.join("\n")),
+        additional_edits: parse_text_edits(item.get("additionalTextEdits").unwrap_or(&Value::Null)),
+    }
+}
+
 /// Hover text with Markdown reduced to plain text (code fences removed).
 /// The Markdown of a hover answer (MarkupContent, MarkedString or a list of them).
 pub fn hover_markdown(result: &Value) -> Option<String> {

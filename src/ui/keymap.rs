@@ -48,16 +48,17 @@ pub enum Command {
     FindUsages,
     Rename,
     ToggleBreakpoint,
+    ShowActions,
 }
 
 impl Command {
-    pub const ALL: [Command; 40] = [
+    pub const ALL: [Command; 41] = [
         Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::FindInFiles, Command::GoToLine, Command::Build, Command::Run,
         Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NewProject, Command::OpenFolder, Command::Settings,
         Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
         Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::FindNext,
         Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
-        Command::Rename, Command::ToggleBreakpoint,
+        Command::Rename, Command::ToggleBreakpoint, Command::ShowActions,
     ];
 
     /// Editor commands only fire while the code editor has keyboard focus, so that text
@@ -109,6 +110,7 @@ impl Command {
             Command::FindUsages => MANAGE_SEARCH,
             Command::Rename => EDIT_NOTE,
             Command::ToggleBreakpoint => FIBER_MANUAL_RECORD,
+            Command::ShowActions => LIGHTBULB,
         }
     }
 
@@ -154,6 +156,7 @@ impl Command {
             Command::GoToDefinition => "Go to definition",
             Command::FindUsages => "Find usages",
             Command::Rename => "Rename symbol",
+            Command::ShowActions => "Show context actions (fixes)",
         }
     }
 }
@@ -204,6 +207,7 @@ impl Preset {
                 ("Ctrl+Shift+K", DeleteLine), ("Ctrl+/", ToggleComment), ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown),
                 ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
                 ("Ctrl+K Ctrl+I", QuickDocumentation), ("Shift+Alt+F", Format), ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("F2", Rename),
+                ("Ctrl+.", ShowActions), ("Alt+Enter", ShowActions),
             ],
             Preset::VisualStudio => &[
                 ("Ctrl+S", Save), ("Ctrl+Shift+S", SaveAll), ("Ctrl+T", SearchEverywhere), ("Ctrl+,", SearchEverywhere),
@@ -217,6 +221,7 @@ impl Preset {
                 ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown), ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious),
                 ("Ctrl+Space", Complete), ("Ctrl+J", Complete), ("Ctrl+Shift+Space", ParameterInfo), ("Ctrl+K Ctrl+I", QuickDocumentation), ("Ctrl+K Ctrl+D", Format),
                 ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("Ctrl+R Ctrl+R", Rename), ("F2", Rename),
+                ("Ctrl+.", ShowActions), ("Alt+Enter", ShowActions),
             ],
             Preset::Rider => &[
                 ("Ctrl+S", SaveAll), ("Ctrl+Alt+Shift+S", Save), ("Shift Shift", SearchEverywhere), ("Ctrl+N", SearchEverywhere),
@@ -230,7 +235,7 @@ impl Preset {
                 ("Ctrl+/", ToggleComment), ("Alt+Shift+Up", MoveLineUp), ("Alt+Shift+Down", MoveLineDown), ("Ctrl+F", Find),
                 ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Q", QuickDocumentation), ("Ctrl+Alt+L", Format),
                 ("Ctrl+B", GoToDefinition), ("F12", GoToDefinition), ("Alt+F7", FindUsages), ("Shift+F12", FindUsages), ("Shift+F6", Rename),
-                ("F2", Rename),
+                ("F2", Rename), ("Alt+Enter", ShowActions),
             ],
         }
     }

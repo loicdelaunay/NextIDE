@@ -134,6 +134,10 @@ pub enum LspState {
 
 pub(super) enum Pending {
     Completion { path: PathBuf, version: u64 },
+    /// The description of an item of a completion list (`list` names the list).
+    ResolveCompletion { path: PathBuf, list: u64, item: usize },
+    /// An item accepted before it was described: its edits elsewhere (a `using`).
+    AcceptedCompletion { path: PathBuf },
     Hover { kind: ServerKind, path: PathBuf, at: usize, pinned: bool },
     Signature { path: PathBuf },
     Definition { path: PathBuf, at: usize },
@@ -1296,6 +1300,16 @@ impl App {
                             let id = lsp.signature_help(&path, Self::lsp_position(doc, doc.sel.head));
                             self.pending.insert((kind, id), Pending::Signature { path });
                         }
+                        EditorAction::ResolveCompletion { id: list, items } => {
+                            for (item, raw) in items {
+                                let id = lsp.resolve_completion(&raw);
+                                self.pending.insert((kind, id), Pending::ResolveCompletion { path: path.clone(), list, item });
+                            }
+                        }
+                        EditorAction::ResolveAccepted { item } => {
+                            let id = lsp.resolve_completion(&item);
+                            self.pending.insert((kind, id), Pending::AcceptedCompletion { path });
+                        }
                         EditorAction::FindReferences { at } => {
                             self.usages.0 = doc.buffer.slice(doc.buffer.word_range(at));
                             let id = lsp.references(&path, Self::lsp_position(doc, at));
@@ -1309,8 +1323,10 @@ impl App {
     }
 
     /// Completion comes from the language server once it has loaded the projects.
+    /// (also while it loads the projects: what is loaded already is completed, and an empty
+    /// answer falls back to the local completion).
     fn server_completes(&self, index: usize) -> bool {
-        self.server_kind(index).map(|k| self.server_ready(k)).unwrap_or(false)
+        self.doc_server_usable(index)
     }
 
     /// Completion without the language server: declarations from the code index (SQLite),
@@ -1480,7 +1496,14 @@ impl App {
     /// Fixes and refactorings at `at` (the problems of its line go with the request).
     pub(super) fn request_code_actions(&mut self, index: usize, at: usize) {
         self.sync_doc(index);
-        let Some(kind) = self.server_kind(index) else { return };
+        let client = self.server_kind(index).filter(|k| self.client(*k).is_some());
+        let Some(kind) = client else {
+            // No server to ask: nothing to offer (the Alt+Enter list says so).
+            if let Some(actions) = self.docs.get_mut(index).and_then(|d| d.code_actions.as_mut()) {
+                actions.items = Some(Vec::new());
+            }
+            return;
+        };
         let (Some(lsp), Some(doc)) = (self.client(kind), self.docs.get(index)) else { return };
         let position = Self::lsp_position(doc, at);
         let (line, _) = doc.buffer.line_col(at);
@@ -1490,7 +1513,13 @@ impl App {
             let (start, end) = (Self::lsp_position(doc, doc.sel.range().start), Self::lsp_position(doc, doc.sel.range().end));
             lsp::LspRange { start, end }
         } else {
-            diagnostics.iter().find(|d| (d.range.start.line, d.range.start.character) <= (position.line, position.character) && (position.line, position.character) <= (d.range.end.line, d.range.end.character)).map(|d| d.range).unwrap_or(lsp::LspRange { start: position, end: position })
+            // A problem of the line, as in Rider: its fixes are offered from anywhere on the line.
+            diagnostics
+                .iter()
+                .find(|d| (d.range.start.line, d.range.start.character) <= (position.line, position.character) && (position.line, position.character) <= (d.range.end.line, d.range.end.character))
+                .or_else(|| diagnostics.iter().min_by_key(|d| d.severity))
+                .map(|d| d.range)
+                .unwrap_or(lsp::LspRange { start: position, end: position })
         };
         let id = lsp.code_actions(&doc.path, range, &diagnostics);
         self.pending.insert((kind, id), Pending::CodeActions { path: doc.path.clone(), version: doc.buffer.version, at });
@@ -1588,6 +1617,11 @@ impl App {
                             if matches!(pending, Pending::Rename | Pending::Format { .. }) {
                                 self.error(error.clone());
                             }
+                            if let Pending::CodeActions { path, .. } = &pending {
+                                if let Some(actions) = self.doc_index(path).and_then(|i| self.docs[i].code_actions.as_mut()) {
+                                    actions.items.get_or_insert_with(Vec::new);
+                                }
+                            }
                             // Inlay hints refused (project still loading…): asked again later.
                             if let Pending::InlayHints { path, .. } = &pending {
                                 self.tools_log.push((format!("Inlay hints of {}: {error}", path.display()), OutputKind::Warning));
@@ -1620,6 +1654,17 @@ impl App {
                     } else {
                         self.apply_completion(index, items);
                     }
+                }
+            }
+            Pending::ResolveCompletion { path, list, item } => {
+                if let Some(completion) = self.doc_index(&path).and_then(|i| self.docs[i].completion.as_mut()).filter(|c| c.id == list) {
+                    completion.resolved.insert(item, lsp::parse_resolved_completion(&value));
+                }
+            }
+            Pending::AcceptedCompletion { path } => {
+                let edits = lsp::parse_resolved_completion(&value).additional_edits;
+                if let Some(index) = self.doc_index(&path) {
+                    self.docs[index].apply_other_edits(&edits);
                 }
             }
             Pending::Hover { kind, path, at, pinned } => self.merge_server_hover(kind, &path, at, pinned, &value),

@@ -45,6 +45,20 @@ pub struct Completion {
     server_rank: Vec<u16>,
     /// The item the AI model predicts (shown with a sparkle).
     pub ai_pick: Option<String>,
+    /// This list, among those shown one after the other (answers of the server name it).
+    pub id: u64,
+    /// What the server said of each item once asked (signature, documentation), by item.
+    pub resolved: HashMap<usize, crate::core::lsp::ResolvedCompletion>,
+    requested: std::collections::HashSet<usize>,
+}
+
+static COMPLETION_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A call being filled after a method was completed: where its `(` is (Tab goes from one
+/// argument to the next).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArgumentSession {
+    pub open: usize,
 }
 
 /// An inline suggestion ("ghost text") shown after the caret; Tab inserts it.
@@ -121,6 +135,10 @@ pub enum EditorAction {
     ApplyCodeAction { action: crate::core::lsp::CodeAction },
     /// One of those fixes is hovered: what it would change.
     PreviewCodeAction { action: crate::core::lsp::CodeAction },
+    /// Items of the completion list shown: their type and documentation (`completionItem/resolve`).
+    ResolveCompletion { id: u64, items: Vec<(usize, serde_json::Value)> },
+    /// An item accepted before it was resolved: the edits it brings elsewhere (a `using`).
+    ResolveAccepted { item: serde_json::Value },
 }
 
 /// What a fix would change, shown beside the menu while it is hovered.
@@ -273,6 +291,13 @@ pub struct Doc {
     pub syntax_checked: Option<u64>,
     /// Fixes offered where the context menu was opened.
     pub code_actions: Option<CodeActions>,
+    /// Alt+Enter: the fixes and refactorings of the caret in a list, and the one selected.
+    pub actions_popup: Option<usize>,
+    /// A call being filled (Tab to the next argument), and one just opened by a completion.
+    pub arguments: Option<ArgumentSession>,
+    call_opened: Option<usize>,
+    /// An item accepted before the server described it: asked for its other edits.
+    resolve_after_accept: Option<serde_json::Value>,
     /// Inlay hints, sorted by place, for buffer version `inlay_version`; `inlay_requested` is
     /// the version asked for.
     pub inlay_hints: Vec<Inlay>,
@@ -372,6 +397,10 @@ impl Doc {
             diagnostics_pulled_version: None,
             syntax_checked: None,
             code_actions: None,
+            actions_popup: None,
+            arguments: None,
+            call_opened: None,
+            resolve_after_accept: None,
             inlay_hints: Vec::new(),
             inlay_version: None,
             inlay_requested: None,
@@ -1044,6 +1073,12 @@ impl Doc {
             Command::FindPrevious => find_step(self, false),
             Command::Complete => return Some(EditorAction::Complete { trigger: None }),
             Command::ParameterInfo => return Some(EditorAction::SignatureHelp),
+            Command::ShowActions => {
+                self.completion = None;
+                self.code_actions = Some(CodeActions { at: head, version: self.buffer.version, items: None, previews: HashMap::new() });
+                self.actions_popup = Some(0);
+                return Some(EditorAction::CodeActions { at: head });
+            }
             Command::QuickDocumentation => return Some(EditorAction::Hover { at: head, pinned: true }),
             Command::Format => return Some(EditorAction::Format),
             Command::GoToDefinition => return Some(EditorAction::GotoDefinition { at: head }),
@@ -1099,7 +1134,8 @@ impl Doc {
         for (rank, index) in order.into_iter().enumerate() {
             server_rank[index] = rank.min(u16::MAX as usize) as u16;
         }
-        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0, smart, boosts, server_rank, ai_pick };
+        let id = COMPLETION_LISTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut completion = Completion { start, items, filtered: vec![], selected: 0, scroll: 0, smart, boosts, server_rank, ai_pick, id, resolved: HashMap::new(), requested: Default::default() };
         self.refilter(&mut completion);
         self.completion = (!completion.filtered.is_empty()).then_some(completion);
     }
@@ -1203,7 +1239,9 @@ impl Doc {
 
     fn accept_completion(&mut self) {
         let Some(completion) = self.completion.take() else { return };
-        let Some(item) = completion.filtered.get(completion.selected).map(|i| completion.items[*i].clone()) else { return };
+        let Some(&chosen) = completion.filtered.get(completion.selected) else { return };
+        let item = completion.items[chosen].clone();
+        let resolved = completion.resolved.get(&chosen).cloned();
         let caret = self.sel.head;
         let start = match item.range {
             Some(range) => self.buffer.from_lsp(range.start.line, range.start.character).min(completion.start),
@@ -1217,8 +1255,12 @@ impl Doc {
         let after = self.buffer.slice(end.min(line_end)..line_end);
         let indent = self.buffer.indent_of(line);
         let options = crate::core::completion::Options::from_bits(COMPLETION_SUFFIX.load(std::sync::atomic::Ordering::Relaxed));
-        let context = crate::core::completion::Context { language: self.language, kind: item.kind, inserted: &item.insert_text, detail: &item.detail, before: &before, after: &after, indent: &indent, unit: &self.indent };
+        // The signature the server described it with tells whether a method takes arguments
+        // (one overload without, among several: arguments may still come).
+        let signature = resolved.as_ref().map(|r| r.signature.clone()).filter(|s| !s.is_empty() && !s.contains("(+ ")).unwrap_or_else(|| item.detail.clone());
+        let context = crate::core::completion::Context { language: self.language, kind: item.kind, inserted: &item.insert_text, detail: &signature, before: &before, after: &after, indent: &indent, unit: &self.indent };
         let suffix = crate::core::completion::suffix(&context, options);
+        let opens_call = suffix.as_ref().is_some_and(|s| s.text == "()" && s.caret == 1).then(|| start + item.insert_text.chars().count());
         self.edit(false, |buffer, _| {
             let inserted = item.insert_text.chars().count();
             match &suffix {
@@ -1232,7 +1274,104 @@ impl Doc {
                 }
             }
         });
+        // A `using` (or another edit elsewhere) that comes with the item.
+        match resolved {
+            Some(resolved) if !resolved.additional_edits.is_empty() => self.apply_other_edits(&resolved.additional_edits),
+            Some(_) => {}
+            None if item.raw.get("data").is_some() => self.resolve_after_accept = Some(item.raw.clone()),
+            None => {}
+        }
+        self.call_opened = opens_call;
         self.accepted = Some(item.label.clone());
+    }
+
+    /// Edits of the server made away from the caret (a `using` at the top), keeping the caret
+    /// on the same text.
+    pub fn apply_other_edits(&mut self, edits: &[crate::core::lsp::TextEdit]) {
+        if edits.is_empty() {
+            return;
+        }
+        let caret = self.sel.head;
+        let before = self.buffer.len_chars();
+        let shift_before_caret: isize = edits
+            .iter()
+            .filter(|e| self.buffer.from_lsp(e.range.end.line, e.range.end.character) <= caret)
+            .map(|e| e.new_text.chars().count() as isize - (self.buffer.from_lsp(e.range.end.line, e.range.end.character) - self.buffer.from_lsp(e.range.start.line, e.range.start.character)) as isize)
+            .sum();
+        let edits = edits.to_vec();
+        self.edit(false, move |buffer, _| {
+            crate::core::lsp::apply_text_edits(buffer, &edits);
+            Selection::caret((caret as isize + shift_before_caret).max(0) as usize)
+        });
+        let _ = before;
+    }
+
+    /// The call just opened is still empty and has overloads to choose from.
+    fn choosing_overload(&self) -> bool {
+        let Some(session) = self.arguments else { return false };
+        let overloads = self.signature.as_ref().is_some_and(|h| h.signatures.len() > 1);
+        overloads && self.sel.is_empty() && self.sel.head == session.open + 1 && self.buffer.char(session.open + 1) == Some(')')
+    }
+
+    /// Tab in a call opened by a completion: the parameters of the chosen signature are
+    /// written in an empty call, then each Tab selects the next argument (Shift+Tab the one
+    /// before) until the caret leaves after the `)`. False when Tab has nothing to do here.
+    fn tab_argument(&mut self, back: bool) -> bool {
+        let Some(session) = self.arguments else { return false };
+        if self.buffer.char(session.open) != Some('(') {
+            self.arguments = None;
+            return false;
+        }
+        let tail_end = (session.open + 4000).min(self.buffer.len_chars());
+        let Some((ranges, close)) = crate::core::completion::argument_ranges(&self.buffer.slice(session.open..tail_end)) else {
+            self.arguments = None;
+            return false;
+        };
+        let (ranges, close): (Vec<Range<usize>>, usize) = (ranges.into_iter().map(|r| session.open + r.start..session.open + r.end).collect(), session.open + close);
+        let selection = self.sel.range();
+        if selection.start <= session.open || selection.end > close {
+            self.arguments = None;
+            return false;
+        }
+        let empty_call = ranges.len() == 1 && ranges[0].is_empty();
+        if empty_call && !back {
+            let names = self.signature.as_ref().and_then(|help| help.signatures.get(help.active_signature)).map(|signature| {
+                let chars: Vec<char> = signature.label.chars().collect();
+                let parameters: Vec<String> = signature.parameters.iter().filter(|(a, b)| a <= b && *b <= chars.len()).map(|(a, b)| chars[*a..*b].iter().collect()).collect();
+                crate::core::completion::required_parameter_names(&parameters.iter().map(String::as_str).collect::<Vec<_>>())
+            });
+            let names = names.unwrap_or_default();
+            if names.is_empty() {
+                self.sel = Selection::caret(close + 1);
+                self.arguments = None;
+                self.signature = None;
+                return true;
+            }
+            let text = names.join(", ");
+            let first = names[0].chars().count();
+            let open = session.open;
+            self.edit(false, move |buffer, _| {
+                buffer.replace(open + 1..close, &text);
+                Selection { anchor: open + 1, head: open + 1 + first }
+            });
+            return true;
+        }
+        let current = ranges.iter().position(|r| selection.start >= r.start && selection.start <= r.end).unwrap_or(0);
+        let target = if back { current.checked_sub(1) } else { Some(current + 1) };
+        match target {
+            Some(index) if index < ranges.len() => {
+                let range = ranges[index].clone();
+                self.sel = Selection { anchor: range.start, head: range.end };
+            }
+            Some(_) => {
+                self.sel = Selection::caret(close + 1);
+                self.arguments = None;
+                self.signature = None;
+            }
+            None => {}
+        }
+        self.reveal = true;
+        true
     }
 }
 
@@ -2175,7 +2314,29 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let _ = scroll;
 
     actions.extend(popups(ui, th, doc, row_height));
+    // A method was completed: its parameters (and overloads) are shown, Tab fills them.
+    if let Some(open) = doc.call_opened.take() {
+        if open > 0 && doc.buffer.char(open) == Some('(') {
+            doc.arguments = Some(ArgumentSession { open });
+            if lsp_ready {
+                actions.push(EditorAction::SignatureHelp);
+            }
+        }
+    }
+    if let Some(item) = doc.resolve_after_accept.take() {
+        if lsp_ready {
+            actions.push(EditorAction::ResolveAccepted { item });
+        }
+    }
     actions
+}
+
+/// The fixes and refactorings offered at the caret, fixes first (Alt+Enter).
+fn context_actions(doc: &Doc) -> Vec<crate::core::lsp::CodeAction> {
+    let Some(items) = doc.code_actions.as_ref().filter(|c| c.version == doc.buffer.version).and_then(|c| c.items.clone()) else { return Vec::new() };
+    let (mut fixes, others): (Vec<_>, Vec<_>) = items.into_iter().partition(|a| a.is_fix());
+    fixes.extend(others);
+    fixes
 }
 
 fn squiggle(painter: &egui::Painter, left: f32, right: f32, y: f32, color: Color32) {
@@ -2268,6 +2429,40 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
             Event::Key { key, pressed: true, modifiers, .. } => {
                 let (ctrl, shift, alt) = (modifiers.command, modifiers.shift, modifiers.alt);
 
+                // The Alt+Enter list takes navigation keys while it is open; another key closes it.
+                if let Some(selected) = doc.actions_popup {
+                    let items = context_actions(doc);
+                    let count = items.len().max(1);
+                    let handled = match key {
+                        Key::ArrowDown => {
+                            doc.actions_popup = Some((selected + 1) % count);
+                            true
+                        }
+                        Key::ArrowUp => {
+                            doc.actions_popup = Some((selected + count - 1) % count);
+                            true
+                        }
+                        Key::Enter | Key::Tab => {
+                            if let Some(action) = items.get(selected).filter(|_| !doc.read_only) {
+                                actions.push(EditorAction::ApplyCodeAction { action: action.clone() });
+                            }
+                            doc.actions_popup = None;
+                            true
+                        }
+                        Key::Escape => {
+                            doc.actions_popup = None;
+                            true
+                        }
+                        _ => {
+                            doc.actions_popup = None;
+                            false
+                        }
+                    };
+                    if handled {
+                        continue;
+                    }
+                }
+
                 // The completion list takes navigation keys while it is open.
                 if let Some(completion) = &mut doc.completion {
                     let count = completion.filtered.len();
@@ -2308,6 +2503,23 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                     if handled {
                         continue;
                     }
+                }
+
+                // A call opened by a completion: Up / Down choose among its overloads while it
+                // is still empty, Tab fills its arguments and goes from one to the next.
+                if matches!(key, Key::ArrowUp | Key::ArrowDown) && !alt && !shift && !ctrl && doc.choosing_overload() {
+                    if let Some(help) = &mut doc.signature {
+                        let count = help.signatures.len();
+                        help.active_signature = if key == Key::ArrowDown { (help.active_signature + 1) % count } else { (help.active_signature + count - 1) % count };
+                        help.active_parameter = 0;
+                    }
+                    continue;
+                }
+                if key == Key::Tab && !ctrl && !alt && doc.arguments.is_some() && !doc.ghost_visible() && doc.tab_argument(shift) {
+                    if doc.arguments.is_some() {
+                        actions.push(EditorAction::SignatureHelp);
+                    }
+                    continue;
                 }
 
                 let head = doc.sel.head;
@@ -2382,6 +2594,7 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                     }
                     Key::Escape => {
                         doc.signature = None;
+                        doc.arguments = None;
                         doc.hover = None;
                         if doc.find.is_some() {
                             doc.find = None;
@@ -2532,7 +2745,7 @@ fn popups(ui: &mut Ui, th: &Theme, doc: &mut Doc, row_height: f32) -> Vec<Editor
 }
 
 /// Signature help and completion list.
-fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction>) -> Vec<EditorAction> {
+fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAction>) -> Vec<EditorAction> {
     let c = th.c;
     let Some(caret) = doc.caret_screen else {
         return actions;
@@ -2561,8 +2774,13 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction
                         _ => job.append(&signature.label, 0.0, plain),
                     }
                     ui.label(job);
+                    let choosing = doc.choosing_overload();
+                    let filling = doc.arguments.is_some();
                     if help.signatures.len() > 1 {
-                        widgets::text(ui, format!("{} of {} overloads", help.active_signature + 1, help.signatures.len()), widgets::small(), c.outline);
+                        let hint = if choosing { "   ↑ ↓ other overloads · Tab fills the arguments" } else if filling { "   Tab: next argument" } else { "" };
+                        widgets::text(ui, format!("{} of {} overloads{hint}", help.active_signature + 1, help.signatures.len()), widgets::small(), c.outline);
+                    } else if filling {
+                        widgets::text(ui, "Tab fills the arguments, then goes to the next one", widgets::small(), c.outline);
                     }
                     if !signature.documentation.is_empty() {
                         widgets::text(ui, &signature.documentation, widgets::small(), c.on_surface_variant);
@@ -2574,15 +2792,17 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction
 
     // Completion list below the caret (or above when there is no room).
     let mut accept = None;
+    let mut list_rect = None;
+    let mut to_resolve: Vec<(usize, serde_json::Value)> = Vec::new();
     if let Some(completion) = &mut doc.completion {
         let rows = completion.filtered.len().min(COMPLETION_ROWS);
         let item_height = 26.0;
         let height = rows as f32 * item_height + 12.0;
         let below = caret.bottom() + 4.0 + height < screen.bottom();
         let pos = if below { pos2(caret.left() - 30.0, caret.bottom() + 4.0) } else { pos2(caret.left() - 30.0, caret.top() - 4.0 - height) };
-        egui::Area::new(Id::unique("nextide-completion")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x.clamp(4.0, (screen.right() - 440.0).max(4.0)), pos.y)).show(ui.ctx(), |ui| {
+        let shown = egui::Area::new(Id::unique("nextide-completion")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x.clamp(4.0, (screen.right() - 460.0).max(4.0)), pos.y)).show(ui.ctx(), |ui| {
             widgets::popup_frame(th).show(ui, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(440.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let scroll_delta = ui.input(|i| i.smooth_scroll_delta.y);
                 if ui.rect_contains_pointer(ui.max_rect()) && scroll_delta.abs() > 0.0 {
@@ -2590,7 +2810,12 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction
                     completion.scroll = (completion.scroll as f32 - scroll_delta.signum()).clamp(0.0, max_scroll as f32) as usize;
                 }
                 for row in completion.scroll..(completion.scroll + rows).min(completion.filtered.len()) {
-                    let item = &completion.items[completion.filtered[row]];
+                    let index = completion.filtered[row];
+                    let item = &completion.items[index];
+                    // The server describes the items shown (their type, their documentation).
+                    if !item.raw.is_null() && !completion.requested.contains(&index) {
+                        to_resolve.push((index, item.raw.clone()));
+                    }
                     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), item_height), Sense::click());
                     let selected = row == completion.selected;
                     if selected {
@@ -2601,10 +2826,9 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction
                     let fg = if selected { c.on_secondary_container } else { c.on_surface };
                     let predicted = completion.ai_pick.as_deref() == Some(item.label.as_str());
                     let glyph = if predicted { icons::AUTO_AWESOME } else { completion_icon(item.kind) };
-                    widgets::paint_icon(ui, Rect::from_min_size(rect.min + vec2(4.0, 3.0), Vec2::splat(20.0)), glyph, 16.0, if predicted { c.tertiary } else if selected { fg } else { c.primary });
-                    let kind = completion_kind_label(item.kind);
-                    let detail = if item.detail.is_empty() { kind.to_string() } else { item.detail.clone() };
-                    let detail_width = ui.painter().layout_no_wrap(detail.clone(), widgets::small(), fg).size().x.min(160.0);
+                    widgets::paint_icon(ui, Rect::from_min_size(rect.min + vec2(4.0, 3.0), Vec2::splat(20.0)), glyph, 16.0, if predicted { c.tertiary } else if selected { fg } else { completion_color(th, item.kind) });
+                    let detail = completion_type(item, completion.resolved.get(&index));
+                    let detail_width = ui.painter().layout_no_wrap(detail.clone(), widgets::small(), fg).size().x.min(190.0);
                     widgets::paint_text_clipped(ui, pos2(rect.left() + 30.0, rect.center().y), rect.width() - 46.0 - detail_width, &item.label, widgets::mono(12.5), fg);
                     widgets::paint_text_clipped(ui, pos2(rect.right() - 8.0 - detail_width, rect.center().y), detail_width, &detail, widgets::small(), Theme::alpha(fg, 0.7));
                     if response.clicked() {
@@ -2613,6 +2837,42 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction
                 }
             });
         });
+        list_rect = Some(shown.response.rect);
+        if !to_resolve.is_empty() {
+            completion.requested.extend(to_resolve.iter().map(|(index, _)| *index));
+            actions.push(EditorAction::ResolveCompletion { id: completion.id, items: std::mem::take(&mut to_resolve) });
+        }
+    }
+    // The documentation of the selected item beside the list, as in Rider.
+    if let (Some(completion), Some(list)) = (&doc.completion, list_rect) {
+        if let Some(&index) = completion.filtered.get(completion.selected) {
+            let item = &completion.items[index];
+            let resolved = completion.resolved.get(&index);
+            let signature = resolved.map(|r| r.signature.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| item.detail.clone());
+            let documentation = resolved.map(|r| r.documentation.clone()).unwrap_or_default();
+            if !signature.is_empty() || !documentation.is_empty() {
+                let width = 420.0;
+                let right = list.right() + 6.0 + width <= screen.right() - 4.0;
+                let (at, pivot) = if right { (pos2(list.right() + 6.0, list.top()), Align2::LEFT_TOP) } else { (pos2(list.left() - 6.0, list.top()), Align2::RIGHT_TOP) };
+                egui::Area::new(Id::unique("nextide-completion-doc")).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot).interactable(false).show(ui.ctx(), |ui| {
+                    widgets::popup_frame(th).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                        ui.set_max_width(width);
+                        if !signature.is_empty() {
+                            ui.label(egui::RichText::new(&signature).font(widgets::mono(12.5)).color(c.on_surface));
+                        }
+                        let kind = completion_kind_label(item.kind);
+                        if !kind.is_empty() {
+                            widgets::text(ui, kind, widgets::small(), c.outline);
+                        }
+                        if !documentation.is_empty() {
+                            ui.add_space(4.0);
+                            let text: String = documentation.lines().take(14).collect::<Vec<_>>().join("\n");
+                            ui.label(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant));
+                        }
+                    });
+                });
+            }
+        }
     }
     if let Some(row) = accept {
         if let Some(completion) = &mut doc.completion {
@@ -2622,7 +2882,124 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: Vec<EditorAction
         doc.request_focus = true;
     }
 
+    // Alt+Enter: the fixes and refactorings of the caret, as in Rider.
+    if let Some(selected) = doc.actions_popup {
+        let offered = doc.code_actions.as_ref().filter(|c| c.version == doc.buffer.version).cloned();
+        match offered {
+            None => doc.actions_popup = None,
+            Some(offered) => {
+                let items = context_actions(doc);
+                let mut apply = None;
+                let mut hovered_row = None;
+                let shown = egui::Area::new(Id::unique("nextide-context-actions")).order(egui::Order::Foreground).fixed_pos(pos2(caret.left() - 10.0, caret.bottom() + 4.0)).show(ui.ctx(), |ui| {
+                    widgets::popup_frame(th).show(ui, |ui| {
+                        ui.set_width(400.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let mut rows = Vec::new();
+                        match &offered.items {
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(8.0);
+                                    ui.spinner();
+                                    widgets::text(ui, "Looking for fixes and refactorings…", widgets::small(), c.on_surface_variant);
+                                });
+                                ui.ctx().request_repaint_after_secs(0.1);
+                            }
+                            Some(_) if items.is_empty() => {
+                                ui.add_space(4.0);
+                                widgets::text(ui, "  No fixes or refactorings here", widgets::small(), c.outline);
+                                ui.add_space(4.0);
+                            }
+                            Some(_) => {
+                                let mut section = None;
+                                for (row, action) in items.iter().enumerate() {
+                                    let fix = action.is_fix();
+                                    if section != Some(fix) {
+                                        section = Some(fix);
+                                        ui.add_space(2.0);
+                                        widgets::text(ui, if fix { "  QUICK FIXES" } else { "  REFACTORINGS" }, widgets::label_small(), c.primary);
+                                        ui.add_space(2.0);
+                                    }
+                                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                                    let active = row == selected;
+                                    if active {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_S), c.secondary_container);
+                                    } else if response.hovered() {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_S), th.hover());
+                                    }
+                                    let fg = if active { c.on_secondary_container } else { c.on_surface };
+                                    let (glyph, color) = if fix { (icons::LIGHTBULB, c.warning) } else { (icons::AUTO_FIX_HIGH, c.primary) };
+                                    widgets::paint_icon(ui, Rect::from_min_size(rect.min + vec2(6.0, 3.0), Vec2::splat(20.0)), glyph, 16.0, color);
+                                    widgets::paint_text_clipped(ui, pos2(rect.left() + 32.0, rect.center().y), rect.width() - 40.0, &action.title, widgets::body(), fg);
+                                    if response.clicked() {
+                                        apply = Some(row);
+                                    }
+                                    if response.hovered() {
+                                        hovered_row = Some(row);
+                                    }
+                                    rows.push(rect);
+                                }
+                                ui.add_space(4.0);
+                                widgets::text(ui, "  ↑ ↓ choose · Enter applies · Esc closes", widgets::small(), c.outline);
+                                ui.add_space(2.0);
+                            }
+                        }
+                        rows
+                    })
+                    .inner
+                });
+                let rows = shown.inner;
+                if let Some(row) = hovered_row {
+                    doc.actions_popup = Some(row);
+                }
+                let selected = doc.actions_popup.unwrap_or(selected);
+                // What the selected action would change, beside the list.
+                if let (Some(action), Some(rect)) = (items.get(selected), rows.get(selected)) {
+                    match offered.previews.get(&action.title) {
+                        None => actions.push(EditorAction::PreviewCodeAction { action: action.clone() }),
+                        Some(preview) => show_code_preview(ui.ctx(), th, pos2(shown.response.rect.right() + 8.0, rect.top() - 6.0), preview, doc.language),
+                    }
+                }
+                if let Some(row) = apply {
+                    if let Some(action) = items.get(row).filter(|_| !doc.read_only) {
+                        actions.push(EditorAction::ApplyCodeAction { action: action.clone() });
+                    }
+                    doc.actions_popup = None;
+                    doc.request_focus = true;
+                }
+                // A click elsewhere closes it.
+                if ui.input(|i| i.pointer.any_pressed()) && !shown.response.rect.contains(ui.input(|i| i.pointer.interact_pos().unwrap_or_default())) {
+                    doc.actions_popup = None;
+                }
+            }
+        }
+    }
+
     actions
+}
+
+/// What the completion list shows at the right of an item: its type once the server described
+/// it, else what the item says, else its kind.
+fn completion_type(item: &CompletionItem, resolved: Option<&crate::core::lsp::ResolvedCompletion>) -> String {
+    if let Some(resolved) = resolved {
+        let text = crate::core::completion::signature_type(&resolved.signature, &item.label, item.kind);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    if item.detail.is_empty() { completion_kind_label(item.kind).to_string() } else { item.detail.clone() }
+}
+
+/// Colour of an item's icon by kind, as the code shows it (types, methods, members).
+fn completion_color(th: &Theme, kind: u8) -> Color32 {
+    match kind {
+        2 | 3 | 4 => th.syntax(Token::Function),
+        5 | 6 | 10 | 20 | 21 | 23 => th.syntax(Token::Property),
+        7 | 8 | 13 | 22 | 25 => th.syntax(Token::Type),
+        14 => th.syntax(Token::Keyword),
+        9 => th.syntax(Token::Namespace),
+        _ => th.c.primary,
+    }
 }
 
 #[cfg(test)]
