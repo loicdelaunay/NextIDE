@@ -61,8 +61,6 @@ static COMPLETION_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArgumentSession {
     pub open: usize,
-    /// The overload chosen with Up / Down, kept when the server describes the call again.
-    pub chosen: Option<usize>,
 }
 
 /// An inline suggestion ("ghost text") shown after the caret; Tab inserts it.
@@ -352,12 +350,20 @@ impl Doc {
             doc.read_only = true;
             return Ok(doc);
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if bytes.len() > 64 * 1024 * 1024 {
-            return Err(format!("{} is too large to open.", path.display()));
+        // Binary files, and files too large to edit, open in the byte view.
+        let binary = |path: &Path| {
+            let mut doc = Self::from_text(path, "");
+            doc.media = Some(crate::core::media::MediaKind::Binary);
+            doc.read_only = true;
+            doc
+        };
+        let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+        if size > 64 * 1024 * 1024 {
+            return Ok(binary(path));
         }
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if bytes.iter().take(8000).any(|b| *b == 0) {
-            return Err(format!("{} is a binary file.", path.display()));
+            return Ok(binary(path));
         }
         let text = String::from_utf8_lossy(&bytes);
         let mut doc = Self::from_text(path, text.strip_prefix('\u{feff}').unwrap_or(&text));
@@ -2321,7 +2327,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     // A method was completed: its parameters (and overloads) are shown, Tab fills them.
     if let Some(open) = doc.call_opened.take() {
         if open > 0 && doc.buffer.char(open) == Some('(') {
-            doc.arguments = Some(ArgumentSession { open, chosen: None });
+            doc.arguments = Some(ArgumentSession { open });
             if lsp_ready {
                 actions.push(EditorAction::SignatureHelp);
             }
@@ -2333,6 +2339,14 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         }
     }
     actions
+}
+
+/// The next (or previous) overload of the parameter info, remembered as the user's choice.
+fn step_overload(help: &mut SignatureHelp, next: bool) {
+    let count = help.signatures.len().max(1);
+    help.active_signature = if next { (help.active_signature + 1) % count } else { (help.active_signature + count - 1) % count };
+    help.active_parameter = 0;
+    help.chosen = Some(help.active_signature);
 }
 
 /// The fixes and refactorings offered at the caret, fixes first (Alt+Enter).
@@ -2511,15 +2525,11 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
 
                 // A call opened by a completion: Up / Down choose among its overloads while it
                 // is still empty, Tab fills its arguments and goes from one to the next.
-                if matches!(key, Key::ArrowUp | Key::ArrowDown) && !alt && !shift && !ctrl && doc.choosing_overload() {
+                // The parameter info shows several overloads: Up / Down go through them, as in
+                // Visual Studio and VS Code (Escape closes it to move between lines again).
+                if matches!(key, Key::ArrowUp | Key::ArrowDown) && !alt && !shift && !ctrl && doc.completion.is_none() && doc.signature.as_ref().is_some_and(|h| h.signatures.len() > 1) {
                     if let Some(help) = &mut doc.signature {
-                        let count = help.signatures.len();
-                        help.active_signature = if key == Key::ArrowDown { (help.active_signature + 1) % count } else { (help.active_signature + count - 1) % count };
-                        help.active_parameter = 0;
-                        let chosen = help.active_signature;
-                        if let Some(session) = &mut doc.arguments {
-                            session.chosen = Some(chosen);
-                        }
+                        step_overload(help, key == Key::ArrowDown);
                     }
                     continue;
                 }
@@ -2760,35 +2770,58 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
     };
     let screen = ui.ctx().content_rect();
 
-    // Signature help sits above the caret line.
+    // Signature help sits above the caret line; with several overloads, arrows (and Up /
+    // Down) go through them.
+    let choosing = doc.choosing_overload();
+    let filling = doc.arguments.is_some();
+    let mut step: Option<bool> = None;
     if let Some(help) = &doc.signature {
         if let Some(signature) = help.signatures.get(help.active_signature) {
-            let below_completion = doc.completion.is_some();
-            let _ = below_completion;
-            egui::Area::new(Id::unique("nextide-signature")).order(egui::Order::Foreground).fixed_pos(pos2(caret.left(), caret.top() - 8.0)).pivot(Align2::LEFT_BOTTOM).interactable(false).show(ui.ctx(), |ui| {
+            let overloads = help.signatures.len();
+            egui::Area::new(Id::unique("nextide-signature")).order(egui::Order::Foreground).fixed_pos(pos2(caret.left(), caret.top() - 8.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
                 widgets::popup_frame(th).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                    ui.set_max_width(640.0);
-                    let mut job = LayoutJob::default();
-                    let plain = TextFormat { font_id: widgets::mono(12.5), color: c.on_surface_variant, ..Default::default() };
-                    let active = TextFormat { font_id: FontId::new(12.5, super::theme::mono_bold()), color: c.primary, ..Default::default() };
-                    let chars: Vec<char> = signature.label.chars().collect();
-                    let range = signature.parameters.get(help.active_parameter).copied();
-                    match range {
-                        Some((start, end)) if start <= end && end <= chars.len() => {
-                            job.append(&chars[..start].iter().collect::<String>(), 0.0, plain.clone());
-                            job.append(&chars[start..end].iter().collect::<String>(), 0.0, active);
-                            job.append(&chars[end..].iter().collect::<String>(), 0.0, plain);
+                    ui.set_max_width(680.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if overloads > 1 {
+                            // ▲ 2/13 ▼, as in Rider.
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                if widgets::icon_button_colored(ui, th, icons::KEYBOARD_ARROW_UP, "Previous overload (Up)", c.primary, 20.0).clicked() {
+                                    step = Some(false);
+                                }
+                                if widgets::icon_button_colored(ui, th, icons::KEYBOARD_ARROW_DOWN, "Next overload (Down)", c.primary, 20.0).clicked() {
+                                    step = Some(true);
+                                }
+                            });
+                            widgets::text(ui, format!("{}/{overloads}", help.active_signature + 1), widgets::label_small(), c.primary);
+                            ui.add_space(6.0);
                         }
-                        _ => job.append(&signature.label, 0.0, plain),
-                    }
-                    ui.label(job);
-                    let choosing = doc.choosing_overload();
-                    let filling = doc.arguments.is_some();
-                    if help.signatures.len() > 1 {
-                        let hint = if choosing { "   Up / Down: other overloads · Tab fills the arguments" } else if filling { "   Tab: next argument" } else { "" };
-                        widgets::text(ui, format!("{} of {} overloads{hint}", help.active_signature + 1, help.signatures.len()), widgets::small(), c.outline);
-                    } else if filling {
-                        widgets::text(ui, "Tab fills the arguments, then goes to the next one", widgets::small(), c.outline);
+                        let mut job = LayoutJob::default();
+                        let plain = TextFormat { font_id: widgets::mono(12.5), color: c.on_surface_variant, ..Default::default() };
+                        let active = TextFormat { font_id: FontId::new(12.5, super::theme::mono_bold()), color: c.primary, ..Default::default() };
+                        let chars: Vec<char> = signature.label.chars().collect();
+                        let range = signature.parameters.get(help.active_parameter).copied();
+                        match range {
+                            Some((start, end)) if start <= end && end <= chars.len() => {
+                                job.append(&chars[..start].iter().collect::<String>(), 0.0, plain.clone());
+                                job.append(&chars[start..end].iter().collect::<String>(), 0.0, active);
+                                job.append(&chars[end..].iter().collect::<String>(), 0.0, plain);
+                            }
+                            _ => job.append(&signature.label, 0.0, plain),
+                        }
+                        job.wrap.max_width = 600.0;
+                        ui.label(job);
+                    });
+                    let hint = match (overloads > 1, choosing, filling) {
+                        (true, true, _) => "Up / Down: other overloads · Tab fills the arguments · Esc closes",
+                        (true, false, true) => "Up / Down: other overloads · Tab: next argument · Esc closes",
+                        (true, false, false) => "Up / Down: other overloads · Esc closes",
+                        (false, _, true) => "Tab fills the arguments, then goes to the next one",
+                        (false, _, false) => "",
+                    };
+                    if !hint.is_empty() {
+                        widgets::text(ui, hint, widgets::small(), c.outline);
                     }
                     if !signature.documentation.is_empty() {
                         widgets::text(ui, &signature.documentation, widgets::small(), c.on_surface_variant);
@@ -2796,6 +2829,12 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
                 });
             });
         }
+    }
+    if let Some(next) = step {
+        if let Some(help) = &mut doc.signature {
+            step_overload(help, next);
+        }
+        doc.request_focus = true;
     }
 
     // Completion list below the caret (or above when there is no room).

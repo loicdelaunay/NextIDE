@@ -10,6 +10,8 @@ pub enum MediaKind {
     Image,
     Audio,
     Video,
+    /// Not text: shown as bytes (hexadecimal and characters).
+    Binary,
 }
 
 impl MediaKind {
@@ -28,6 +30,7 @@ impl MediaKind {
             MediaKind::Image => "Image",
             MediaKind::Audio => "Audio",
             MediaKind::Video => "Video",
+            MediaKind::Binary => "Binary",
         }
     }
 }

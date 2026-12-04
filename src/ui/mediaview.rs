@@ -19,7 +19,20 @@ pub struct MediaCache {
     /// Zoom (None: fit the tab) and pan offset of each image.
     views: HashMap<PathBuf, (Option<f32>, Vec2)>,
     players: HashMap<PathBuf, Result<Player, String>>,
+    /// Binary files: their bytes (small files) or their length (read by range), and the byte
+    /// selected.
+    hex: HashMap<PathBuf, HexView>,
 }
+
+struct HexView {
+    data: Option<std::sync::Arc<Vec<u8>>>,
+    len: u64,
+    selected: Option<u64>,
+}
+
+/// Files up to this size are read once; larger ones a screen at a time.
+const HEX_IN_MEMORY: u64 = 16 * 1024 * 1024;
+const HEX_ROW: u64 = 16;
 
 /// Largest side sent to the GPU; bigger images are scaled down for display.
 const MAX_TEXTURE: u32 = 8192;
@@ -30,6 +43,7 @@ impl MediaCache {
         self.images.retain(|p, _| open.contains(p));
         self.views.retain(|p, _| open.contains(p));
         self.players.retain(|p, _| open.contains(p));
+        self.hex.retain(|p, _| open.contains(p));
     }
 }
 
@@ -63,6 +77,104 @@ impl App {
         match kind {
             MediaKind::Image => self.image_view(ui, th, &path, size),
             MediaKind::Audio | MediaKind::Video => self.player_view(ui, th, &path, kind, size),
+            MediaKind::Binary => self.hex_view(ui, th, &path, size),
+        }
+    }
+
+    /// A binary file as rows of 16 bytes: offset, hexadecimal, characters. A click selects a
+    /// byte; its offset and value show in the toolbar.
+    fn hex_view(&mut self, ui: &mut Ui, th: &Theme, path: &Path, size: u64) {
+        let c = th.c;
+        if !self.media.hex.contains_key(path) {
+            let data = (size <= HEX_IN_MEMORY).then(|| std::fs::read(path).ok().map(std::sync::Arc::new)).flatten();
+            let len = data.as_ref().map(|d| d.len() as u64).unwrap_or(size);
+            self.media.hex.insert(path.to_path_buf(), HexView { data, len, selected: None });
+        }
+        let Some(view) = self.media.hex.get(path) else { return };
+        let (len, selected, data) = (view.len, view.selected, view.data.clone());
+        // The bytes of a range, from memory or from the file.
+        let read = |start: u64, count: u64| -> Vec<u8> {
+            let end = (start + count).min(len);
+            if start >= end {
+                return Vec::new();
+            }
+            match &data {
+                Some(bytes) => bytes[start as usize..end as usize].to_vec(),
+                None => {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let mut buffer = vec![0u8; (end - start) as usize];
+                    let ok = std::fs::File::open(path).and_then(|mut f| f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut buffer)));
+                    if ok.is_ok() { buffer } else { Vec::new() }
+                }
+            }
+        };
+
+        ui.horizontal(|ui| {
+            ui.set_height(36.0);
+            ui.add_space(10.0);
+            widgets::icon(ui, icons::DATA_ARRAY, 16.0, c.primary);
+            widgets::text(ui, format!("Binary · {} · {len} bytes", crate::core::paths::format_size(size)), widgets::small(), c.on_surface);
+            if let Some(offset) = selected.filter(|o| *o < len) {
+                let byte = read(offset, 1).first().copied().unwrap_or(0);
+                let shown = if byte.is_ascii_graphic() || byte == b' ' { format!(" '{}'", byte as char) } else { String::new() };
+                widgets::text(ui, format!("·  offset 0x{offset:08X} ({offset})  ·  0x{byte:02X} = {byte}{shown}"), widgets::small(), c.primary);
+            }
+            self.media_toolbar_end(ui, th, path);
+        });
+        widgets::divider(ui, th);
+
+        let font = widgets::mono(th.editor_font_size.min(14.0));
+        let (row_height, char_width) = ui.ctx().fonts_mut(|f| (f.row_height(&font) + 4.0, f.glyph_width(&font, '0')));
+        let rows = len.div_ceil(HEX_ROW) as usize;
+        // Columns, in characters: offset, the bytes (a gap after the eighth), the characters.
+        let hex_start = 10.0;
+        let byte_x = |i: u64| hex_start + (i * 3) as f32 + if i >= 8 { 1.0 } else { 0.0 };
+        let ascii_start = byte_x(16) + 2.0;
+        let mut clicked: Option<u64> = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::both().id_salt(("hex", path)).auto_shrink([false, false]).show_rows(ui, row_height, rows, |ui, range| {
+            let first = range.start as u64 * HEX_ROW;
+            let bytes = read(first, (range.end - range.start) as u64 * HEX_ROW);
+            for (index, row) in range.clone().enumerate() {
+                let (rect, response) = ui.allocate_exact_size(egui::vec2((ascii_start + 18.0) * char_width + 24.0, row_height), Sense::click());
+                let left = rect.left() + 12.0;
+                let mid = rect.center().y;
+                let offset = row as u64 * HEX_ROW;
+                let chunk: &[u8] = bytes.get(index * HEX_ROW as usize..).map(|b| &b[..b.len().min(HEX_ROW as usize)]).unwrap_or(&[]);
+                let painter = ui.painter();
+                painter.text(pos2(left, mid), Align2::LEFT_CENTER, format!("{offset:08X}"), font.clone(), c.outline);
+                for (i, byte) in chunk.iter().enumerate() {
+                    let i = i as u64;
+                    let at = offset + i;
+                    let x_hex = left + byte_x(i) * char_width;
+                    let x_char = left + (ascii_start + i as f32) * char_width;
+                    if selected == Some(at) {
+                        for (x, w) in [(x_hex - 1.0, char_width * 2.0 + 2.0), (x_char - 1.0, char_width + 2.0)] {
+                            painter.rect_filled(Rect::from_min_size(pos2(x, rect.top() + 1.0), egui::vec2(w, row_height - 2.0)), CornerRadius::same(3), Theme::alpha(c.primary, 0.3));
+                        }
+                    }
+                    let color = if *byte == 0 { Theme::alpha(c.on_surface_variant, 0.45) } else { c.on_surface };
+                    painter.text(pos2(x_hex, mid), Align2::LEFT_CENTER, format!("{byte:02X}"), font.clone(), color);
+                    let shown = if byte.is_ascii_graphic() || *byte == b' ' { *byte as char } else { '.' };
+                    painter.text(pos2(x_char, mid), Align2::LEFT_CENTER, shown.to_string(), font.clone(), if shown == '.' && *byte != b'.' { c.outline } else { c.on_surface_variant });
+                }
+                if let Some(pos) = response.interact_pointer_pos().filter(|_| response.clicked()) {
+                    let column = (pos.x - left) / char_width;
+                    let index = if column >= ascii_start {
+                        Some((column - ascii_start) as u64)
+                    } else if column >= hex_start {
+                        (0..16u64).find(|i| column >= byte_x(*i) && column < byte_x(*i) + 3.0)
+                    } else {
+                        None
+                    };
+                    clicked = index.filter(|i| *i < chunk.len() as u64).map(|i| offset + i);
+                }
+            }
+        });
+        if let Some(offset) = clicked {
+            if let Some(view) = self.media.hex.get_mut(path) {
+                view.selected = Some(offset);
+            }
         }
     }
 

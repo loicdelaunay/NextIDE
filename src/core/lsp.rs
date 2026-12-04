@@ -579,6 +579,9 @@ pub struct SignatureHelp {
     pub signatures: Vec<Signature>,
     pub active_signature: usize,
     pub active_parameter: usize,
+    /// The overload chosen by the user (Up / Down, the arrows), kept when the server answers
+    /// again for the same call.
+    pub chosen: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -631,7 +634,7 @@ pub fn parse_signature_help(result: &Value) -> Option<SignatureHelp> {
         .and_then(Value::as_u64)
         .or_else(|| result.get("signatures")?.get(active_signature)?.get("activeParameter")?.as_u64())
         .unwrap_or(0) as usize;
-    Some(SignatureHelp { active_signature: active_signature.min(signatures.len() - 1), active_parameter, signatures })
+    Some(SignatureHelp { active_signature: active_signature.min(signatures.len() - 1), active_parameter, signatures, chosen: None })
 }
 
 // ---------------------------------------------------------------------- client

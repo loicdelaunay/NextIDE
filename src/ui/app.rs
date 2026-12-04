@@ -1682,12 +1682,13 @@ impl App {
             Pending::Hover { kind, path, at, pinned } => self.merge_server_hover(kind, &path, at, pinned, &value),
             Pending::Signature { path } => {
                 if let Some(doc) = self.doc_index(&path).map(|i| &mut self.docs[i]) {
-                    doc.signature = lsp::parse_signature_help(&value);
                     // The overload chosen with Up / Down stays chosen while the call is filled.
-                    let chosen = doc.arguments.and_then(|a| a.chosen);
-                    if let (Some(help), Some(chosen)) = (doc.signature.as_mut(), chosen) {
-                        if chosen < help.signatures.len() {
+                    let chosen = doc.signature.as_ref().and_then(|h| h.chosen.map(|c| (c, h.signatures.len())));
+                    doc.signature = lsp::parse_signature_help(&value);
+                    if let (Some(help), Some((chosen, count))) = (doc.signature.as_mut(), chosen) {
+                        if chosen < help.signatures.len() && help.signatures.len() == count {
                             help.active_signature = chosen;
+                            help.chosen = Some(chosen);
                         }
                     }
                 }
