@@ -304,6 +304,8 @@ pub struct Doc {
     /// Diagnostics per source as the server reported them, and resolved against the buffer.
     pub diagnostic_sources: HashMap<String, Vec<LspDiagnostic>>,
     pub diagnostics: Vec<DocDiagnostic>,
+    /// Changes each time `diagnostics` do (the Problems window recomputes its list then).
+    pub diagnostics_version: u64,
     /// Buffer version last pushed to the language server.
     pub synced_version: Option<u64>,
     pub last_edit_time: f64,
@@ -426,6 +428,7 @@ impl Doc {
             request_focus: true,
             diagnostic_sources: HashMap::new(),
             diagnostics: vec![],
+            diagnostics_version: 0,
             synced_version: None,
             last_edit_time: 0.0,
             diagnostics_pulled_version: None,
@@ -764,6 +767,7 @@ impl Doc {
         }
         all.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.range.start.cmp(&b.range.start)));
         self.diagnostics = all;
+        self.diagnostics_version += 1;
     }
 
     // ------------------------------------------------------------- edit commands

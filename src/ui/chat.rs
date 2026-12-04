@@ -313,9 +313,9 @@ impl App {
             Severity::Hint => "hint",
         };
         // Errors first, so that they survive the cut.
-        let mut problems = self.collect_problems();
+        let cached = self.problems();
+        let mut problems: Vec<super::panels::Problem> = cached.iter().map(super::panels::OwnedProblem::view).collect();
         problems.retain(|p| only.is_none_or(|only| p.path.is_some_and(|path| crate::core::paths::same_path(path, only))));
-        problems.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
         let mut lines: Vec<String> = Vec::new();
         for p in problems {
             let place = p.path.map(|f| format!("{}:{}:{} ", self.chat_relative(f), p.line, p.column + 1)).unwrap_or_default();

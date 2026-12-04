@@ -56,6 +56,33 @@ pub(super) struct Problem<'a> {
     pub length: usize,
 }
 
+/// A problem as kept between frames (the list is computed again only when problems change).
+pub(super) struct OwnedProblem {
+    pub severity: Severity,
+    pub code: String,
+    pub message: String,
+    pub path: Option<PathBuf>,
+    pub project: Option<PathBuf>,
+    pub line: usize,
+    pub column: usize,
+    pub length: usize,
+}
+
+impl OwnedProblem {
+    pub fn view(&self) -> Problem<'_> {
+        Problem { severity: self.severity, code: &self.code, message: &self.message, path: self.path.as_deref(), project: self.project.as_deref(), line: self.line, column: self.column, length: self.length }
+    }
+}
+
+/// The problems of the solution, sorted (severity, file, line), for a state of the documents,
+/// the language servers and the last build; with the counts of the status bar.
+pub(super) struct ProblemsCache {
+    key: u64,
+    items: std::sync::Arc<Vec<OwnedProblem>>,
+    pub errors: usize,
+    pub warnings: usize,
+}
+
 /// A path as a lookup key: Windows paths without regard to case or slash direction, as
 /// `same_path` compares them.
 fn path_key(path: &Path) -> Cow<'_, str> {
@@ -1249,7 +1276,37 @@ impl App {
 
     /// Every problem known, without repeats: the live ones of open files, what the servers
     /// analysing the whole solution say about the other files, and the last build for the rest.
-    pub(super) fn collect_problems(&self) -> Vec<Problem<'_>> {
+    /// Every problem, computed again only when the documents' problems, the servers' or the
+    /// last build's changed (thousands of them do not slow the frames down).
+    pub(super) fn problems(&self) -> std::sync::Arc<Vec<OwnedProblem>> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.workspace_generation.hash(&mut hasher);
+        self.build_diagnostics.len().hash(&mut hasher);
+        (self.build_diagnostics.as_ptr() as usize).hash(&mut hasher);
+        for doc in &self.docs {
+            doc.path.hash(&mut hasher);
+            doc.diagnostics_version.hash(&mut hasher);
+            ServerKind::for_language(doc.language).is_some_and(|k| self.server_ready(k)).hash(&mut hasher);
+        }
+        let key = hasher.finish();
+        if let Some(cache) = self.problems_cache.borrow().as_ref().filter(|c| c.key == key) {
+            return cache.items.clone();
+        }
+        let mut items: Vec<OwnedProblem> = self
+            .collect_problems()
+            .into_iter()
+            .map(|p| OwnedProblem { severity: p.severity, code: p.code.to_string(), message: p.message.to_string(), path: p.path.map(Path::to_path_buf), project: p.project.map(Path::to_path_buf), line: p.line, column: p.column, length: p.length })
+            .collect();
+        items.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
+        let count = |severity: Severity| items.iter().filter(|p| p.severity == severity).count();
+        let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
+        let items = std::sync::Arc::new(items);
+        *self.problems_cache.borrow_mut() = Some(ProblemsCache { key, items: items.clone(), errors, warnings });
+        items
+    }
+
+    fn collect_problems(&self) -> Vec<Problem<'_>> {
         let mut problems: Vec<Problem> = Vec::new();
         let open: HashSet<Cow<str>> = self.docs.iter().map(|d| path_key(&d.path)).collect();
         for doc in &self.docs {
@@ -1296,7 +1353,8 @@ impl App {
         let th = self.th.clone();
         let c = th.c;
         self.problems_shown_at = ui.input(|i| i.time);
-        let mut problems = self.collect_problems();
+        let cached = self.problems();
+        let mut problems: Vec<Problem> = cached.iter().map(OwnedProblem::view).collect();
 
         // Scopes, as in Rider: the current file, its project, every project.
         let active = self.docs.get(self.active).filter(|d| d.media.is_none()).map(|d| d.path.as_path());
@@ -1354,7 +1412,6 @@ impl App {
             ProblemsScope::All => {}
         }
         problems.retain(|p| severities & severity_bit(p.severity) != 0);
-        problems.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.path.cmp(&b.path)).then(a.line.cmp(&b.line)));
 
         let mut open: Option<(PathBuf, usize, usize, usize)> = None;
         if problems.is_empty() {

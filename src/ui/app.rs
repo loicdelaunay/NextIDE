@@ -408,6 +408,10 @@ pub struct App {
     pub(super) workspace_diagnostics: HashMap<(ServerKind, String), HashMap<PathBuf, Vec<lsp::LspDiagnostic>>>,
     /// When they were last asked for, and whether a change (save, build, reload) outdated them.
     pub(super) workspace_pulled_at: f64,
+    /// Changes each time `workspace_diagnostics` do; with the documents' and the build's, it
+    /// tells when the list of problems must be computed again.
+    pub(super) workspace_generation: u64,
+    pub(super) problems_cache: std::cell::RefCell<Option<super::panels::ProblemsCache>>,
     pub(super) workspace_outdated: bool,
     /// When the Problems window was last painted, and which files it lists.
     pub(super) problems_shown_at: f64,
@@ -544,6 +548,8 @@ impl App {
             update_notice_closed: None,
             workspace_diagnostics: HashMap::new(),
             workspace_pulled_at: f64::NEG_INFINITY,
+            workspace_generation: 0,
+            problems_cache: std::cell::RefCell::new(None),
             workspace_outdated: true,
             problems_shown_at: f64::NEG_INFINITY,
             problems_scope: super::panels::ProblemsScope::from_id(&db.setting_or(keys::PROBLEMS_SCOPE, "all")),
@@ -1226,6 +1232,7 @@ impl App {
         for doc in &mut self.docs {
             doc.diagnostic_sources.clear();
             doc.diagnostics.clear();
+            doc.diagnostics_version += 1;
         }
         self.prepare_language_server();
     }
@@ -1686,17 +1693,20 @@ impl App {
                 }
                 LspEvent::Exited => {
                     self.workspace_diagnostics.retain(|(k, _), _| *k != ServerKind::CSharp);
+                    self.workspace_generation += 1;
                     self.lsp = None;
                     self.lsp_state = LspState::Off("The C# language server stopped. Restart it from the SDK panel.".into());
                     self.pending.retain(|(k, _), _| *k != ServerKind::CSharp);
                 }
                 LspEvent::WorkspaceDiagnostics { source, files } => {
                     self.workspace_diagnostics.insert((kind, source), files.into_iter().collect());
+                    self.workspace_generation += 1;
                 }
                 LspEvent::Diagnostics { path, source, items } => {
                     // Pushed problems also cover files that are not open (rust-analyzer, gopls):
                     // kept for the Problems window, and for a file after it is closed.
                     if source == "push" {
+                        self.workspace_generation += 1;
                         let files = self.workspace_diagnostics.entry((kind, source.clone())).or_default();
                         if items.is_empty() {
                             files.remove(&path);
@@ -2739,9 +2749,8 @@ impl App {
 
     /// Errors and warnings of the whole solution, as the Problems window lists them.
     pub(super) fn problem_counts(&self) -> (usize, usize) {
-        let problems = self.collect_problems();
-        let count = |severity: Severity| problems.iter().filter(|p| p.severity == severity).count();
-        (count(Severity::Error), count(Severity::Warning))
+        self.problems();
+        self.problems_cache.borrow().as_ref().map(|c| (c.errors, c.warnings)).unwrap_or((0, 0))
     }
 }
 

@@ -227,6 +227,7 @@ impl App {
         for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
             doc.diagnostic_sources.clear();
             doc.diagnostics.clear();
+            doc.diagnostics_version += 1;
         }
         self.start_server(kind);
     }
@@ -270,6 +271,7 @@ impl App {
                 self.tools_log.extend(recent.into_iter().map(|line| (line, OutputKind::Standard)));
                 self.pending.retain(|(k, _), _| *k != kind);
                 self.workspace_diagnostics.retain(|(k, _), _| *k != kind);
+                self.workspace_generation += 1;
                 true
             }
             _ => false,
