@@ -92,6 +92,19 @@ impl App {
         self.db.setting_bool(keys::AI_ENABLED, false)
     }
 
+    /// The chat's context size (tokens), 0 for automatic.
+    pub(super) fn ai_context(&self) -> u32 {
+        self.db.setting(keys::AI_CONTEXT).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0)
+    }
+
+    /// A new context size; the local model starts again with it.
+    pub(super) fn set_ai_context(&mut self, tokens: u32) {
+        self.db.set_setting(keys::AI_CONTEXT, &tokens.to_string());
+        if self.ai_provider() == Provider::Local && self.ai.local.is_some() {
+            self.start_local_ai();
+        }
+    }
+
     pub(super) fn ai_provider(&self) -> Provider {
         Provider::from_id(&self.db.setting_or(keys::AI_PROVIDER, "local"))
     }
@@ -109,6 +122,7 @@ impl App {
                 mode: ApiMode::Completions,
                 fim: FimTemplate::Qwen,
                 max_tokens: 64,
+                thinking: ai::Thinking::from_id(&self.db.setting_or(keys::AI_THINKING, "default")),
             }),
             provider => {
                 let default_url = if provider == Provider::OpenAi { OPENAI_URL } else { COMPATIBLE_URL };
@@ -121,6 +135,7 @@ impl App {
                     mode: ApiMode::from_id(&self.db.setting_or(keys::AI_MODE, "chat")),
                     fim: FimTemplate::from_id(&self.db.setting_or(keys::AI_FIM, "qwen")),
                     max_tokens: 96,
+                    thinking: ai::Thinking::from_id(&self.db.setting_or(keys::AI_THINKING, "default")),
                 })
             }
         }
@@ -332,8 +347,9 @@ impl App {
         self.ai.local_status = LocalStatus::Starting;
         let log = self.paths.logs.join("llama-server.log");
         let gpu = ai::installed_runtime(&self.paths).is_some_and(|r| r.uses_gpu());
+        let context = self.db.setting(keys::AI_CONTEXT).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
         self.spawn(move |tx, _| {
-            let _ = tx.send(Msg::LocalAiStarted(LocalServer::start(&server, &weights, &log, Duration::from_secs(300), gpu)));
+            let _ = tx.send(Msg::LocalAiStarted(LocalServer::start(&server, &weights, &log, Duration::from_secs(300), gpu, context)));
         });
     }
 
@@ -462,6 +478,33 @@ impl App {
             match self.ai_provider() {
                 Provider::Local => self.local_model_settings(ui, th),
                 provider => self.remote_settings(ui, th, provider),
+            }
+
+            // The chat's context and the model's thinking, as in VS Code (also in the chat).
+            ui.add_space(8.0);
+            widgets::text(ui, "CHAT", widgets::label_small(), c.primary);
+            let context = self.ai_context();
+            let mut chosen_context = context;
+            row(ui, "Context size", "How much of the conversation and of the attached code is sent (tokens). For the local model, the size it is started with.", &mut |ui| {
+                let options: Vec<(&str, String)> = ai::CONTEXT_SIZES.iter().map(|t| ("", ai::context_label(*t))).collect();
+                let options: Vec<(&str, &str)> = options.iter().map(|(a, b)| (*a, b.as_str())).collect();
+                if let Some(clicked) = widgets::segmented(ui, th, &options, ai::CONTEXT_SIZES.iter().position(|t| *t == context).unwrap_or(0)) {
+                    chosen_context = ai::CONTEXT_SIZES[clicked];
+                }
+            });
+            if chosen_context != context {
+                self.set_ai_context(chosen_context);
+            }
+            let thinking = ai::Thinking::from_id(&self.db.setting_or(keys::AI_THINKING, "default"));
+            let mut chosen_thinking = thinking;
+            row(ui, "Thinking", "How much a reasoning model thinks before answering (reasoning effort). Models that do not reason ignore it.", &mut |ui| {
+                let options: Vec<(&str, &str)> = ai::Thinking::ALL.iter().map(|t| ("", if *t == ai::Thinking::Default { "Default" } else { t.label() })).collect();
+                if let Some(clicked) = widgets::segmented(ui, th, &options, ai::Thinking::ALL.iter().position(|t| *t == thinking).unwrap_or(0)) {
+                    chosen_thinking = ai::Thinking::ALL[clicked];
+                }
+            });
+            if chosen_thinking != thinking {
+                self.db.set_setting(keys::AI_THINKING, chosen_thinking.id());
             }
 
             ui.add_space(8.0);
@@ -748,6 +791,7 @@ impl App {
             mode: ApiMode::Chat,
             fim: FimTemplate::Qwen,
             max_tokens: 1,
+            thinking: ai::Thinking::Default,
         };
         self.ai.models_busy = true;
         self.spawn(move |tx, _| {

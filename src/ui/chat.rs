@@ -118,6 +118,8 @@ enum Action {
     Attach(Attachment),
     Type(String),
     SetModel(String),
+    SetContext(u32),
+    SetThinking(crate::core::ai::Thinking),
     RefreshModels,
     OpenSettings,
     Close,
@@ -468,7 +470,15 @@ impl App {
     fn chat_request(&mut self, config: AiConfig) {
         let local = self.ai_provider() == Provider::Local;
         let model = if local { "Local model".to_string() } else { config.model.clone() };
-        let (budget, max_tokens) = if local { (14_000, 1024) } else { (120_000, 4096) };
+        // The context chosen (tokens, about 3.5 characters each) holds the answer too.
+        let (budget, max_tokens) = match self.ai_context() {
+            0 if local => (14_000, 1024),
+            0 => (120_000, 4096),
+            tokens => {
+                let answer = (tokens / 4).clamp(256, 4096);
+                (((tokens - answer) as usize) * 7 / 2, answer)
+            }
+        };
         let system = chat::system_prompt(self.chat_solution_summary().as_deref());
         let turns = chat::build_messages(&system, &self.chat.conversation.messages, budget);
         self.chat.conversation.messages.push(Message::assistant(&model));
@@ -602,6 +612,8 @@ impl App {
                 self.chat.focus_input = true;
             }
             Action::SetModel(model) => self.db.set_setting(keys::AI_MODEL, &model),
+            Action::SetContext(tokens) => self.set_ai_context(tokens),
+            Action::SetThinking(thinking) => self.db.set_setting(keys::AI_THINKING, thinking.id()),
             Action::RefreshModels => self.fetch_ai_models(),
             Action::OpenSettings => self.open_settings(super::dialogs::SettingsTab::Ai),
             Action::Close => self.toggle_chat(),
@@ -904,6 +916,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     self.model_chip(ui, th, config, actions);
+                    if config.is_some() {
+                        self.chat_option_chips(ui, th, actions);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if streaming {
                             if widgets::icon_button_tonal(ui, th, icons::STOP, "Stop", c.error_container, c.on_error_container).clicked() {
@@ -1065,6 +1080,33 @@ impl App {
             }
             if widgets::menu_item(ui, th, icons::ACCOUNT_TREE, "Projects and files of the solution", "", has_solution) {
                 actions.push(Action::Attach(Attachment::Solution));
+            }
+        });
+    }
+
+    /// Context size and thinking level, as in VS Code's chat: chips with their menu.
+    fn chat_option_chips(&mut self, ui: &mut Ui, th: &Theme, actions: &mut Vec<Action>) {
+        use crate::core::ai::{CONTEXT_SIZES, Thinking, context_label};
+        let context = self.ai_context();
+        let response = widgets::chip(ui, th, Some(icons::DATA_ARRAY), &context_label(context), false).on_hover_text("Context size: how much of the conversation and code is sent");
+        egui::Popup::menu(&response).width(220.0).show(|ui| {
+            widgets::section(ui, th, "Context size");
+            for tokens in CONTEXT_SIZES {
+                let label = if tokens == 0 { "Auto".to_string() } else { format!("{} tokens", context_label(tokens)) };
+                if widgets::menu_item(ui, th, if tokens == context { icons::CHECK } else { icons::DATA_ARRAY }, &label, "", true) {
+                    actions.push(Action::SetContext(tokens));
+                }
+            }
+        });
+        let thinking = Thinking::from_id(&self.db.setting_or(keys::AI_THINKING, "default"));
+        let text = if thinking == Thinking::Default { "Thinking".to_string() } else { format!("Thinking: {}", thinking.label()) };
+        let response = widgets::chip(ui, th, Some(icons::LIGHTBULB), &text, thinking != Thinking::Default).on_hover_text("How much a reasoning model thinks before answering");
+        egui::Popup::menu(&response).width(220.0).show(|ui| {
+            widgets::section(ui, th, "Thinking");
+            for level in Thinking::ALL {
+                if widgets::menu_item(ui, th, if level == thinking { icons::CHECK } else { icons::LIGHTBULB }, level.label(), "", true) {
+                    actions.push(Action::SetThinking(level));
+                }
             }
         });
     }

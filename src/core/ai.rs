@@ -96,6 +96,72 @@ pub struct AiConfig {
     pub mode: ApiMode,
     pub fim: FimTemplate,
     pub max_tokens: u32,
+    /// How much the model reasons before answering (the chat), as VS Code lets choose it.
+    pub thinking: Thinking,
+}
+
+/// The reasoning effort asked of the model: its default, none, or low to high
+/// (`reasoning_effort`; `enable_thinking` for the local model's chat template).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Thinking {
+    #[default]
+    Default,
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl Thinking {
+    pub const ALL: [Thinking; 5] = [Thinking::Default, Thinking::Off, Thinking::Low, Thinking::Medium, Thinking::High];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Thinking::Default => "default",
+            Thinking::Off => "off",
+            Thinking::Low => "low",
+            Thinking::Medium => "medium",
+            Thinking::High => "high",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|t| t.id() == id).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Thinking::Default => "Model default",
+            Thinking::Off => "Off",
+            Thinking::Low => "Low",
+            Thinking::Medium => "Medium",
+            Thinking::High => "High",
+        }
+    }
+
+    /// Fields added to a chat request (none for the model's default).
+    fn request_fields(self, local: bool) -> Vec<(&'static str, Value)> {
+        let effort = match self {
+            Thinking::Default => return Vec::new(),
+            Thinking::Off => "minimal",
+            Thinking::Low => "low",
+            Thinking::Medium => "medium",
+            Thinking::High => "high",
+        };
+        let mut fields = vec![("reasoning_effort", json!(effort))];
+        if local {
+            fields.push(("chat_template_kwargs", json!({ "enable_thinking": self != Thinking::Off })));
+        }
+        fields
+    }
+}
+
+/// Context sizes offered (tokens); 0 lets NextIDE choose (4K / 8K local, 32K otherwise).
+pub const CONTEXT_SIZES: [u32; 7] = [0, 4096, 8192, 16384, 32768, 65536, 131072];
+
+/// "8K", "128K", "Auto".
+pub fn context_label(tokens: u32) -> String {
+    if tokens == 0 { "Auto".into() } else { format!("{}K", tokens / 1024) }
 }
 
 impl AiConfig {
@@ -225,14 +291,34 @@ impl AiConfig {
     /// A chat answer streamed piece by piece (server-sent events); a provider that does not
     /// stream answers at once. `stop()` ends the reading early.
     pub fn chat_stream(&self, messages: &[ChatTurn], max_tokens: u32, stop: &dyn Fn() -> bool, on_text: &mut dyn FnMut(&str)) -> Res<()> {
+        let thinking = self.thinking.request_fields(self.is_local());
+        match self.chat_stream_with(messages, max_tokens, &thinking, stop, on_text) {
+            // A provider that does not know the thinking fields: asked again without them.
+            Err(error) if !thinking.is_empty() && error.starts_with("HTTP 4") && (error.contains("reasoning") || error.contains("chat_template") || error.contains("nsupported") || error.contains("nrecognized")) => {
+                self.chat_stream_with(messages, max_tokens, &[], stop, on_text)
+            }
+            other => other,
+        }
+    }
+
+    fn chat_stream_with(&self, messages: &[ChatTurn], max_tokens: u32, extra: &[(&'static str, Value)], stop: &dyn Fn() -> bool, on_text: &mut dyn FnMut(&str)) -> Res<()> {
         use std::io::{BufRead, Read};
-        let body = json!({
+        let mut body = json!({
             "model": self.model,
             "messages": messages.iter().map(|m| json!({ "role": m.role, "content": m.content })).collect::<Vec<_>>(),
             "max_tokens": max_tokens,
             "temperature": 0.2,
             "stream": true,
         });
+        for (key, value) in extra {
+            body[*key] = value.clone();
+        }
+        // Reasoning models refuse a temperature (and take max_completion_tokens).
+        if !extra.is_empty() && !self.is_local() {
+            if let Some(object) = body.as_object_mut() {
+                object.remove("temperature");
+            }
+        }
         let agent = self.agent(Duration::from_secs(900))?;
         let url = self.url("chat/completions");
         let mut request = agent.post(&url).header("Content-Type", "application/json").header("Accept", "text/event-stream");
@@ -662,13 +748,14 @@ pub struct LocalServer {
 impl LocalServer {
     /// Starts the server and waits until the model is loaded (or the timeout expires).
     /// With `gpu`, every layer goes to the graphics card (`-ngl 999`) and the context is larger.
-    pub fn start(server: &Path, model: &Path, log: &Path, timeout: Duration, gpu: bool) -> Res<Self> {
+    pub fn start(server: &Path, model: &Path, log: &Path, timeout: Duration, gpu: bool, context: u32) -> Res<Self> {
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(err)?;
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
         let log_file = std::fs::File::create(log).map_err(err)?;
         let mut command = Command::new(server);
-        let context = if gpu { "8192" } else { "4096" };
-        command.args(["-m", &model.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", context, "-t", &threads.to_string()]);
+        // The context chosen in the chat (tokens), else 8K on a graphics card and 4K otherwise.
+        let context = if context > 0 { context.to_string() } else if gpu { "8192".into() } else { "4096".into() };
+        command.args(["-m", &model.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", &context, "-t", &threads.to_string()]);
         if gpu {
             command.args(["-ngl", "999"]);
         }
@@ -681,7 +768,7 @@ impl LocalServer {
         let child = command.spawn().map_err(|e| format!("Could not start llama-server: {e}"))?;
         let mut server = Self { child, port };
 
-        let config = AiConfig { base_url: server.base_url(), api_key: String::new(), model: String::new(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 1 };
+        let config = AiConfig { base_url: server.base_url(), api_key: String::new(), model: String::new(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 1, thinking: Thinking::Default };
         let health = format!("http://127.0.0.1:{port}/health");
         let agent = config.agent(Duration::from_secs(2))?;
         let started = std::time::Instant::now();
@@ -722,6 +809,17 @@ impl Drop for LocalServer {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_and_context_options() {
+        assert!(Thinking::Default.request_fields(false).is_empty());
+        let fields = Thinking::High.request_fields(false);
+        assert_eq!(fields, vec![("reasoning_effort", json!("high"))]);
+        let local = Thinking::Off.request_fields(true);
+        assert_eq!(local[1], ("chat_template_kwargs", json!({ "enable_thinking": false })));
+        assert_eq!(Thinking::from_id(Thinking::Medium.id()), Thinking::Medium);
+        assert_eq!((context_label(0).as_str(), context_label(131072).as_str()), ("Auto", "128K"));
+    }
     use crate::core::db::tests::TempDir;
 
     /// A tiny OpenAI-compatible server (and llama-server look-alike) written in Python.
@@ -833,7 +931,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut child = Command::new("python3").arg(&script).arg(port.to_string()).spawn().unwrap();
         let base = format!("http://127.0.0.1:{port}/v1/");
-        let mut config = AiConfig { base_url: base, api_key: "sk-test".into(), model: "coder-mini".into(), mode: ApiMode::Chat, fim: FimTemplate::Qwen, max_tokens: 64 };
+        let mut config = AiConfig { base_url: base, api_key: "sk-test".into(), model: "coder-mini".into(), mode: ApiMode::Chat, fim: FimTemplate::Qwen, max_tokens: 64, thinking: Thinking::Default };
         let started = std::time::Instant::now();
         let models = loop {
             match config.list_models() {
@@ -877,9 +975,9 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let model = dir.file("model.gguf", "weights");
-        let mut local = LocalServer::start(&server, &model, &dir.0.join("server.log"), Duration::from_secs(15), false).unwrap();
+        let mut local = LocalServer::start(&server, &model, &dir.0.join("server.log"), Duration::from_secs(15), false, 0).unwrap();
         assert!(local.is_running());
-        let config = AiConfig { base_url: local.base_url(), api_key: String::new(), model: "local".into(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 32 };
+        let config = AiConfig { base_url: local.base_url(), api_key: String::new(), model: "local".into(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 32, thinking: Thinking::Default };
         let request = InlineRequest { file_name: "A.cs".into(), language: "C#".into(), prefix: "var total = ".into(), suffix: String::new() };
         assert_eq!(config.inline_completion(&request).unwrap(), "Calculator.Add(1, 2);");
         let port = local.port;
@@ -893,7 +991,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let error = LocalServer::start(&broken, &model, &dir.0.join("broken.log"), Duration::from_secs(5), false).err().unwrap();
+        let error = LocalServer::start(&broken, &model, &dir.0.join("broken.log"), Duration::from_secs(5), false, 0).err().unwrap();
         assert!(error.contains("unknown model format"), "{error}");
     }
 }

@@ -392,6 +392,9 @@ pub mod keys {
     pub const AI_API_KEY: &str = "ai.apiKey";
     pub const AI_MODEL: &str = "ai.model";
     pub const AI_MODE: &str = "ai.mode";
+    /// Context size of the chat (tokens, 0 automatic) and the model's thinking level.
+    pub const AI_CONTEXT: &str = "ai.context";
+    pub const AI_THINKING: &str = "ai.thinking";
     pub const AI_FIM: &str = "ai.fim";
     pub const AI_INLINE: &str = "ai.inline";
     pub const AI_RANK: &str = "ai.rank";
