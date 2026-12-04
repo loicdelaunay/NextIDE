@@ -35,6 +35,8 @@ tree-sitter-cpp = "0.23"
 tree-sitter-yaml = "0.7"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-python = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.25"
 ureq = { version = "3", features = ["platform-verifier", "win-system-proxy"] }
 webpki-root-certs = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }

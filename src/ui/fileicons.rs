@@ -42,6 +42,8 @@ const JSON: Color32 = rgb(0xE8, 0xB9, 0x3A);
 const YAML: Color32 = rgb(0xE0, 0x5A, 0x5A);
 const TOML: Color32 = rgb(0x9C, 0x7A, 0x5B);
 const XML: Color32 = rgb(0xE3, 0x79, 0x33);
+const VUE: Color32 = Color32::from_rgb(0x41, 0xb8, 0x83);
+const SVELTE: Color32 = Color32::from_rgb(0xff, 0x3e, 0x00);
 const HTML: Color32 = rgb(0xE4, 0x4D, 0x26);
 const CSS: Color32 = rgb(0x42, 0x8F, 0xDC);
 const SCSS: Color32 = rgb(0xCD, 0x67, 0x99);
@@ -144,6 +146,8 @@ pub fn icon(path: &Path) -> FileIcon {
         "html" | "htm" | "xhtml" => label("<>", HTML),
         "css" => label("#", CSS),
         "scss" | "sass" | "less" => label("#", SCSS),
+        "vue" => label("V", VUE),
+        "svelte" => label("S", SVELTE),
         "md" | "markdown" | "mdx" => label("M↓", MARKDOWN),
         "txt" | "log" | "text" => glyph(icons::NOTES, TEXT),
         "csv" | "tsv" => glyph(icons::TABLE, CMAKE),

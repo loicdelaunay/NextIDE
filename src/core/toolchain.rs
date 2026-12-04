@@ -669,6 +669,12 @@ pub fn language_id(path: &Path) -> &'static str {
         Language::Xml => "xml",
         Language::Python => "python",
         Language::Sql => "sql",
+        Language::Html => "html",
+        Language::Css if extension == "scss" => "scss",
+        Language::Css if extension == "less" => "less",
+        Language::Css => "css",
+        Language::Vue if extension == "svelte" => "svelte",
+        Language::Vue => "vue",
         Language::Plain => "plaintext",
     }
 }

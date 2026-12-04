@@ -25,6 +25,10 @@ pub enum Language {
     Cpp,
     Python,
     Sql,
+    Html,
+    Css,
+    /// Vue (and Svelte) single-file components: markup, `<script>` and `<style>`.
+    Vue,
     Plain,
 }
 
@@ -54,6 +58,9 @@ impl Language {
             "cpp" | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "inl" | "ixx" | "cppm" | "tpp" => Self::Cpp,
             "py" | "pyw" | "pyi" => Self::Python,
             "sql" | "ddl" | "dml" | "psql" | "pgsql" => Self::Sql,
+            "html" | "htm" | "xhtml" | "shtml" | "cshtml" | "razor" => Self::Html,
+            "css" | "scss" | "less" | "pcss" | "postcss" => Self::Css,
+            "vue" | "svelte" => Self::Vue,
             _ => Self::Plain,
         }
     }
@@ -74,6 +81,9 @@ impl Language {
             Self::Cpp => "C++",
             Self::Python => "Python",
             Self::Sql => "SQL",
+            Self::Html => "HTML",
+            Self::Css => "CSS",
+            Self::Vue => "Vue",
             Self::Plain => "Plain text",
         }
     }
@@ -83,7 +93,8 @@ impl Language {
             Self::CSharp | Self::Json | Self::Rust | Self::Go | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp => Some("//"),
             Self::Yaml | Self::Toml | Self::Python => Some("#"),
             Self::Sql => Some("--"),
-            Self::Xml | Self::Plain => None,
+            // Block comments only (`<!-- -->`, `/* */`).
+            Self::Xml | Self::Html | Self::Css | Self::Vue | Self::Plain => None,
         }
     }
 
@@ -142,7 +153,13 @@ impl Language {
             Self::Sql => SQL_KEYWORDS,
             Self::Yaml => &["true", "false", "null"],
             Self::Toml => &["true", "false"],
-            Self::Json | Self::Xml | Self::Plain => &[],
+            Self::Css => &[
+                "display", "flex", "grid", "block", "inline", "none", "position", "relative", "absolute", "fixed", "sticky", "margin",
+                "padding", "border", "width", "height", "color", "background", "font", "font-size", "font-weight", "justify-content",
+                "align-items", "gap", "transition", "transform", "opacity", "z-index", "overflow", "important", "inherit", "auto",
+            ],
+            Self::Vue => &["template", "script", "style", "setup", "scoped", "props", "emit", "ref", "reactive", "computed", "watch", "defineProps", "defineEmits", "onMounted", "v-if", "v-else", "v-for", "v-model", "v-bind", "v-on", "v-show", "v-slot"],
+            Self::Json | Self::Xml | Self::Html | Self::Plain => &[],
         }
     }
 }
@@ -218,6 +235,24 @@ const PYTHON_EXTRA: &str = r#"
 (type (identifier) @type)
 "#;
 
+/// HTML: entities, and the stock query.
+const HTML_EXTRA: &str = r#"
+(entity) @constant
+(doctype) @keyword
+"#;
+
+/// Vue (and Svelte) markup: directives (`v-if`, `@click`, `:value`, `#default`) as keywords.
+const VUE_EXTRA: &str = r#"
+((attribute_name) @keyword (#match? @keyword "^(v-|@|:|#)"))
+"#;
+
+/// CSS: class and id selectors like types, properties as properties, variables.
+const CSS_EXTRA: &str = r#"
+(class_selector (class_name) @type)
+(id_selector (id_name) @constant)
+(declaration (property_name) @property)
+"#;
+
 /// The stock XML query only covers DTDs; this one colours elements and attributes.
 const XML_QUERY: &str = r#"
 (STag (Name) @tag)
@@ -283,11 +318,17 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
                 &[join(&[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY]), tree_sitter_cpp::HIGHLIGHT_QUERY.to_string()],
             ),
             Language::Python => build(tree_sitter_python::LANGUAGE.into(), &[format!("{}\n{PYTHON_EXTRA}", tree_sitter_python::HIGHLIGHTS_QUERY), tree_sitter_python::HIGHLIGHTS_QUERY.to_string()]),
+            Language::Html => build(tree_sitter_html::LANGUAGE.into(), &[format!("{}\n{HTML_EXTRA}", tree_sitter_html::HIGHLIGHTS_QUERY), tree_sitter_html::HIGHLIGHTS_QUERY.to_string()]),
+            Language::Vue => build(
+                tree_sitter_html::LANGUAGE.into(),
+                &[format!("{}\n{HTML_EXTRA}\n{VUE_EXTRA}", tree_sitter_html::HIGHLIGHTS_QUERY), tree_sitter_html::HIGHLIGHTS_QUERY.to_string()],
+            ),
+            Language::Css => build(tree_sitter_css::LANGUAGE.into(), &[format!("{}\n{CSS_EXTRA}", tree_sitter_css::HIGHLIGHTS_QUERY), tree_sitter_css::HIGHLIGHTS_QUERY.to_string()]),
             Language::Sql | Language::Plain => None,
         }
     }
 
-    const ALL: [Language; 13] = [
+    const ALL: [Language; 16] = [
         Language::CSharp,
         Language::Json,
         Language::Xml,
@@ -301,9 +342,12 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
         Language::C,
         Language::Cpp,
         Language::Python,
+        Language::Html,
+        Language::Css,
+        Language::Vue,
     ];
     // Queries are compiled lazily, one language at a time, the first time it is needed.
-    static CELLS: [OnceLock<Option<Grammar>>; 13] = [const { OnceLock::new() }; 13];
+    static CELLS: [OnceLock<Option<Grammar>>; 16] = [const { OnceLock::new() }; 16];
     let slot = ALL.iter().position(|l| *l == language)?;
     CELLS[slot].get_or_init(|| load(language)).as_ref()
 }
@@ -386,7 +430,28 @@ impl Syntax {
             spans.push((range, token, matched.pattern_index));
         }
         let window = bytes.start.min(rope.len_bytes())..bytes.end.min(rope.len_bytes());
-        flatten(spans, window)
+        let mut flat = flatten(spans, window.clone());
+        // HTML and Vue: `<script>` and `<style>` coloured in their own language.
+        if matches!(self.language, Language::Html | Language::Vue) {
+            let text_of = |range: Range<usize>| rope.byte_slice(range.start.min(rope.len_bytes())..range.end.min(rope.len_bytes())).to_string();
+            for (region, _, language) in embedded_regions(tree.root_node(), &text_of) {
+                if region.end <= window.start || region.start >= window.end || region.is_empty() {
+                    continue;
+                }
+                let Some(mut inner) = Syntax::new(language) else { continue };
+                let code = Rope::from_str(&text_of(region.clone()));
+                inner.reparse(&code);
+                flat.retain(|(range, _)| range.end <= region.start || range.start >= region.end);
+                for (range, token) in inner.highlights(&code, 0..code.len_bytes()) {
+                    let (start, end) = ((range.start + region.start).max(window.start), (range.end + region.start).min(window.end));
+                    if start < end {
+                        flat.push((start..end, token));
+                    }
+                }
+            }
+            flat.sort_by_key(|(range, _)| range.start);
+        }
+        flat
     }
 
     /// The blocks enclosing `line` (namespace, type, member, if/for/…): for each, the row of
@@ -435,7 +500,7 @@ impl Syntax {
     /// methods and functions and the type of members (`(string name) : Task<User>`, ` : int`).
     pub fn symbol_details(&self, rope: &Rope, symbols: &[Symbol]) -> Vec<String> {
         match &self.tree {
-            Some(tree) if self.language != Language::Sql => details_of(tree.root_node(), rope.to_string().as_bytes(), symbols),
+            Some(tree) if !matches!(self.language, Language::Sql | Language::Html | Language::Css | Language::Vue) => details_of(tree.root_node(), rope.to_string().as_bytes(), symbols),
             _ => vec![String::new(); symbols.len()],
         }
     }
@@ -680,9 +745,104 @@ fn collect_symbols(language: Language, root: Node, source: &[u8]) -> Vec<Symbol>
     let mut containers: Vec<String> = Vec::new();
     match language {
         Language::CSharp => walk_symbols(root, source, &mut containers, 0, &mut symbols),
+        Language::Css => css_symbols(root, source, "", 0, &mut symbols),
+        // The declarations of the `<script>` blocks, at their place in the file.
+        Language::Html | Language::Vue => {
+            let text_of = |range: Range<usize>| String::from_utf8_lossy(&source[range.start.min(source.len())..range.end.min(source.len())]).to_string();
+            for (region, start, sub) in embedded_regions(root, &text_of) {
+                if sub == Language::Css {
+                    continue;
+                }
+                for mut symbol in extract_symbols(sub, &text_of(region)) {
+                    if symbol.line == 1 {
+                        symbol.column += start.column;
+                    }
+                    symbol.line += start.row;
+                    symbols.push(symbol);
+                }
+            }
+        }
         _ => walk_declarations(language, root, source, &mut containers, 0, false, &mut symbols),
     }
     symbols
+}
+
+/// The `<script>` and `<style>` blocks of an HTML or Vue file: their code (bytes), where it
+/// starts, and its language (`lang="ts"`, `type="application/json"`…).
+fn embedded_regions(root: Node, text_of: &dyn Fn(Range<usize>) -> String) -> Vec<(Range<usize>, tree_sitter::Point, Language)> {
+    let mut regions = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if kind == "script_element" || kind == "style_element" {
+            let mut cursor = node.walk();
+            let children: Vec<Node> = node.children(&mut cursor).collect();
+            let attribute = |name: &str| -> Option<String> {
+                let start = children.iter().find(|c| c.kind() == "start_tag")?;
+                let mut cursor = start.walk();
+                let attributes: Vec<Node> = start.children(&mut cursor).filter(|c| c.kind() == "attribute").collect();
+                attributes.into_iter().find_map(|attribute| {
+                    let mut cursor = attribute.walk();
+                    let parts: Vec<Node> = attribute.children(&mut cursor).collect();
+                    let key = parts.iter().find(|p| p.kind() == "attribute_name").map(|p| text_of(p.byte_range()))?;
+                    (key.eq_ignore_ascii_case(name)).then(|| parts.iter().find(|p| p.kind() != "attribute_name" && p.kind() != "=").map(|p| text_of(p.byte_range()).trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase()).unwrap_or_default())
+                })
+            };
+            let language = if kind == "style_element" {
+                Language::Css
+            } else {
+                match (attribute("lang").as_deref(), attribute("type").as_deref()) {
+                    (Some("ts"), _) | (_, Some("text/typescript")) => Language::TypeScript,
+                    (Some("tsx"), _) => Language::Tsx,
+                    (_, Some(t)) if t.contains("json") => Language::Json,
+                    _ => Language::JavaScript,
+                }
+            };
+            if let Some(raw) = children.iter().find(|c| c.kind() == "raw_text") {
+                regions.push((raw.byte_range(), raw.start_position(), language));
+            }
+            continue;
+        }
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.children(&mut cursor).collect();
+        stack.extend(children.into_iter().rev());
+    }
+    regions.sort_by_key(|(range, _, _)| range.start);
+    regions
+}
+
+/// CSS: rules by their selectors, `@media` blocks with the rules inside, `@keyframes`.
+fn css_symbols(node: Node, source: &[u8], container: &str, depth: usize, out: &mut Vec<Symbol>) {
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node.named_children(&mut cursor).collect();
+    let clip = |text: &str| {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.chars().count() > 70 { format!("{}…", text.chars().take(69).collect::<String>()) } else { text }
+    };
+    for child in children {
+        let at = child.start_position();
+        let symbol = |name: String, kind: SymbolKind| Symbol { name, kind, container: container.to_string(), line: at.row + 1, column: at.column + 1, depth };
+        match child.kind() {
+            "rule_set" => {
+                if let Some(selectors) = child.named_child(0).filter(|c| c.kind() == "selectors") {
+                    out.push(symbol(clip(text_of(selectors, source)), SymbolKind::Property));
+                }
+            }
+            "media_statement" | "supports_statement" | "at_rule" => {
+                let text = text_of(child, source);
+                let header = clip(text.split('{').next().unwrap_or(text));
+                out.push(symbol(header.clone(), SymbolKind::Module));
+                if let Some(block) = child.named_children(&mut child.walk()).find(|c| c.kind() == "block") {
+                    css_symbols(block, source, &header, depth + 1, out);
+                }
+            }
+            "keyframes_statement" => {
+                let name = child.named_children(&mut child.walk()).find(|c| c.kind() == "keyframes_name").map(|n| text_of(n, source).to_string()).unwrap_or_default();
+                out.push(symbol(format!("@keyframes {name}"), SymbolKind::Function));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn collect_errors(node: Node, limit: usize, out: &mut Vec<(usize, usize, usize, usize, String)>) {
@@ -1310,6 +1470,36 @@ public interface IService { }
         assert_eq!(find("Customer").kind, SymbolKind::Record);
         assert_eq!(find("IService").kind, SymbolKind::Interface);
         assert!(symbols.iter().any(|s| s.kind == SymbolKind::Constructor && s.name == "UserService"));
+    }
+
+    #[test]
+    fn html_vue_and_css_are_coloured_and_listed() {
+        let html = "<!DOCTYPE html>\n<html>\n<head><style>.title { color: red; }</style></head>\n<body class=\"main\">\n<script>\nfunction greet(name) { return 'hi ' + name; }\n</script>\n</body>\n</html>\n";
+        let rope = Rope::from_str(html);
+        let mut syntax = Syntax::new(Language::Html).unwrap();
+        syntax.reparse(&rope);
+        let spans = syntax.highlights(&rope, 0..rope.len_bytes());
+        let token_of = |needle: &str| spans.iter().find(|(r, _)| &html[r.clone()] == needle).map(|(_, t)| *t);
+        assert_eq!(token_of("body"), Some(Token::Tag));
+        assert_eq!(token_of("class"), Some(Token::Attribute));
+        assert_eq!(token_of("function"), Some(Token::Keyword), "the script is coloured as JavaScript: {spans:?}");
+        assert_eq!(token_of("color"), Some(Token::Property), "the style is coloured as CSS");
+        let symbols = syntax.symbols(&rope);
+        assert_eq!(symbols.iter().map(|s| (s.name.as_str(), s.line)).collect::<Vec<_>>(), vec![("greet", 6)]);
+
+        let vue = "<template>\n  <button @click=\"add\">{{ count }}</button>\n</template>\n<script setup lang=\"ts\">\nconst count = ref(0)\nfunction add(): void { count.value++ }\n</script>\n";
+        let rope = Rope::from_str(vue);
+        let mut syntax = Syntax::new(Language::Vue).unwrap();
+        syntax.reparse(&rope);
+        let spans = syntax.highlights(&rope, 0..rope.len_bytes());
+        assert!(spans.iter().any(|(r, t)| &vue[r.clone()] == "@click" && *t == Token::Keyword), "{spans:?}");
+        assert!(syntax.symbols(&rope).iter().any(|s| s.name == "add" && s.line == 6));
+
+        let css = ".card, #main > p { margin: 0 }\n@media (max-width: 600px) {\n  .card { display: none }\n}\n@keyframes spin { from { opacity: 0 } }\n";
+        let names: Vec<(String, usize)> = extract_symbols(Language::Css, css).into_iter().map(|s| (s.name, s.depth)).collect();
+        assert_eq!(names, vec![(".card, #main > p".into(), 0), ("@media (max-width: 600px)".into(), 0), (".card".into(), 1), ("@keyframes spin".into(), 0)]);
+        assert_eq!(Language::from_path(Path::new("App.vue")), Language::Vue);
+        assert_eq!(Language::from_path(Path::new("site.scss")), Language::Css);
     }
 
     #[test]
