@@ -365,6 +365,10 @@ pub mod keys {
     pub const EDITOR_HOVER_DELAY: &str = "editor.hover.delayMs";
     /// Usages, implementations… above declarations, as in Rider.
     pub const EDITOR_CODE_VISION: &str = "editor.codeVision";
+    /// The minimap at the right of the code.
+    pub const EDITOR_MINIMAP: &str = "editor.minimap";
+    /// Font size of the Build, Run and Tools logs (Ctrl + mouse wheel).
+    pub const LOG_FONT_SIZE: &str = "ui.log.fontSize";
     /// What follows an accepted completion: bits of `completion::Options`.
     pub const COMPLETION_SUFFIX: &str = "editor.completion.suffix";
     /// Inlay hints: bits of `inlay::InlayOptions`.

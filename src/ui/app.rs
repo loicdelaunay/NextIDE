@@ -354,6 +354,8 @@ pub struct App {
     pub(super) layout_saved_at: Option<f64>,
 
     pub(super) build_log: Vec<(String, OutputKind)>,
+    /// Font size of the Build, Run and Tools logs (Ctrl + mouse wheel over them).
+    pub(super) log_font_size: f32,
     pub(super) run_log: Vec<(String, OutputKind)>,
     pub(super) tools_log: Vec<(String, OutputKind)>,
     pub(super) build_diagnostics: Vec<Diagnostic>,
@@ -462,10 +464,11 @@ impl App {
         let dark = if startup.light { false } else { db.setting_bool(keys::THEME_DARK, true) };
         let preset = ThemePreset::from_id(&startup.theme.clone().unwrap_or_else(|| db.setting_or(keys::THEME_PRESET, "material")));
         let mut th = Theme::with_preset(preset, theme::parse_hex(&seed).unwrap_or(egui::Color32::from_rgb(0x67, 0x50, 0xA4)), dark);
-        th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(9.0, 28.0);
+        th.editor_font_size = db.setting_f32(keys::EDITOR_FONT_SIZE, 13.5).clamp(8.0, 40.0);
         let load_font = |key: &str| db.setting(key).filter(|p| !p.is_empty()).and_then(|p| crate::core::fonts::load(Path::new(&p)));
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
+        super::editor::MINIMAP.store(db.setting_bool(keys::EDITOR_MINIMAP, true), std::sync::atomic::Ordering::Relaxed);
         let inlay = db.setting(keys::INLAY_HINTS).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::inlay::InlayOptions::ALL_ON.to_bits());
         super::editor::INLAY_HINTS.store(inlay, std::sync::atomic::Ordering::Relaxed);
         let suffix = db.setting(keys::COMPLETION_SUFFIX).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::completion::Options::ALL_ON.to_bits());
@@ -504,6 +507,7 @@ impl App {
             },
             layout_saved_at: None,
             build_log: vec![],
+            log_font_size: db.setting_f32(keys::LOG_FONT_SIZE, 12.0).clamp(8.0, 32.0),
             run_log: vec![],
             tools_log: vec![],
             build_diagnostics: vec![],
@@ -1329,6 +1333,15 @@ impl App {
                 EditorAction::ExplainHover => self.explain_hover(index),
                 EditorAction::GotoDefinition { at } => self.go_to_definition(index, at),
                 EditorAction::GotoTypeDefinition { at, name } => self.go_to_type(index, at, name),
+                EditorAction::Zoom { step } => {
+                    // Ctrl + mouse wheel: the code a point larger or smaller per notch, kept.
+                    let size = (self.th.editor_font_size.round() + step as f32).clamp(8.0, 40.0);
+                    if (size - self.th.editor_font_size).abs() > 0.01 {
+                        self.th.editor_font_size = size;
+                        self.db.set_setting(keys::EDITOR_FONT_SIZE, &format!("{size:.1}"));
+                        self.toast(format!("Editor font size: {size:.1} (Ctrl + mouse wheel)"), None);
+                    }
+                }
                 EditorAction::OpenPreview => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
                         self.open_preview(&path);

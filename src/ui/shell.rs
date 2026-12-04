@@ -420,15 +420,6 @@ impl App {
                         self.update_notice_closed = None; // show the notification again
                     }
                 }
-                let chat_tip = tip("AI chat", self.keymap.label(Command::ToggleChat));
-                let chat = if self.layout.visible(Tool::Chat) {
-                    widgets::icon_button_tonal(ui, th, icons::SMART_TOY, &chat_tip, c.secondary_container, c.on_secondary_container)
-                } else {
-                    widgets::icon_button(ui, th, icons::SMART_TOY, &chat_tip)
-                };
-                if chat.clicked() {
-                    self.toggle_chat();
-                }
                 if widgets::icon_button(ui, th, if th.dark { icons::LIGHT_MODE } else { icons::DARK_MODE }, "Switch between light and dark").clicked() {
                     self.set_theme(th.preset, th.seed, !th.dark);
                 }
@@ -618,7 +609,7 @@ impl App {
                 ("sdk", icons::DEPLOYED_CODE, "SDKs & tools", true),
                 ("chat", icons::SMART_TOY, "AI chat", true),
                 ("ai", icons::AUTO_AWESOME, "AI assistance", true),
-                ("nuget", icons::PACKAGE_2, "Dependencies (NuGet packages)", has_solution),
+                ("nuget", icons::PACKAGE_2, "Libs (NuGet packages)", has_solution),
                 ("security", icons::SHIELD, "Check for vulnerabilities (CVE)", has_solution),
                 ("security-ai", icons::AUTO_AWESOME, "Security review with AI", has_solution),
                 ("reindex", icons::DATABASE, "Rebuild the code index", has_solution),

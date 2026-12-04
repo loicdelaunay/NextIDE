@@ -148,6 +148,8 @@ pub enum EditorAction {
     ResolveAccepted { item: serde_json::Value },
     /// A web page: its live preview in the browser.
     OpenPreview,
+    /// Ctrl + mouse wheel over the code: its font size a point larger (1) or smaller (-1).
+    Zoom { step: i32 },
     /// The overloads of a method of the completion list: the parameter info of a call to it,
     /// asked on the text with the call written (`text`, `position` after its `(`).
     CompletionOverloads { id: u64, item: usize, text: String, position: LspPosition },
@@ -191,6 +193,9 @@ pub static HOVER_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 
 /// Code Vision above declarations (Settings > Editor).
 pub static CODE_VISION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The minimap at the right of the code (Settings > Editor).
+pub static MINIMAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Source name of the parser's syntax errors in data files.
 const LOCAL_SYNTAX: &str = "nextide-syntax";
@@ -283,6 +288,10 @@ pub struct Doc {
     syntax: Option<Syntax>,
     syntax_version: u64,
     highlight_cache: Option<(u64, usize, usize, Arc<Vec<(Range<usize>, Token)>>)>,
+    /// The same for the lines the minimap shows.
+    minimap_cache: Option<(u64, usize, usize, Arc<Vec<(Range<usize>, Token)>>)>,
+    /// Where the minimap asked the view to scroll to (pixels from the top), next frame.
+    scroll_to_y: Option<f32>,
     widest: (u64, usize),
     symbols: (u64, Arc<Vec<Symbol>>),
     /// Parameters and types of the symbols, for the structure view.
@@ -407,6 +416,8 @@ impl Doc {
             syntax: Syntax::new(language),
             syntax_version: u64::MAX,
             highlight_cache: None,
+            minimap_cache: None,
+            scroll_to_y: None,
             widest: (u64::MAX, 0),
             symbols: (u64::MAX, Arc::new(vec![])),
             symbol_details: (u64::MAX, Arc::new(vec![])),
@@ -641,6 +652,22 @@ impl Doc {
             self.symbol_details = (self.buffer.version, Arc::new(list));
         }
         self.symbol_details.1.clone()
+    }
+
+    /// Highlight spans of the lines the minimap shows (cached apart from the view's).
+    fn minimap_highlights(&mut self, first: usize, last: usize) -> Arc<Vec<(Range<usize>, Token)>> {
+        if let Some((version, f, l, spans)) = &self.minimap_cache {
+            if *version == self.buffer.version && *f == first && *l == last {
+                return spans.clone();
+            }
+        }
+        self.ensure_syntax();
+        let rope = &self.buffer.rope;
+        let start = rope.line_to_byte(first.min(rope.len_lines()));
+        let end = if last + 1 >= rope.len_lines() { rope.len_bytes() } else { rope.line_to_byte(last + 1) };
+        let spans = Arc::new(self.syntax.as_ref().map(|s| s.highlights(rope, start..end)).unwrap_or_default());
+        self.minimap_cache = Some((self.buffer.version, first, last, spans.clone()));
+        spans
     }
 
     fn highlights(&mut self, first: usize, last: usize) -> Arc<Vec<(Range<usize>, Token)>> {
@@ -1670,16 +1697,30 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let editor_id = editor_id(&doc.path);
     let widest = doc.widest_line();
 
+    // The editor sits on its card, which is already painted; the minimap takes its right edge.
     let available = ui.available_rect_before_wrap();
-    let _ = available; // the editor sits on its card, which is already painted
+    let minimap = MINIMAP.load(std::sync::atomic::Ordering::Relaxed) && available.width() > 420.0;
+    let map_width = if minimap { 100.0 } else { 0.0 };
+    let editor_rect = Rect::from_min_max(available.min, pos2(available.right() - map_width, available.bottom()));
 
-    let scroll = egui::ScrollArea::both().id_salt(editor_id).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
-        let lens_height = (row_height * 0.85).round();
-        let lens_lines: Vec<usize> = if CODE_VISION.load(std::sync::atomic::Ordering::Relaxed) {
-            doc.lenses.iter().map(|l| l.line.saturating_sub(1)).filter(|&l| l < line_count).collect()
-        } else {
-            Vec::new()
-        };
+    // Ctrl + mouse wheel over the code: larger or smaller text, as in Rider.
+    let step = widgets::ctrl_wheel_step(ui);
+    if step != 0 && ui.rect_contains_pointer(available) {
+        actions.push(EditorAction::Zoom { step });
+    }
+
+    let lens_height = (row_height * 0.85).round();
+    let lens_lines: Vec<usize> = if CODE_VISION.load(std::sync::atomic::Ordering::Relaxed) {
+        doc.lenses.iter().map(|l| l.line.saturating_sub(1)).filter(|&l| l < line_count).collect()
+    } else {
+        Vec::new()
+    };
+    let map_lens_lines = lens_lines.clone();
+    let mut area = egui::ScrollArea::both().id_salt(editor_id).auto_shrink([false, false]);
+    if let Some(y) = doc.scroll_to_y.take() {
+        area = area.vertical_scroll_offset(y);
+    }
+    let scroll = ui.scope_builder(egui::UiBuilder::new().max_rect(editor_rect), |ui| area.show_viewport(ui, |ui, viewport| {
         let content = vec2(
             (gutter + widest as f32 * char_width + 120.0).max(viewport.width()),
             (line_count as f32 * row_height + lens_lines.len() as f32 * lens_height + viewport.height() * 0.5).max(viewport.height()),
@@ -2372,8 +2413,11 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             doc.reveal = false;
         }
-    });
-    let _ = scroll;
+    })).inner;
+    if minimap {
+        let map = Rect::from_min_max(pos2(editor_rect.right(), available.top()), available.max);
+        minimap_view(ui, th, doc, map, &scroll, row_height, &map_lens_lines, lens_height, editor_id);
+    }
 
     actions.extend(popups(ui, th, doc, row_height));
     // A method was completed: its parameters (and overloads) are shown, Tab fills them.
@@ -2445,6 +2489,111 @@ fn context_actions(doc: &Doc) -> Vec<crate::core::lsp::CodeAction> {
     let (mut fixes, others): (Vec<_>, Vec<_>) = items.into_iter().partition(|a| a.is_fix());
     fixes.extend(others);
     fixes
+}
+
+/// The minimap: the whole file in small (2 px a line, a pixel a character), the part on screen
+/// framed, the problems marked at its edge. A click or a drag scrolls the code there. Files
+/// taller than it scroll with the view.
+#[allow(clippy::too_many_arguments)]
+fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui::scroll_area::ScrollAreaOutput<()>, row_height: f32, lens_lines: &[usize], lens_height: f32, editor_id: Id) {
+    let c = th.c;
+    let line_count = doc.buffer.line_count().max(1);
+    let line_h = 2.0_f32;
+    let offset = scroll.state.clamped_offset().y;
+    let view_h = scroll.inner_rect.height();
+    let total = (scroll.content_size.y - view_h).max(1.0);
+    let line_offset = |line: usize| line as f32 * row_height + lens_lines.partition_point(|&l| l <= line) as f32 * lens_height;
+    let line_at = |y: f32| {
+        let (mut low, mut high) = (0usize, line_count);
+        while low + 1 < high {
+            let middle = (low + high) / 2;
+            if line_offset(middle) <= y { low = middle } else { high = middle }
+        }
+        low
+    };
+    let capacity = ((map.height() - 8.0) / line_h).max(1.0) as usize;
+    let first_shown = line_at(offset);
+    let last_shown = line_at(offset + view_h).max(first_shown);
+    let map_first = if line_count <= capacity { 0 } else { ((offset / total).clamp(0.0, 1.0) * (line_count - capacity) as f32) as usize };
+    let map_last = (map_first + capacity).min(line_count);
+
+    let response = ui.interact(map, editor_id.with("minimap"), Sense::click_and_drag());
+    let painter = ui.painter_at(map);
+    painter.vline(map.left(), map.y_range(), Stroke::new(1.0, Theme::alpha(c.outline_variant, 0.6)));
+    let top = map.top() + 4.0;
+    let left = map.left() + 6.0;
+
+    // The code: a bar per word, in the colour of its token.
+    let spans = doc.minimap_highlights(map_first, map_last.saturating_sub(1));
+    let tab = doc.indent.chars().count().max(1);
+    let max_columns = ((map.width() - 10.0) / 1.0) as usize;
+    for line in map_first..map_last {
+        let y = top + (line - map_first) as f32 * line_h;
+        let text = doc.buffer.line(line);
+        let line_byte = doc.buffer.rope.line_to_byte(line);
+        let mut column = 0usize;
+        let mut word: Option<(usize, usize)> = None; // (column, byte) where it starts
+        let paint = |from: (usize, usize), to_column: usize| {
+            if from.0 >= max_columns {
+                return;
+            }
+            let byte = line_byte + from.1;
+            let index = spans.partition_point(|(range, _)| range.end <= byte);
+            let color = spans.get(index).filter(|(range, _)| range.start <= byte).map(|(_, token)| th.syntax(*token)).unwrap_or(c.on_surface);
+            let width = (to_column.min(max_columns) - from.0) as f32;
+            painter.rect_filled(Rect::from_min_size(pos2(left + from.0 as f32, y), vec2(width, line_h - 0.6)), 0.0, Theme::alpha(color, 0.7));
+        };
+        for (byte, ch) in text.char_indices() {
+            if ch.is_whitespace() {
+                if let Some(start) = word.take() {
+                    paint(start, column);
+                }
+                column += if ch == '\t' { tab } else { 1 };
+            } else {
+                if word.is_none() {
+                    word = Some((column, byte));
+                }
+                column += 1;
+            }
+        }
+        if let Some(start) = word {
+            paint(start, column);
+        }
+    }
+
+    // The part on screen.
+    let frame_top = top + (first_shown as f32 - map_first as f32) * line_h;
+    let frame = Rect::from_min_max(pos2(map.left() + 1.0, frame_top), pos2(map.right(), frame_top + ((last_shown - first_shown + 1) as f32 * line_h).max(6.0)));
+    painter.rect_filled(frame, 0.0, Theme::alpha(c.on_surface, if response.hovered() || response.dragged() { 0.13 } else { 0.07 }));
+
+    // Problems and the caret line at the right edge.
+    let caret_line = doc.buffer.line_col(doc.sel.head).0;
+    if (map_first..map_last).contains(&caret_line) {
+        let y = top + (caret_line - map_first) as f32 * line_h;
+        painter.rect_filled(Rect::from_min_size(pos2(map.left() + 1.0, y), vec2(map.width() - 1.0, line_h)), 0.0, Theme::alpha(c.primary, 0.35));
+    }
+    for diagnostic in &doc.diagnostics {
+        let line = diagnostic.line.saturating_sub(1);
+        if (map_first..map_last).contains(&line) {
+            let y = top + (line - map_first) as f32 * line_h;
+            painter.rect_filled(Rect::from_min_size(pos2(map.right() - 5.0, y - 1.0), vec2(4.0, line_h + 2.0)), 1.0, th.severity(diagnostic.severity));
+        }
+    }
+
+    // A click or a drag: the code there, centred.
+    if let Some(pos) = response.interact_pointer_pos().filter(|_| response.clicked() || response.dragged()) {
+        let target = if line_count <= capacity {
+            let line = (map_first + ((pos.y - top) / line_h).max(0.0) as usize).min(line_count - 1);
+            line_offset(line) - view_h / 2.0
+        } else {
+            ((pos.y - map.top()) / map.height()).clamp(0.0, 1.0) * total
+        };
+        doc.scroll_to_y = Some(target.clamp(0.0, total));
+        ui.ctx().request_repaint();
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+    }
 }
 
 fn squiggle(painter: &egui::Painter, left: f32, right: f32, y: f32, color: Color32) {

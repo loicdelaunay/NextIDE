@@ -381,7 +381,7 @@ impl App {
         let th = self.th.clone();
         let c = th.c;
         let mut recheck = false;
-        panel_header(ui, &th, "Dependencies", |ui| {
+        panel_header(ui, &th, "Libs", |ui| {
             recheck = widgets::icon_button(ui, &th, icons::REFRESH, "Check for updates").clicked();
         });
         if recheck {
@@ -1449,12 +1449,19 @@ impl App {
             empty_state(ui, &th, glyph, title, detail);
             return;
         }
-        let font = widgets::mono(12.0);
+        // Ctrl + mouse wheel: larger or smaller text, as in Rider's consoles.
+        let step = widgets::ctrl_wheel_step(ui);
+        let mut size = self.log_font_size;
+        if step != 0 && ui.rect_contains_pointer(ui.max_rect()) {
+            size = (size.round() + step as f32).clamp(8.0, 32.0);
+        }
+        let font = widgets::mono(size);
+        let row = (size * 1.5).round();
         let mut open = None;
         let mut copy_all = false;
         let mut clear = false;
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both().id_salt(("log", log as u8)).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, 18.0, lines.len(), |ui, range| {
+        egui::ScrollArea::both().id_salt(("log", log as u8)).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, row, lines.len(), |ui, range| {
             for (text, kind) in &lines[range] {
                 let color = match kind {
                     OutputKind::Command => c.primary,
@@ -1465,8 +1472,8 @@ impl App {
                     OutputKind::Standard => c.on_surface,
                 };
                 let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), color);
-                let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 18.0), Sense::click());
-                ui.painter().galley(pos2(rect.left() + 14.0, rect.top() + 1.0), galley, color);
+                let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, row), Sense::click());
+                ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, color);
                 response.context_menu(|ui| {
                     if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy line", "", true) {
                         ui.ctx().copy_text(text.clone());
@@ -1490,6 +1497,10 @@ impl App {
                 }
             }
         });
+        if (size - self.log_font_size).abs() > 0.01 {
+            self.log_font_size = size;
+            self.db.set_setting(keys::LOG_FONT_SIZE, &format!("{size:.1}"));
+        }
         if copy_all {
             let text = self.log(log).iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n");
             self.ctx.copy_text(text);

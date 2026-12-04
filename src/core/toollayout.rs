@@ -69,7 +69,7 @@ impl Tool {
         match self {
             Tool::Explorer => "Explorer",
             Tool::Search => "Search",
-            Tool::NuGet => "Dependencies",
+            Tool::NuGet => "Libs",
             Tool::Chat => "AI chat",
             Tool::Problems => "Problems",
             Tool::Build => "Build",

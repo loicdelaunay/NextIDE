@@ -147,6 +147,18 @@ pub fn button(ui: &mut Ui, th: &Theme, kind: Btn, glyph: Option<&str>, text: &st
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Ctrl + mouse wheel this frame: +1 a notch up, -1 down, 0 without (one step a frame, so
+/// that a notch spread over several frames counts once).
+pub fn ctrl_wheel_step(ui: &Ui) -> i32 {
+    ui.input(|i| {
+        let delta: f32 = i.events.iter().filter_map(|e| match e {
+            egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.command || modifiers.ctrl => Some(delta.y),
+            _ => None,
+        }).sum();
+        if delta > 0.0 { 1 } else if delta < 0.0 { -1 } else { 0 }
+    })
+}
+
 /// Assist / filter chip.
 pub fn chip(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, selected: bool) -> Response {
     let font = FontId::new(12.0, medium());

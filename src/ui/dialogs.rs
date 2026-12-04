@@ -736,11 +736,11 @@ impl App {
             let mut size = self.th.editor_font_size;
             setting_row(ui, "Font size", "JetBrains Mono", &mut |ui| {
                 if widgets::icon_button(ui, th, icons::ADD, "Larger").clicked() {
-                    size = (size + 0.5).min(28.0);
+                    size = (size + 0.5).min(40.0);
         }
             widgets::text(ui, format!("{size:.1}"), widgets::mono(13.0), c.on_surface);
             if widgets::icon_button(ui, th, icons::REMOVE, "Smaller").clicked() {
-                size = (size - 0.5).max(9.0);
+                size = (size - 0.5).max(8.0);
             }
         });
         if size != self.th.editor_font_size {
@@ -761,6 +761,15 @@ impl App {
         if vision != before {
             self.db.set_setting_bool(keys::EDITOR_CODE_VISION, vision);
             super::editor::CODE_VISION.store(vision, std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut minimap = super::editor::MINIMAP.load(std::sync::atomic::Ordering::Relaxed);
+        let before = minimap;
+        setting_row(ui, "Minimap", "The whole file in small at the right of the code, the part on screen framed and the problems marked; click or drag it to move.", &mut |ui| {
+            widgets::switch(ui, th, &mut minimap);
+        });
+        if minimap != before {
+            self.db.set_setting_bool(keys::EDITOR_MINIMAP, minimap);
+            super::editor::MINIMAP.store(minimap, std::sync::atomic::Ordering::Relaxed);
         }
 
         // Documentation on hover, as in Rider: on/off and how long the pointer must rest.
