@@ -109,6 +109,8 @@ pub fn parse_launch_profiles(text: &str) -> Vec<LaunchProfile> {
 
 /// JSON with comments and trailing commas, as Visual Studio writes it.
 pub fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
+    // Visual Studio writes a byte order mark first.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut clean = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;
@@ -299,6 +301,7 @@ mod tests {
           }
         }"#;
         let profiles = parse_launch_profiles(text);
+        assert_eq!(parse_launch_profiles(&format!("\u{feff}{text}")).len(), 2, "a byte order mark is skipped");
         assert_eq!(profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["http", "args"]);
         assert_eq!(profiles[0].application_url.as_deref(), Some("http://localhost:5000"));
 

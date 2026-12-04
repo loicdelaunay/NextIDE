@@ -230,7 +230,7 @@ impl App {
                 doc.goto(line + 1, 0, 0);
             }
         }
-        self.toast(format!("gRPC request for {service}.{method} added to {}. Send it with ▶ or Ctrl+Enter.", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), None);
+        self.toast(format!("gRPC request for {service}.{method} added to {}. Send it with its run icon or Ctrl+Enter.", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), None);
     }
 
     /// A first .http file for the solution, with an example of each kind of request.
@@ -260,7 +260,7 @@ impl App {
                 widgets::icon(ui, icons::API, 36.0, c.outline);
                 ui.add_space(4.0);
                 widgets::text(ui, "No request sent yet", widgets::title(), c.on_surface);
-                widgets::text(ui, "In an .http file, send a request with ▶ next to it or Ctrl+Enter (REST and gRPC).", widgets::small(), c.on_surface_variant);
+                widgets::text(ui, "In an .http file, send a request with the run icon next to it or Ctrl+Enter (REST and gRPC).", widgets::small(), c.on_surface_variant);
                 ui.add_space(8.0);
                 if self.solution.is_some() && widgets::button(ui, &th, widgets::Btn::Tonal, Some(icons::NOTE_ADD), "Open requests.http").clicked() {
                     self.create_http_file();
