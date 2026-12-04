@@ -64,6 +64,9 @@ pub enum Msg {
     GpuDetected(Option<crate::core::gpu::Gpu>, Option<u64>),
     FontsScanned(Vec<crate::core::fonts::SystemFont>),
     NuGetUpdates(HashMap<PathBuf, Vec<crate::core::nuget::PackageUpdate>>),
+    /// The restore of every .NET project checked; `true` when the solution was just opened for
+    /// the first time (its dependencies are then installed if needed).
+    RestoreChecked(Vec<crate::core::nuget::RestoreCheck>, bool),
     /// The project was built for debugging: (program, working directory).
     DebugReady(Result<(PathBuf, PathBuf), String>),
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
@@ -259,6 +262,9 @@ pub struct NuGetPanel {
     pub project: usize,
     pub prerelease: bool,
     pub searched: String,
+    /// Whether every project's packages are restored and ready (the Check view).
+    pub checks: Vec<crate::core::nuget::RestoreCheck>,
+    pub checking: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -267,6 +273,8 @@ pub enum NuGetView {
     Installed,
     Updates,
     Browse,
+    /// Restored and ready? (every project, missing packages, restore errors).
+    Check,
 }
 
 /// A location listed in the Usages tool window.
@@ -348,6 +356,8 @@ pub struct App {
     pub(super) tools_log: Vec<(String, OutputKind)>,
     pub(super) build_diagnostics: Vec<Diagnostic>,
     pub(super) build_cancel: Option<CancelToken>,
+    /// The project a build is limited to (its context menu), while it starts.
+    pub(super) build_scope: Option<PathBuf>,
     pub(super) run_cancel: Option<CancelToken>,
     pub(super) configuration: String,
     pub(super) startup_project: Option<PathBuf>,
@@ -490,6 +500,7 @@ impl App {
             tools_log: vec![],
             build_diagnostics: vec![],
             build_cancel: None,
+            build_scope: None,
             run_cancel: None,
             startup_project: None,
             lsp: None,
@@ -792,7 +803,48 @@ impl App {
         self.ensure_language_servers();
         self.nuget.updates.clear();
         self.check_nuget_updates();
+        // The first time a solution is opened, its dependencies are installed if they are not
+        // there yet (Settings > Features).
+        let first_time = !self.db.setting_bool(&format!("{}{}", keys::RESTORED_PREFIX, solution.path.to_string_lossy()), false);
+        self.check_restores(first_time && self.db.setting_bool(keys::AUTO_RESTORE, true));
         self.discover_tests(None);
+    }
+
+    /// Checks that the packages of every .NET project are restored and ready; with `install`,
+    /// then installs the dependencies of the solution when something is missing.
+    pub(super) fn check_restores(&mut self, install: bool) {
+        let Some(solution) = self.solution.clone() else { return };
+        self.nuget.checking = true;
+        let folder = self.paths.nuget_packages.clone();
+        self.spawn(move |tx, ctx| {
+            let checks: Vec<crate::core::nuget::RestoreCheck> = solution.projects.iter().filter(|p| p.is_dotnet()).map(|p| nuget::check_restore(&p.path, &folder)).collect();
+            let _ = tx.send(Msg::RestoreChecked(checks, install));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The first opening of a solution: its dependencies are installed when the check found
+    /// some missing (NuGet packages, `node_modules`, a Python environment).
+    fn install_dependencies_once(&mut self) {
+        let Some(solution) = self.solution.clone() else { return };
+        let dotnet_needed = self.nuget.checks.iter().any(|c| c.state != crate::core::nuget::RestoreState::Ready || c.other_folder.is_some());
+        let native_needed = solution.projects.iter().any(build::needs_install);
+        // Without a .NET SDK yet, the restore waits for the next opening.
+        if dotnet_needed && self.env.active().is_none() {
+            return;
+        }
+        self.db.set_setting(&format!("{}{}", keys::RESTORED_PREFIX, solution.path.to_string_lossy()), "1");
+        if (dotnet_needed || native_needed) && self.build_cancel.is_none() {
+            self.toast(format!("Installing the dependencies of {} (first opening)…", solution.name), None);
+            self.build(BuildAction::Restore);
+        }
+    }
+
+    /// Builds (or restores, cleans…) one project, or the whole solution.
+    pub(super) fn build_project(&mut self, action: BuildAction, project: Option<PathBuf>) {
+        self.build_scope = project;
+        self.build(action);
+        self.build_scope = None;
     }
 
     pub(super) fn close_solution(&mut self) {
@@ -1967,8 +2019,13 @@ impl App {
         if self.build_cancel.is_some() {
             return;
         }
-        let dotnet = solution.projects.iter().any(|p| p.is_dotnet());
-        let native: Vec<crate::core::project::Project> = solution.projects.iter().filter(|p| !p.is_dotnet()).cloned().collect();
+        // One project (its context menu), or all of them.
+        let scope: Vec<crate::core::project::Project> = match &self.build_scope {
+            Some(only) => solution.projects.iter().filter(|p| &p.path == only).cloned().collect(),
+            None => solution.projects.clone(),
+        };
+        let dotnet = scope.iter().any(|p| p.is_dotnet());
+        let native: Vec<crate::core::project::Project> = scope.iter().filter(|p| !p.is_dotnet()).cloned().collect();
         if !dotnet && native.is_empty() {
             self.toast("Nothing to build: no project was found in this folder.", None);
             return;
@@ -1987,7 +2044,10 @@ impl App {
         let env = self.env.clone();
         let paths = self.paths.clone();
         let configuration = self.configuration.clone();
-        let target = solution.build_target().to_path_buf();
+        let target = match (&self.build_scope, scope.first()) {
+            (Some(_), Some(project)) if project.is_dotnet() => project.path.clone(),
+            _ => solution.build_target().to_path_buf(),
+        };
         self.spawn(move |tx, ctx| {
             let output = {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
@@ -2381,7 +2441,19 @@ impl App {
                     match result {
                         Ok(result) => {
                             let (errors, warnings) = (result.errors(), result.warnings());
+                            let action = result.action;
                             self.build_diagnostics = result.diagnostics;
+                            // Packages may have come: check them again, and tell the language
+                            // server that the restore files changed (it reloads the projects).
+                            if matches!(action, BuildAction::Restore | BuildAction::Build | BuildAction::Rebuild) && !result.cancelled {
+                                self.check_restores(false);
+                                if let Some(solution) = &self.solution {
+                                    let assets: Vec<PathBuf> = solution.projects.iter().filter(|p| p.is_dotnet()).map(|p| p.dir().join("obj").join("project.assets.json")).collect();
+                                    if let Some(lsp) = &self.lsp {
+                                        lsp.files_changed(&assets);
+                                    }
+                                }
+                            }
                             if result.cancelled {
                                 self.toast("Build cancelled.", None);
                             } else if result.success {
@@ -2535,6 +2607,13 @@ impl App {
                 Msg::NuGetUpdates(updates) => {
                     self.nuget.updates_busy = false;
                     self.nuget.updates = updates;
+                }
+                Msg::RestoreChecked(checks, install) => {
+                    self.nuget.checking = false;
+                    self.nuget.checks = checks;
+                    if install {
+                        self.install_dependencies_once();
+                    }
                 }
                 Msg::FontsScanned(fonts) => {
                     self.fonts_scanning = false;

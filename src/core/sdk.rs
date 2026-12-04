@@ -163,6 +163,8 @@ impl DotnetEnv {
             ("DOTNET_CLI_HOME", text(&self.paths.dotnet_home)),
             ("NUGET_PACKAGES", text(&self.paths.nuget_packages)),
             ("NUGET_HTTP_CACHE_PATH", text(&self.paths.nuget_http_cache)),
+            ("NUGET_PLUGINS_CACHE_PATH", text(&self.paths.nuget_plugins_cache)),
+            ("NUGET_SCRATCH", text(&self.paths.nuget_scratch)),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -865,6 +867,8 @@ mod tests {
         let installation = Installation { root: dir.0.join("workspace/sdks/dotnet"), in_workspace: true };
         let vars = env.environment(Some(&installation));
         assert_eq!(vars["NUGET_PACKAGES"], dir.0.join("workspace/packages/nuget").to_string_lossy());
+        assert_eq!(vars["NUGET_PLUGINS_CACHE_PATH"], dir.0.join("workspace/packages/plugins-cache").to_string_lossy());
+        assert_eq!(vars["NUGET_SCRATCH"], dir.0.join("workspace/cache/nuget-scratch").to_string_lossy());
         assert_eq!(vars["DOTNET_CLI_HOME"], dir.0.join("workspace/cache/dotnet-home").to_string_lossy());
         assert_eq!(vars["DOTNET_ROOT"], installation.root.to_string_lossy());
         assert!(vars["PATH"].starts_with(&*installation.root.to_string_lossy()));

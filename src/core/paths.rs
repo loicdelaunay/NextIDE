@@ -8,6 +8,8 @@
 //!   sdks/dotnet/             private .NET installation (SDKs 8 → 11, workloads)
 //!   packages/nuget/          NuGet global packages folder
 //!   packages/http-cache/     NuGet HTTP cache
+//!   packages/plugins-cache/  NuGet credential-provider plugins cache
+//!   cache/nuget-scratch/     NuGet temporary files
 //!   tools/                   language server and other downloaded tools
 //!   templates/               `dotnet new` template packages
 //!   cache/downloads/         archives being downloaded
@@ -32,6 +34,8 @@ pub struct WorkspacePaths {
     pub packages: PathBuf,
     pub nuget_packages: PathBuf,
     pub nuget_http_cache: PathBuf,
+    pub nuget_plugins_cache: PathBuf,
+    pub nuget_scratch: PathBuf,
     pub tools: PathBuf,
     pub templates: PathBuf,
     pub cache: PathBuf,
@@ -53,6 +57,8 @@ impl WorkspacePaths {
             dotnet_root: sdks.join("dotnet"),
             nuget_packages: packages.join("nuget"),
             nuget_http_cache: packages.join("http-cache"),
+            nuget_plugins_cache: packages.join("plugins-cache"),
+            nuget_scratch: cache.join("nuget-scratch"),
             tools: root.join("tools"),
             templates: root.join("templates"),
             downloads: cache.join("downloads"),
@@ -82,7 +88,7 @@ impl WorkspacePaths {
     pub fn all_directories(&self) -> Vec<&Path> {
         vec![
             &self.root, &self.sdks, &self.dotnet_root, &self.packages, &self.nuget_packages,
-            &self.nuget_http_cache, &self.tools, &self.templates, &self.cache, &self.downloads,
+            &self.nuget_http_cache, &self.nuget_plugins_cache, &self.nuget_scratch, &self.tools, &self.templates, &self.cache, &self.downloads,
             &self.dotnet_home, &self.logs, &self.projects,
         ]
     }

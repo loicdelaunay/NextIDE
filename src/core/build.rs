@@ -492,6 +492,21 @@ pub(crate) fn step_process(paths: &WorkspacePaths, step: &Step, cwd: &Path) -> R
 }
 
 /// Builds a non-.NET project (blocking: call from a worker thread).
+/// A project whose dependencies were never installed: `node_modules` missing next to a
+/// `package.json`, no virtual environment for a Python project with requirements. (Rust and Go
+/// fetch theirs while building.)
+pub fn needs_install(project: &super::project::Project) -> bool {
+    let dir = project.dir();
+    match project.toolchain() {
+        Some(Toolchain::Node) => dir.join("package.json").is_file() && !dir.join("node_modules").is_dir(),
+        Some(Toolchain::Python) => {
+            let wants = ["requirements.txt", "pyproject.toml", "Pipfile", "setup.py"].iter().any(|f| dir.join(f).is_file());
+            wants && ![".venv", "venv", "env"].iter().any(|v| dir.join(v).join("pyvenv.cfg").is_file())
+        }
+        _ => false,
+    }
+}
+
 pub fn run_native_build(
     paths: &WorkspacePaths,
     project: &Project,

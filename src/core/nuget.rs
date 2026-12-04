@@ -193,6 +193,106 @@ pub fn check_updates(packages: &[(String, String)]) -> Vec<PackageUpdate> {
     updates
 }
 
+/// Whether the packages of a .NET project are restored and ready (`obj/project.assets.json`
+/// written by the last restore, every package extracted in the packages folder).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestoreCheck {
+    pub project: std::path::PathBuf,
+    pub name: String,
+    pub state: RestoreState,
+    /// Packages (direct and transitive) the restore resolved.
+    pub packages: usize,
+    /// "Id 1.2.3" of the packages whose folder is missing or incomplete.
+    pub missing: Vec<String>,
+    /// Errors and warnings the restore recorded (NU1101 unknown package…).
+    pub messages: Vec<String>,
+    /// The packages folder the restore used, when it is not the workspace's (restored by
+    /// another IDE or the command line outside NextIDE).
+    pub other_folder: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreState {
+    /// Everything is there.
+    Ready,
+    /// Never restored (no assets file).
+    NotRestored,
+    /// The project file changed since the last restore.
+    Outdated,
+    /// Restored, but packages are missing or the restore reported errors.
+    Problems,
+}
+
+impl RestoreCheck {
+    pub fn summary(&self) -> String {
+        match self.state {
+            RestoreState::Ready => format!("{} package{} ready", self.packages, if self.packages == 1 { "" } else { "s" }),
+            RestoreState::NotRestored => "Not restored yet".into(),
+            RestoreState::Outdated => "Changed since the last restore".into(),
+            RestoreState::Problems if !self.missing.is_empty() => format!("{} of {} packages missing", self.missing.len(), self.packages),
+            RestoreState::Problems => format!("{} problem{} reported by the restore", self.messages.len(), if self.messages.len() == 1 { "" } else { "s" }),
+        }
+    }
+}
+
+/// Checks the restore of one project (file reads only: call it from a worker thread).
+/// `packages_folder` is the IDE's NuGet folder (workspace/packages/nuget).
+pub fn check_restore(project: &std::path::Path, packages_folder: &std::path::Path) -> RestoreCheck {
+    let name = project.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let dir = project.parent().unwrap_or(std::path::Path::new("."));
+    let assets = dir.join("obj").join("project.assets.json");
+    let mut check = RestoreCheck { project: project.to_path_buf(), name, state: RestoreState::Ready, packages: 0, missing: Vec::new(), messages: Vec::new(), other_folder: None };
+    let Ok(text) = std::fs::read_to_string(&assets) else {
+        check.state = RestoreState::NotRestored;
+        return check;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        check.state = RestoreState::NotRestored;
+        return check;
+    };
+    let folder = json.get("packageFolders").and_then(|f| f.as_object()).and_then(|f| f.keys().next().cloned()).map(std::path::PathBuf::from).unwrap_or_else(|| packages_folder.to_path_buf());
+    let same = |a: &std::path::Path, b: &std::path::Path| super::paths::same_path(&a.components().collect::<std::path::PathBuf>(), &b.components().collect::<std::path::PathBuf>());
+    if !same(&folder, packages_folder) {
+        check.other_folder = Some(folder.clone());
+    }
+    for (key, library) in json.get("libraries").and_then(|l| l.as_object()).into_iter().flatten() {
+        if library.get("type").and_then(|t| t.as_str()) != Some("package") {
+            continue;
+        }
+        check.packages += 1;
+        let path = library.get("path").and_then(|p| p.as_str()).map(str::to_string).unwrap_or_else(|| key.to_lowercase());
+        // `.nupkg.metadata` (or the `.sha512` of older versions) is written last, once a
+        // package is fully extracted.
+        let extracted = folder.join(&path);
+        let complete = extracted.join(".nupkg.metadata").is_file()
+            || std::fs::read_dir(&extracted).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".nupkg.sha512"));
+        if !complete {
+            check.missing.push(key.replace('/', " "));
+        }
+    }
+    for log in json.get("logs").and_then(|l| l.as_array()).into_iter().flatten() {
+        let level = log.get("level").and_then(|l| l.as_str()).unwrap_or("");
+        if level.eq_ignore_ascii_case("error") || level.eq_ignore_ascii_case("warning") {
+            let code = log.get("code").and_then(|c| c.as_str()).unwrap_or("");
+            let message = log.get("message").and_then(|m| m.as_str()).unwrap_or("").lines().next().unwrap_or("");
+            check.messages.push(format!("{level} {code}: {message}"));
+        }
+    }
+    let changed = |file: &std::path::Path| -> bool {
+        let (Ok(a), Ok(b)) = (std::fs::metadata(file).and_then(|m| m.modified()), std::fs::metadata(&assets).and_then(|m| m.modified())) else { return false };
+        a > b
+    };
+    let errors = check.messages.iter().any(|m| m.to_ascii_lowercase().starts_with("error"));
+    check.state = if !check.missing.is_empty() || errors {
+        RestoreState::Problems
+    } else if changed(project) {
+        RestoreState::Outdated
+    } else {
+        RestoreState::Ready
+    };
+    check
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +324,43 @@ mod tests {
         assert_eq!(packages[0].downloads_display(), "6.5B");
         assert_eq!(packages[1].downloads_display(), "1.2K");
         assert_eq!(url_encode("entity framework+core"), "entity%20framework%2Bcore");
+    }
+
+    #[test]
+    fn restores_are_checked_against_the_packages_folder() {
+        let dir = std::env::temp_dir().join(format!("nextide-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let packages = dir.join("packages");
+        let project = dir.join("App").join("App.csproj");
+        std::fs::create_dir_all(project.parent().unwrap().join("obj")).unwrap();
+        std::fs::write(&project, "<Project Sdk=\"Microsoft.NET.Sdk\" />").unwrap();
+        assert_eq!(check_restore(&project, &packages).state, RestoreState::NotRestored);
+
+        std::fs::create_dir_all(packages.join("serilog/4.0.0")).unwrap();
+        std::fs::write(packages.join("serilog/4.0.0/.nupkg.metadata"), "{}").unwrap();
+        let assets = serde_json::json!({
+            "packageFolders": { (packages.to_string_lossy().to_string()): {} },
+            "libraries": {
+                "Serilog/4.0.0": { "type": "package", "path": "serilog/4.0.0" },
+                "Newtonsoft.Json/13.0.3": { "type": "package", "path": "newtonsoft.json/13.0.3" },
+                "Lib/1.0.0": { "type": "project", "path": "../Lib/Lib.csproj" },
+            },
+            "logs": [{ "code": "NU1603", "level": "Warning", "message": "Approximate best match" }],
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(project.parent().unwrap().join("obj/project.assets.json"), assets.to_string()).unwrap();
+        let check = check_restore(&project, &packages);
+        assert_eq!((check.state, check.packages, check.missing.clone()), (RestoreState::Problems, 2, vec!["Newtonsoft.Json 13.0.3".to_string()]));
+        assert_eq!(check.messages, vec!["Warning NU1603: Approximate best match".to_string()]);
+        assert!(check.other_folder.is_none());
+
+        std::fs::create_dir_all(packages.join("newtonsoft.json/13.0.3")).unwrap();
+        assert_eq!(check_restore(&project, &packages).missing.len(), 1, "a folder being extracted is not ready");
+        std::fs::write(packages.join("newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg.sha512"), "x").unwrap();
+        let ready = check_restore(&project, &packages);
+        assert_eq!(ready.state, RestoreState::Ready);
+        assert_eq!(ready.summary(), "2 packages ready");
+        assert!(check_restore(&project, &dir.join("elsewhere")).other_folder.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

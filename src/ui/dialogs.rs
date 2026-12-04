@@ -845,6 +845,20 @@ impl App {
                 self.db.set_setting(keys::INLAY_HINTS, &inlay.to_bits().to_string());
                 self.inlay_options_changed();
             }
+
+            // Dependencies of the projects.
+            ui.add_space(14.0);
+            widgets::text(ui, "Dependencies", egui::FontId::new(14.0, super::theme::medium()), c.primary);
+            ui.add(egui::Label::new(egui::RichText::new("NuGet packages, npm modules and Python environments of the projects. They can always be installed from a project's right-click menu or the NuGet window (Check).").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add_space(8.0);
+            let mut auto = self.db.setting_bool(keys::AUTO_RESTORE, true);
+            let was = auto;
+            setting_row(ui, "Install dependencies on first opening", "The first time a solution is opened, its packages are checked and installed when some are missing (dotnet restore, npm install, Python virtual environment).", &mut |ui| {
+                widgets::switch(ui, th, &mut auto);
+            });
+            if auto != was {
+                self.db.set_setting_bool(keys::AUTO_RESTORE, auto);
+            }
             ui.add_space(4.0);
         }
         if page == SettingsTab::Keyboard {

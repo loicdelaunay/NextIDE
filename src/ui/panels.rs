@@ -228,6 +228,8 @@ impl App {
             }
             DragOut(path) => self.drag_out(vec![path]),
             OpenAt(path, line, column, length) => self.open_at(&path, line, column, length),
+            Build(project) => self.build_project(crate::core::build::BuildAction::Build, project),
+            InstallDependencies(project) => self.build_project(crate::core::build::BuildAction::Restore, project),
             RunTests(None) => self.run_tests(vec![]),
             RunTests(Some(project)) => {
                 let ids: Vec<String> = self.tests.cases.iter().filter(|c| c.project == project).map(|c| c.id.clone()).collect();
@@ -412,9 +414,17 @@ impl App {
                 (NuGetView::Installed, icons::INVENTORY_2, "Installed", Some((project.packages.len(), c.on_surface_variant))),
                 (NuGetView::Updates, icons::UPGRADE, "Updates", (!updates.is_empty()).then_some((updates.len(), c.tertiary))),
                 (NuGetView::Browse, icons::SEARCH, "Browse", None),
+                (NuGetView::Check, icons::FACT_CHECK, "Check", {
+                    let problems = self.nuget.checks.iter().filter(|c| c.state != crate::core::nuget::RestoreState::Ready).count();
+                    (problems > 0).then_some((problems, c.error))
+                }),
             ];
+            // Icons only when the window is too narrow for the four titles.
+            let compact = ui.available_width() < 470.0;
             for (view, glyph, title, badge) in views {
-                if widgets::tab(ui, &th, Some(glyph), title, badge, self.nuget.view == view).clicked() {
+                let selected = self.nuget.view == view;
+                let shown = if compact && !selected { "" } else { title };
+                if widgets::tab(ui, &th, Some(glyph), shown, badge, selected).on_hover_text(title).clicked() {
                     self.nuget.view = view;
                 }
             }
@@ -432,9 +442,102 @@ impl App {
         let mut add: Option<(String, String)> = None;
         let mut remove: Option<String> = None;
         let mut update: Vec<(String, String)> = Vec::new();
+        let mut restore: Option<Option<PathBuf>> = None;
+        let mut recheck_restore = false;
         let open_page = |ui: &Ui, id: &str| ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://www.nuget.org/packages/{id}")));
 
         match self.nuget.view {
+            NuGetView::Check => {
+                use crate::core::nuget::RestoreState;
+                let checks = self.nuget.checks.clone();
+                let not_ready = checks.iter().filter(|c| c.state != RestoreState::Ready).count();
+                let summary = if self.nuget.checking && checks.is_empty() {
+                    "Checking the packages of every project…".to_string()
+                } else if checks.is_empty() {
+                    "No .NET project in this solution.".to_string()
+                } else if not_ready == 0 {
+                    format!("Every project is restored: its packages are downloaded and ready ({}).", checks.len())
+                } else {
+                    format!("{not_ready} of {} projects need their dependencies installed.", checks.len())
+                };
+                let wrapped = |ui: &mut Ui, indent: f32, text: String, font: egui::FontId, color: egui::Color32| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent);
+                        ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 10.0).max(60.0));
+                            ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).wrap());
+                        });
+                    });
+                };
+                wrapped(ui, 12.0, summary, widgets::small(), if not_ready > 0 { c.error } else { c.on_surface_variant });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.add_enabled_ui(self.build_cancel.is_none(), |ui| {
+                        if widgets::button(ui, &th, if not_ready > 0 { Btn::Filled } else { Btn::Tonal }, Some(icons::DOWNLOAD), "Install dependencies").on_hover_text("Restore every project (dotnet restore, npm install…)").clicked() {
+                            restore = Some(None);
+                        }
+                    });
+                    if widgets::icon_button(ui, &th, icons::REFRESH, "Check again").clicked() {
+                        recheck_restore = true;
+                    }
+                    if widgets::icon_button(ui, &th, icons::FOLDER_OPEN, "Show the packages folder").clicked() {
+                        let _ = crate::core::media::reveal(&self.paths.nuget_packages);
+                    }
+                });
+                // Where the packages and NuGet caches are: all in the workspace folder.
+                let root = self.paths.root.clone();
+                let short = |p: &Path| p.strip_prefix(&root).map(|r| format!("workspace/{}", r.to_string_lossy().replace('\\', "/"))).unwrap_or_else(|_| p.to_string_lossy().to_string());
+                wrapped(ui, 12.0, format!("Packages: {}", short(&self.paths.nuget_packages)), widgets::small(), c.outline);
+                wrapped(ui, 12.0, format!("Caches: {}, {}, {}", short(&self.paths.nuget_http_cache), short(&self.paths.nuget_plugins_cache), short(&self.paths.nuget_scratch)), widgets::small(), c.outline);
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().id_salt("nuget-check").auto_shrink([false, false]).show(ui, |ui| {
+                    for check in &checks {
+                        let (glyph, color) = match check.state {
+                            RestoreState::Ready => (icons::CHECK_CIRCLE, c.success),
+                            RestoreState::NotRestored | RestoreState::Outdated => (icons::WARNING, c.warning),
+                            RestoreState::Problems => (icons::ERROR, c.error),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            widgets::icon(ui, glyph, 18.0, color);
+                            ui.vertical(|ui| {
+                                widgets::text(ui, &check.name, widgets::label(), c.on_surface);
+                                widgets::text(ui, check.summary(), widgets::small(), c.on_surface_variant);
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(8.0);
+                                ui.add_enabled_ui(self.build_cancel.is_none(), |ui| {
+                                    if widgets::icon_button(ui, &th, icons::DOWNLOAD, &format!("Install the dependencies of {}", check.name)).clicked() {
+                                        restore = Some(Some(check.project.clone()));
+                                    }
+                                });
+                            });
+                        });
+                        // What is wrong, under the project.
+                        let mut details: Vec<(String, egui::Color32)> = Vec::new();
+                        if let Some(folder) = &check.other_folder {
+                            details.push((format!("Restored by another tool into {}: install again to use the workspace folder.", folder.display()), c.warning));
+                        }
+                        for missing in check.missing.iter().take(8) {
+                            details.push((format!("Missing: {missing}"), c.error));
+                        }
+                        if check.missing.len() > 8 {
+                            details.push((format!("… and {} more", check.missing.len() - 8), c.error));
+                        }
+                        for message in check.messages.iter().take(5) {
+                            let error = message.to_ascii_lowercase().starts_with("error");
+                            details.push((message.clone(), if error { c.error } else { c.warning }));
+                        }
+                        for (text, color) in details {
+                            let text = if text.chars().count() > 220 { format!("{}…", text.chars().take(220).collect::<String>()) } else { text };
+                            wrapped(ui, 42.0, text, widgets::small(), color);
+                        }
+                        ui.add_space(6.0);
+                    }
+                    ui.add_space(12.0);
+                });
+            }
             NuGetView::Installed => {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 egui::ScrollArea::vertical().id_salt("nuget-installed").auto_shrink([false, false]).show(ui, |ui| {
@@ -623,6 +726,12 @@ impl App {
         }
         if !update.is_empty() {
             self.update_packages(project.path.clone(), update);
+        }
+        if let Some(target) = restore {
+            self.build_project(crate::core::build::BuildAction::Restore, target);
+        }
+        if recheck_restore {
+            self.check_restores(false);
         }
     }
 

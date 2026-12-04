@@ -355,6 +355,10 @@ pub mod keys {
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";
     pub const THEME_PRESET: &str = "ui.theme.preset";
     pub const COMPLETION_SMART: &str = "editor.completion.smart";
+    /// Install the dependencies of a solution (restore) the first time it is opened.
+    pub const AUTO_RESTORE: &str = "build.autoRestore";
+    /// Prefix of the per-solution flag "its dependencies were installed once".
+    pub const RESTORED_PREFIX: &str = "build.restored:";
     pub const UI_FONT: &str = "ui.font";
     pub const EDITOR_FONT: &str = "editor.font";
     pub const TEXT_RENDERING: &str = "text.rendering";

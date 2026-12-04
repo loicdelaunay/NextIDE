@@ -34,6 +34,10 @@ pub enum ExplorerAction {
     RunTests(Option<PathBuf>),
     /// A member shown under its file: 1-based line, 0-based column, length of the name.
     OpenAt(PathBuf, usize, usize, usize),
+    /// Build a project (its file) or, `None`, the whole solution.
+    Build(Option<PathBuf>),
+    /// Install the dependencies (restore) of a project or of the whole solution.
+    InstallDependencies(Option<PathBuf>),
 }
 
 /// The explorer's options, as in Rider (its ⋮ menu).
@@ -507,6 +511,13 @@ impl Explorer {
                     match row.kind {
                         RowKind::Project(_) => {
                             ui.separator();
+                            if item(ui, icons::CONSTRUCTION, "Build") {
+                                actions.push(ExplorerAction::Build(Some(row.path.clone())));
+                            }
+                            if item(ui, icons::DOWNLOAD, "Install dependencies (restore)") {
+                                actions.push(ExplorerAction::InstallDependencies(Some(row.path.clone())));
+                            }
+                            ui.separator();
                             if item(ui, icons::PLAY_ARROW, "Set as startup project") {
                                 actions.push(ExplorerAction::SetStartup(row.path.clone()));
                             }
@@ -522,6 +533,15 @@ impl Explorer {
                         }
                         RowKind::Solution | RowKind::VirtualFolder => {
                             ui.separator();
+                            if matches!(row.kind, RowKind::Solution) {
+                                if item(ui, icons::CONSTRUCTION, "Build solution") {
+                                    actions.push(ExplorerAction::Build(None));
+                                }
+                                if item(ui, icons::DOWNLOAD, "Install dependencies of all projects") {
+                                    actions.push(ExplorerAction::InstallDependencies(None));
+                                }
+                                ui.separator();
+                            }
                             if item(ui, icons::ADD, "Add new project…") {
                                 actions.push(ExplorerAction::NewProject);
                             }
