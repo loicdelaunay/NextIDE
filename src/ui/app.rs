@@ -362,6 +362,8 @@ pub struct App {
     pub(super) build_cancel: Option<CancelToken>,
     /// The project a build is limited to (its context menu), while it starts.
     pub(super) build_scope: Option<PathBuf>,
+    /// Rider's advanced build options for the next build only.
+    pub(super) build_options: crate::core::build::BuildOptions,
     pub(super) run_cancel: Option<CancelToken>,
     pub(super) configuration: String,
     pub(super) startup_project: Option<PathBuf>,
@@ -520,6 +522,7 @@ impl App {
             build_diagnostics: vec![],
             build_cancel: None,
             build_scope: None,
+            build_options: Default::default(),
             run_cancel: None,
             startup_project: None,
             lsp: None,
@@ -866,9 +869,16 @@ impl App {
 
     /// Builds (or restores, cleans…) one project, or the whole solution.
     pub(super) fn build_project(&mut self, action: BuildAction, project: Option<PathBuf>) {
+        self.build_project_with(action, project, build::BuildOptions::default());
+    }
+
+    /// The same with Rider's advanced options: the project only, a forced restore, a detailed log.
+    pub(super) fn build_project_with(&mut self, action: BuildAction, project: Option<PathBuf>, options: build::BuildOptions) {
         self.build_scope = project;
+        self.build_options = options;
         self.build(action);
         self.build_scope = None;
+        self.build_options = build::BuildOptions::default();
     }
 
     pub(super) fn close_solution(&mut self) {
@@ -1168,7 +1178,7 @@ impl App {
             let target = solution.build_target().to_path_buf();
             self.spawn(move |tx, ctx| {
                 let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
-                let result = build::run_build(&env, BuildAction::Restore, &target, "Debug", &CancelToken::new(), move |line, kind| {
+                let result = build::run_build(&env, BuildAction::Restore, &target, "Debug", Default::default(), &CancelToken::new(), move |line, kind| {
                     let _ = line_tx.send(Msg::Output(Log::Tools, line, kind));
                     line_ctx.request_repaint();
                 });
@@ -2113,6 +2123,7 @@ impl App {
         let env = self.env.clone();
         let paths = self.paths.clone();
         let configuration = self.configuration.clone();
+        let options = self.build_options;
         let target = match (&self.build_scope, scope.first()) {
             (Some(_), Some(project)) if project.is_dotnet() => project.path.clone(),
             _ => solution.build_target().to_path_buf(),
@@ -2140,7 +2151,7 @@ impl App {
                 }
             };
             if dotnet {
-                let result = build::run_build(&env, action, &target, &configuration, &cancel, output.clone());
+                let result = build::run_build(&env, action, &target, &configuration, options, &cancel, output.clone());
                 merge(result, &mut combined);
             }
             for project in &native {

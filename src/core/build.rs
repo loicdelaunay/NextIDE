@@ -78,6 +78,8 @@ pub enum BuildAction {
     Restore,
     Test,
     Publish,
+    /// A NuGet package of the project (`dotnet pack`).
+    Pack,
 }
 
 impl BuildAction {
@@ -89,11 +91,29 @@ impl BuildAction {
             Self::Restore => "Restore",
             Self::Test => "Test",
             Self::Publish => "Publish",
+            Self::Pack => "Pack",
         }
     }
 }
 
-pub fn build_arguments(action: BuildAction, target: &Path, configuration: &str) -> Vec<String> {
+/// How a .NET build runs beyond its action: Rider's advanced build actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BuildOptions {
+    /// The project only, not the projects it references.
+    pub no_dependencies: bool,
+    /// The packages are resolved again, even when the last restore succeeded.
+    pub force: bool,
+    /// MSBuild's detailed log.
+    pub detailed: bool,
+}
+
+impl BuildOptions {
+    pub const ONLY_PROJECT: Self = Self { no_dependencies: true, force: false, detailed: false };
+    pub const FORCE: Self = Self { no_dependencies: false, force: true, detailed: false };
+    pub const DETAILED: Self = Self { no_dependencies: false, force: false, detailed: true };
+}
+
+pub fn build_arguments(action: BuildAction, target: &Path, configuration: &str, options: BuildOptions) -> Vec<String> {
     let mut args: Vec<String> = match action {
         BuildAction::Build => vec!["build".into()],
         BuildAction::Rebuild => vec!["build".into(), "--no-incremental".into()],
@@ -101,10 +121,21 @@ pub fn build_arguments(action: BuildAction, target: &Path, configuration: &str) 
         BuildAction::Restore => vec!["restore".into()],
         BuildAction::Test => vec!["test".into()],
         BuildAction::Publish => vec!["publish".into()],
+        BuildAction::Pack => vec!["pack".into()],
     };
     args.push(target.to_string_lossy().to_string());
     if action != BuildAction::Restore {
         args.extend(["-c".to_string(), configuration.to_string()]);
+    }
+    if options.no_dependencies {
+        // `dotnet clean` has no such switch: MSBuild then leaves the referenced projects alone.
+        args.push(if action == BuildAction::Clean { "-p:BuildProjectReferences=false" } else { "--no-dependencies" }.into());
+    }
+    if options.force && matches!(action, BuildAction::Restore | BuildAction::Build | BuildAction::Rebuild) {
+        args.push("--force".into());
+    }
+    if options.detailed {
+        args.push("-v:detailed".into());
     }
     // Stable, parseable output: no live terminal logger, one diagnostic per line, full paths.
     args.extend(["-nologo", "-tl:off", "-clp:NoSummary", "-p:GenerateFullPaths=true"].map(String::from));
@@ -145,11 +176,12 @@ pub fn run_build(
     action: BuildAction,
     target: &Path,
     configuration: &str,
+    options: BuildOptions,
     cancel: &CancelToken,
     output: impl Fn(String, OutputKind) + Send + Sync + 'static,
 ) -> Res<BuildResult> {
     let started = std::time::Instant::now();
-    let args = build_arguments(action, target, configuration);
+    let args = build_arguments(action, target, configuration, options);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let cwd = if target.is_dir() { Some(target) } else { target.parent() };
     let spec = env.dotnet(&arg_refs, cwd)?;
@@ -344,11 +376,11 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
     match toolchain {
         Toolchain::Rust => {
             let mut build = step("cargo", &["build", "--message-format=short"]);
-            if release || action == BuildAction::Publish {
+            if release || matches!(action, BuildAction::Publish | BuildAction::Pack) {
                 build.args.push("--release".into());
             }
             match action {
-                BuildAction::Build | BuildAction::Publish => vec![build],
+                BuildAction::Build | BuildAction::Publish | BuildAction::Pack => vec![build],
                 BuildAction::Rebuild => vec![step("cargo", &["clean"]), build],
                 BuildAction::Clean => vec![step("cargo", &["clean"])],
                 BuildAction::Restore => vec![step("cargo", &["fetch"])],
@@ -367,7 +399,7 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
             BuildAction::Clean => vec![step("go", &["clean", "-cache"])],
             BuildAction::Restore => vec![step("go", &["mod", "download"])],
             BuildAction::Test => vec![step("go", &["test", "./..."])],
-            BuildAction::Publish => vec![step("go", &["build", "-trimpath", "-ldflags=-s -w", "-o", "bin/", "./..."])],
+            BuildAction::Publish | BuildAction::Pack => vec![step("go", &["build", "-trimpath", "-ldflags=-s -w", "-o", "bin/", "./..."])],
         },
         Toolchain::Node => {
             let scripts = package_scripts(project);
@@ -377,7 +409,7 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
             let mut steps: Vec<Step> = Vec::new();
             match action {
                 BuildAction::Restore => steps.push(install),
-                BuildAction::Build | BuildAction::Rebuild | BuildAction::Publish => {
+                BuildAction::Build | BuildAction::Rebuild | BuildAction::Publish | BuildAction::Pack => {
                     if needs_install || action == BuildAction::Rebuild {
                         steps.push(install);
                     }
@@ -437,11 +469,11 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
                 BuildAction::Clean => vec![step(&python, &["-c", PYCACHE_CLEAN])],
                 BuildAction::Test if uses_pytest(project) => vec![step(&python, &["-m", "pytest", "-q"])],
                 BuildAction::Test => vec![step(&python, &["-m", "unittest", "discover", "-v"])],
-                BuildAction::Publish => vec![step(&python, &["-m", "pip", "wheel", ".", "--no-deps", "-w", "dist"])],
+                BuildAction::Publish | BuildAction::Pack => vec![step(&python, &["-m", "pip", "wheel", ".", "--no-deps", "-w", "dist"])],
             }
         }
         Toolchain::Cpp => {
-            let config = if release || action == BuildAction::Publish { "Release" } else { "Debug" };
+            let config = if release || matches!(action, BuildAction::Publish | BuildAction::Pack) { "Release" } else { "Debug" };
             let configure_type = format!("-DCMAKE_BUILD_TYPE={config}");
             let configure = step("cmake", &["-S", ".", "-B", "build", &configure_type, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
             let configured = project.dir().join("build").join("CMakeCache.txt").is_file();
@@ -451,7 +483,7 @@ pub fn native_steps(project: &Project, action: BuildAction, configuration: &str)
                 steps.push(configure);
             }
             match action {
-                BuildAction::Build | BuildAction::Publish => steps.push(build),
+                BuildAction::Build | BuildAction::Publish | BuildAction::Pack => steps.push(build),
                 BuildAction::Rebuild => steps.push(step("cmake", &["--build", "build", "--config", config, "--clean-first"])),
                 BuildAction::Clean => {
                     if configured {
@@ -667,9 +699,24 @@ mod tests {
 
     #[test]
     fn build_command_lines_are_parseable_by_design() {
-        let args = build_arguments(BuildAction::Rebuild, Path::new("/s/Demo.sln"), "Release");
+        let args = build_arguments(BuildAction::Rebuild, Path::new("/s/Demo.sln"), "Release", BuildOptions::default());
         assert_eq!(args, ["build", "--no-incremental", "/s/Demo.sln", "-c", "Release", "-nologo", "-tl:off", "-clp:NoSummary", "-p:GenerateFullPaths=true"]);
-        assert!(!build_arguments(BuildAction::Restore, Path::new("/s"), "Debug").contains(&"-c".to_string()));
+        assert!(!build_arguments(BuildAction::Restore, Path::new("/s"), "Debug", BuildOptions::default()).contains(&"-c".to_string()));
+    }
+
+    #[test]
+    fn advanced_build_actions() {
+        let project = Path::new("/s/App/App.csproj");
+        let has = |args: &[String], wanted: &str| args.iter().any(|a| a == wanted);
+        let only = build_arguments(BuildAction::Rebuild, project, "Debug", BuildOptions::ONLY_PROJECT);
+        assert!(has(&only, "--no-dependencies") && has(&only, "--no-incremental"));
+        let clean = build_arguments(BuildAction::Clean, project, "Debug", BuildOptions::ONLY_PROJECT);
+        assert!(has(&clean, "-p:BuildProjectReferences=false") && !has(&clean, "--no-dependencies"));
+        assert!(has(&build_arguments(BuildAction::Restore, project, "Debug", BuildOptions::FORCE), "--force"));
+        assert!(!has(&build_arguments(BuildAction::Clean, project, "Debug", BuildOptions::FORCE), "--force"));
+        assert!(has(&build_arguments(BuildAction::Build, project, "Debug", BuildOptions::DETAILED), "-v:detailed"));
+        let pack = build_arguments(BuildAction::Pack, project, "Release", BuildOptions::default());
+        assert_eq!(&pack[..4], ["pack", "/s/App/App.csproj", "-c", "Release"]);
     }
     #[test]
     fn compiler_diagnostics_are_parsed() {

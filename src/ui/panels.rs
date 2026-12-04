@@ -255,7 +255,7 @@ impl App {
             }
             DragOut(path) => self.drag_out(vec![path]),
             OpenAt(path, line, column, length) => self.open_at(&path, line, column, length),
-            Build(project) => self.build_project(crate::core::build::BuildAction::Build, project),
+            Build { project, action, options } => self.build_project_with(action, project, options),
             InstallDependencies(project) => self.build_project(crate::core::build::BuildAction::Restore, project),
             Preview(path) => self.open_preview(&path),
             ManageReferences(path) => {

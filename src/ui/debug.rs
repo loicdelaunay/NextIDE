@@ -122,7 +122,7 @@ impl App {
         let configuration = self.configuration.clone();
         self.spawn(move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
-            let result = build::run_build(&env, BuildAction::Build, &project.path, &configuration, &cancel, move |line, kind| {
+            let result = build::run_build(&env, BuildAction::Build, &project.path, &configuration, Default::default(), &cancel, move |line, kind| {
                 let _ = line_tx.send(Msg::Output(Log::Build, line, kind));
                 line_ctx.request_repaint();
             });

@@ -3,6 +3,7 @@
 use super::icons;
 use super::theme::Theme;
 use super::widgets;
+use crate::core::build::{BuildAction, BuildOptions};
 use crate::core::paths::is_ignored_dir;
 use crate::core::project::{Project, ProjectKind, Solution, SolutionSource};
 use crate::core::syntax::{Language, Symbol, SymbolKind};
@@ -34,8 +35,8 @@ pub enum ExplorerAction {
     RunTests(Option<PathBuf>),
     /// A member shown under its file: 1-based line, 0-based column, length of the name.
     OpenAt(PathBuf, usize, usize, usize),
-    /// Build a project (its file) or, `None`, the whole solution.
-    Build(Option<PathBuf>),
+    /// Build (rebuild, clean, pack…) a project (its file) or, `None`, the whole solution.
+    Build { project: Option<PathBuf>, action: BuildAction, options: BuildOptions },
     /// Install the dependencies (restore) of a project or of the whole solution.
     InstallDependencies(Option<PathBuf>),
     /// A web page in the browser, reloading as it is edited.
@@ -515,8 +516,48 @@ impl Explorer {
                     match row.kind {
                         RowKind::Project(_) => {
                             ui.separator();
-                            if item(ui, icons::CONSTRUCTION, "Build") {
-                                actions.push(ExplorerAction::Build(Some(row.path.clone())));
+                            let mut build: Option<(BuildAction, BuildOptions)> = None;
+                            for (glyph, text, action) in [
+                                (icons::CONSTRUCTION, "Build", BuildAction::Build),
+                                (icons::REFRESH, "Rebuild", BuildAction::Rebuild),
+                                (icons::CLEANING_SERVICES, "Clean", BuildAction::Clean),
+                            ] {
+                                if item(ui, glyph, text) {
+                                    build = Some((action, BuildOptions::default()));
+                                }
+                            }
+                            // Rider's advanced build actions.
+                            if project.is_some_and(|p| p.is_dotnet()) {
+                                let icon = egui::RichText::new(icons::TUNE).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
+                                ui.menu_button((icon, egui::RichText::new("Advanced build").font(widgets::body())), |ui| {
+                                    ui.set_min_width(300.0);
+                                    for (glyph, text, action, options) in [
+                                        (icons::CONSTRUCTION, "Build only this project", BuildAction::Build, BuildOptions::ONLY_PROJECT),
+                                        (icons::REFRESH, "Rebuild only this project", BuildAction::Rebuild, BuildOptions::ONLY_PROJECT),
+                                        (icons::CLEANING_SERVICES, "Clean only this project", BuildAction::Clean, BuildOptions::ONLY_PROJECT),
+                                    ] {
+                                        if item(ui, glyph, text) {
+                                            build = Some((action, options));
+                                        }
+                                    }
+                                    ui.separator();
+                                    if item(ui, icons::SUBJECT, "Build with a detailed log") {
+                                        build = Some((BuildAction::Build, BuildOptions::DETAILED));
+                                    }
+                                    if item(ui, icons::SYNC, "Restore again (force)") {
+                                        build = Some((BuildAction::Restore, BuildOptions::FORCE));
+                                    }
+                                    ui.separator();
+                                    if item(ui, icons::INVENTORY_2, "Pack (NuGet package)") {
+                                        build = Some((BuildAction::Pack, BuildOptions::default()));
+                                    }
+                                    if item(ui, icons::ROCKET_LAUNCH, "Publish") {
+                                        build = Some((BuildAction::Publish, BuildOptions::default()));
+                                    }
+                                });
+                            }
+                            if let Some((action, options)) = build {
+                                actions.push(ExplorerAction::Build { project: Some(row.path.clone()), action, options });
                             }
                             if item(ui, icons::DOWNLOAD, "Install dependencies (restore)") {
                                 actions.push(ExplorerAction::InstallDependencies(Some(row.path.clone())));
@@ -549,8 +590,14 @@ impl Explorer {
                                 }
                             }
                             if matches!(row.kind, RowKind::Solution) {
-                                if item(ui, icons::CONSTRUCTION, "Build solution") {
-                                    actions.push(ExplorerAction::Build(None));
+                                for (glyph, text, action) in [
+                                    (icons::CONSTRUCTION, "Build solution", BuildAction::Build),
+                                    (icons::REFRESH, "Rebuild solution", BuildAction::Rebuild),
+                                    (icons::CLEANING_SERVICES, "Clean solution", BuildAction::Clean),
+                                ] {
+                                    if item(ui, glyph, text) {
+                                        actions.push(ExplorerAction::Build { project: None, action, options: BuildOptions::default() });
+                                    }
                                 }
                                 if item(ui, icons::DOWNLOAD, "Install dependencies of all projects") {
                                     actions.push(ExplorerAction::InstallDependencies(None));
