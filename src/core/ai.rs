@@ -877,7 +877,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let model = dir.file("model.gguf", "weights");
-        let mut local = LocalServer::start(&server, &model, &dir.0.join("server.log"), Duration::from_secs(15)).unwrap();
+        let mut local = LocalServer::start(&server, &model, &dir.0.join("server.log"), Duration::from_secs(15), false).unwrap();
         assert!(local.is_running());
         let config = AiConfig { base_url: local.base_url(), api_key: String::new(), model: "local".into(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 32 };
         let request = InlineRequest { file_name: "A.cs".into(), language: "C#".into(), prefix: "var total = ".into(), suffix: String::new() };
@@ -893,7 +893,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let error = LocalServer::start(&broken, &model, &dir.0.join("broken.log"), Duration::from_secs(5)).err().unwrap();
+        let error = LocalServer::start(&broken, &model, &dir.0.join("broken.log"), Duration::from_secs(5), false).err().unwrap();
         assert!(error.contains("unknown model format"), "{error}");
     }
 }
