@@ -473,6 +473,8 @@ impl App {
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
         super::editor::MINIMAP.store(db.setting_bool(keys::EDITOR_MINIMAP, true), std::sync::atomic::Ordering::Relaxed);
+        let opacity = db.setting(keys::EDITOR_MINIMAP_OPACITY).and_then(|v| v.parse::<u8>().ok()).unwrap_or(super::editor::DEFAULT_MINIMAP_OPACITY);
+        super::editor::MINIMAP_OPACITY.store(opacity.clamp(10, 100), std::sync::atomic::Ordering::Relaxed);
         super::widgets::DENSITY.store(db.setting(keys::UI_DENSITY).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2), std::sync::atomic::Ordering::Relaxed);
         let inlay = db.setting(keys::INLAY_HINTS).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::inlay::InlayOptions::ALL_ON.to_bits());
         super::editor::INLAY_HINTS.store(inlay, std::sync::atomic::Ordering::Relaxed);

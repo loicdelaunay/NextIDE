@@ -196,6 +196,9 @@ pub static CODE_VISION: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 /// The minimap at the right of the code (Settings > Editor).
 pub static MINIMAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// How opaque the minimap is, in percent: it lies over the code, which shows through it.
+pub static MINIMAP_OPACITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(DEFAULT_MINIMAP_OPACITY);
+pub const DEFAULT_MINIMAP_OPACITY: u8 = 80;
 
 /// Source name of the parser's syntax errors in data files.
 const LOCAL_SYNTAX: &str = "nextide-syntax";
@@ -1701,11 +1704,11 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let editor_id = editor_id(&doc.path);
     let widest = doc.widest_line();
 
-    // The editor sits on its card, which is already painted; the minimap takes its right edge.
+    // The editor sits on its card, which is already painted; the minimap lies over its right
+    // edge (the lines end with room enough to scroll them out from under it).
     let available = ui.available_rect_before_wrap();
     let minimap = MINIMAP.load(std::sync::atomic::Ordering::Relaxed) && available.width() > 420.0;
-    let map_width = if minimap { 100.0 } else { 0.0 };
-    let editor_rect = Rect::from_min_max(available.min, pos2(available.right() - map_width, available.bottom()));
+    let editor_rect = available;
 
     // Ctrl + mouse wheel over the code: larger or smaller text, as in Rider.
     let step = widgets::ctrl_wheel_step(ui);
@@ -2419,7 +2422,10 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         }
     })).inner;
     if minimap {
-        let map = Rect::from_min_max(pos2(editor_rect.right(), available.top()), available.max);
+        // Left of the vertical scroll bar, which floats over the code too.
+        let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_outer_margin;
+        let right = available.right() - bar;
+        let map = Rect::from_min_max(pos2(right - MINIMAP_WIDTH, available.top()), pos2(right, available.bottom()));
         minimap_view(ui, th, doc, map, &scroll, row_height, &map_lens_lines, lens_height, editor_id);
     }
 
@@ -2495,9 +2501,11 @@ fn context_actions(doc: &Doc) -> Vec<crate::core::lsp::CodeAction> {
     fixes
 }
 
+const MINIMAP_WIDTH: f32 = 100.0;
+
 /// The minimap: the whole file in small (2 px a line, a pixel a character), the part on screen
 /// framed, the problems marked at its edge. A click or a drag scrolls the code there. Files
-/// taller than it scroll with the view.
+/// taller than it scroll with the view. It lies over the code, as opaque as the setting says.
 #[allow(clippy::too_many_arguments)]
 fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui::scroll_area::ScrollAreaOutput<()>, row_height: f32, lens_lines: &[usize], lens_height: f32, editor_id: Id) {
     let c = th.c;
@@ -2523,7 +2531,11 @@ fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui
 
     let response = ui.interact(map, editor_id.with("minimap"), Sense::click_and_drag());
     let painter = ui.painter_at(map);
-    painter.vline(map.left(), map.y_range(), Stroke::new(1.0, Theme::alpha(c.outline_variant, 0.6)));
+    let opacity = MINIMAP_OPACITY.load(std::sync::atomic::Ordering::Relaxed).min(100) as f32 / 100.0;
+    // The code behind shows through; the bars stay readable even when the map is see-through.
+    painter.rect_filled(map, 0.0, Theme::alpha(c.surface, opacity));
+    let bars = 0.7 * (0.45 + 0.55 * opacity);
+    painter.vline(map.left(), map.y_range(), Stroke::new(1.0, Theme::alpha(c.outline_variant, 0.6 * opacity)));
     let top = map.top() + 4.0;
     let left = map.left() + 6.0;
 
@@ -2545,7 +2557,7 @@ fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui
             let index = spans.partition_point(|(range, _)| range.end <= byte);
             let color = spans.get(index).filter(|(range, _)| range.start <= byte).map(|(_, token)| th.syntax(*token)).unwrap_or(c.on_surface);
             let width = (to_column.min(max_columns) - from.0) as f32;
-            painter.rect_filled(Rect::from_min_size(pos2(left + from.0 as f32, y), vec2(width, line_h - 0.6)), 0.0, Theme::alpha(color, 0.7));
+            painter.rect_filled(Rect::from_min_size(pos2(left + from.0 as f32, y), vec2(width, line_h - 0.6)), 0.0, Theme::alpha(color, bars));
         };
         for (byte, ch) in text.char_indices() {
             if ch.is_whitespace() {

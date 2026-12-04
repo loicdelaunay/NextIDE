@@ -849,12 +849,24 @@ impl App {
         }
         let mut minimap = super::editor::MINIMAP.load(std::sync::atomic::Ordering::Relaxed);
         let before = minimap;
-        setting_row(ui, "Minimap", "The whole file in small at the right of the code, the part on screen framed and the problems marked; click or drag it to move.", &mut |ui| {
+        setting_row(ui, "Minimap", "The whole file in small over the right edge of the code, the part on screen framed and the problems marked; click or drag it to move.", &mut |ui| {
             widgets::switch(ui, th, &mut minimap);
         });
         if minimap != before {
             self.db.set_setting_bool(keys::EDITOR_MINIMAP, minimap);
             super::editor::MINIMAP.store(minimap, std::sync::atomic::Ordering::Relaxed);
+        }
+        if minimap {
+            let saved = super::editor::MINIMAP_OPACITY.load(std::sync::atomic::Ordering::Relaxed);
+            let mut opacity = saved as f32;
+            setting_row(ui, "Minimap opacity", "Lower it to see the code behind the minimap.", &mut |ui| {
+                ui.add(egui::Slider::new(&mut opacity, 10.0..=100.0).step_by(5.0).suffix(" %"));
+            });
+            let value = opacity.round().clamp(10.0, 100.0) as u8;
+            if value != saved {
+                self.db.set_setting(keys::EDITOR_MINIMAP_OPACITY, &value.to_string());
+                super::editor::MINIMAP_OPACITY.store(value, std::sync::atomic::Ordering::Relaxed);
+            }
         }
 
         // Documentation on hover, as in Rider: on/off and how long the pointer must rest.

@@ -369,6 +369,8 @@ pub mod keys {
     pub const EDITOR_CODE_VISION: &str = "editor.codeVision";
     /// The minimap at the right of the code.
     pub const EDITOR_MINIMAP: &str = "editor.minimap";
+    /// How opaque the minimap is over the code, in percent.
+    pub const EDITOR_MINIMAP_OPACITY: &str = "editor.minimapOpacity";
     /// Font size of the Build, Run and Tools logs (Ctrl + mouse wheel).
     pub const LOG_FONT_SIZE: &str = "ui.log.fontSize";
     /// What follows an accepted completion: bits of `completion::Options`.
