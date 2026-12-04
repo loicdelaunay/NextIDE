@@ -26,6 +26,8 @@ pub struct UsagesPopup {
     /// Pass in which the popup opened: the click that opened it does not close it.
     opened_pass: u64,
     rect: Option<Rect>,
+    /// Lines of the files shown in the preview, read once.
+    files: std::collections::HashMap<std::path::PathBuf, std::sync::Arc<Vec<String>>>,
 }
 
 impl App {
@@ -42,7 +44,7 @@ impl App {
             _ => {
                 let anchor = anchor.or_else(|| self.caret_anchor()).or_else(|| self.ctx.pointer_latest_pos()).unwrap_or(pos2(200.0, 200.0));
                 let opened_pass = self.ctx.cumulative_pass_nr();
-                self.usages_popup = Some(UsagesPopup { title, items, anchor, selected: 0, reveal: true, opened_pass, rect: None });
+                self.usages_popup = Some(UsagesPopup { title, items, anchor, selected: 0, reveal: true, opened_pass, rect: None, files: Default::default() });
             }
         }
     }
@@ -154,6 +156,19 @@ impl App {
         });
         popup.rect = Some(response.response.rect);
 
+        // The code around the selected usage (hovered or chosen with the keys), beside the list.
+        if let Some(usage) = popup.items.get(popup.selected).cloned() {
+            let open = self.docs.iter().find(|d| crate::core::paths::same_path(&d.path, &usage.path)).map(|d| d.buffer.text());
+            let popup = self.usages_popup.as_mut().expect("shown above");
+            let lines = popup
+                .files
+                .entry(usage.path.clone())
+                .or_insert_with(|| std::sync::Arc::new(open.or_else(|| std::fs::read_to_string(&usage.path).ok()).unwrap_or_default().lines().map(String::from).collect()))
+                .clone();
+            show_context(ui.ctx(), th, response.response.rect, &usage, &lines, root.as_deref());
+        }
+        let Some(popup) = self.usages_popup.as_mut() else { return };
+
         // A click elsewhere closes the popup (not the click that opened it).
         let clicked_outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !response.response.rect.contains(p)));
         if action.is_none() && clicked_outside && ui.ctx().cumulative_pass_nr() > popup.opened_pass + 1 {
@@ -171,6 +186,88 @@ impl App {
             None => {}
         }
     }
+}
+
+/// Lines around a usage, coloured like the code, the usage's line marked and its match
+/// emphasised: beside the list (right, or left when there is no room).
+fn show_context(ctx: &egui::Context, th: &Theme, list: Rect, usage: &Usage, lines: &[String], root: Option<&Path>) {
+    let c = th.c;
+    if lines.is_empty() || usage.line == 0 {
+        return;
+    }
+    let screen = ctx.content_rect();
+    // Beside the list where there is room (right first), else under it.
+    let (room_right, room_left) = (screen.right() - list.right() - 16.0, list.left() - screen.left() - 16.0);
+    let (x, y, width) = if room_right >= 360.0 {
+        (list.right() + 8.0, list.top(), room_right.min(600.0))
+    } else if room_left >= 360.0 {
+        let width = room_left.min(600.0);
+        (list.left() - 8.0 - width, list.top(), width)
+    } else {
+        (list.left(), list.bottom() + 8.0, list.width().min(700.0))
+    };
+    let center = usage.line - 1;
+    let first = center.saturating_sub(6);
+    let last = (center + 7).min(lines.len());
+    // The snippet coloured at once (constructs over several lines stay right).
+    let snippet: String = lines[first..last].iter().map(|l| l.replace('\t', "    ")).collect::<Vec<_>>().join("\n");
+    let language = crate::core::syntax::Language::from_path(&usage.path);
+    let spans = crate::core::syntax::Syntax::new(language)
+        .map(|mut syntax| {
+            let rope = ropey::Rope::from_str(&snippet);
+            syntax.reparse(&rope);
+            syntax.highlights(&rope, 0..snippet.len())
+        })
+        .unwrap_or_default();
+    let font = widgets::mono(12.5);
+    egui::Area::new(egui::Id::unique("nextide-usage-context")).order(egui::Order::Foreground).fixed_pos(pos2(x, y)).interactable(false).show(ctx, |ui| {
+        widgets::popup_frame(th).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.set_width(width - 20.0);
+            let file = usage.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let folder = usage.path.parent().and_then(|p| root.and_then(|r| p.strip_prefix(r).ok())).map(|p| p.display().to_string()).unwrap_or_default();
+            ui.horizontal(|ui| {
+                super::fileicons::paint(ui.painter(), ui.cursor().left_center() + egui::vec2(8.0, 0.0), 14.0, &usage.path, false);
+                ui.add_space(18.0);
+                widgets::text(ui, format!("{file}:{}", usage.line), widgets::label(), c.on_surface);
+                widgets::text(ui, folder, widgets::small(), c.outline);
+            });
+            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut offset = 0;
+            for (index, text) in snippet.split('\n').enumerate() {
+                let number = first + index + 1;
+                let current = number == usage.line;
+                let mut job = LayoutJob::default();
+                job.append(&format!("{number:>5}  "), 0.0, TextFormat { font_id: font.clone(), color: if current { c.primary } else { c.outline }, ..Default::default() });
+                // The match on the usage's line: its chars (the tabs were widened above).
+                let tabs = lines.get(first + index).map(|l| l.chars().take(usage.column).filter(|c| *c == '\t').count() * 3).unwrap_or(0);
+                let (match_start, match_end) = if current { (usage.column + tabs, usage.column + tabs + usage.length.max(1)) } else { (usize::MAX, usize::MAX) };
+                for (char_index, (byte, ch)) in text.char_indices().enumerate() {
+                    let absolute = offset + byte;
+                    let token = spans.iter().find(|(r, _)| r.start <= absolute && absolute < r.end).map(|(_, t)| *t);
+                    let color = token.map(|t| th.syntax(t)).unwrap_or(c.on_surface);
+                    let emphasised = char_index >= match_start && char_index < match_end;
+                    let format = TextFormat {
+                        font_id: if emphasised { egui::FontId::new(12.5, super::theme::mono_bold()) } else { font.clone() },
+                        color,
+                        background: if emphasised { Theme::alpha(c.primary, 0.25) } else { egui::Color32::TRANSPARENT },
+                        ..Default::default()
+                    };
+                    job.append(&ch.to_string(), 0.0, format);
+                }
+                offset += text.len() + 1;
+                job.wrap.max_width = width - 30.0;
+                job.wrap.max_rows = 1;
+                job.wrap.overflow_character = Some('…');
+                let galley = ui.painter().layout_job(job);
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(width - 20.0, galley.size().y + 3.0), egui::Sense::hover());
+                if current {
+                    ui.painter().rect_filled(rect, 3.0, Theme::alpha(c.primary, 0.10));
+                }
+                ui.painter().galley(pos2(rect.left(), rect.top() + 1.5), galley, c.on_surface);
+            }
+        });
+    });
 }
 
 enum PopupAction {

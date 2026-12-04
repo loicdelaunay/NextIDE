@@ -1416,7 +1416,7 @@ impl App {
             let Some(kind) = self.server_kind(index).filter(|k| self.server_ready(*k)) else { continue };
             self.sync_doc(index);
             let (Some(client), Some(doc)) = (self.client(kind), self.docs.get(index)) else { continue };
-            let id = client.inlay_hints(&doc.path, doc.buffer.line_count());
+            let id = client.inlay_hints(&doc.path, doc.buffer.to_lsp(doc.buffer.len_chars()));
             self.pending.insert((kind, id), Pending::InlayHints { path: doc.path.clone(), version });
             self.docs[index].inlay_requested = Some(version);
         }
@@ -1466,6 +1466,8 @@ impl App {
                     self.lsp_status.clear();
                     for doc in &mut self.docs {
                         doc.diagnostics_pulled_version = None;
+                        // Hints asked while the projects were loading may have come back empty.
+                        doc.inlay_requested = None;
                     }
                 }
                 LspEvent::RefreshDiagnostics => {
@@ -1490,6 +1492,11 @@ impl App {
                 LspEvent::ApplyEdit(edit) => {
                     self.apply_workspace_edit(&edit);
                 }
+                LspEvent::RefreshInlayHints => {
+                    for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+                        doc.inlay_requested = None;
+                    }
+                }
                 LspEvent::Exited => {
                     self.lsp = None;
                     self.lsp_state = LspState::Off("The C# language server stopped. Restart it from the SDK panel.".into());
@@ -1508,7 +1515,15 @@ impl App {
                         Ok(value) => value,
                         Err(error) => {
                             if matches!(pending, Pending::Rename | Pending::Format { .. }) {
-                                self.error(error);
+                                self.error(error.clone());
+                            }
+                            // Inlay hints refused (project still loading…): asked again later.
+                            if let Pending::InlayHints { path, .. } = &pending {
+                                self.tools_log.push((format!("Inlay hints of {}: {error}", path.display()), OutputKind::Warning));
+                                if let Some(index) = self.doc_index(path) {
+                                    self.docs[index].inlay_requested = None;
+                                    self.docs[index].last_edit_time = self.ctx.input(|i| i.time) + 2.0;
+                                }
                             }
                             continue;
                         }

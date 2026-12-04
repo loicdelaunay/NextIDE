@@ -13,6 +13,7 @@ pub mod codescan;
 pub mod dap;
 pub mod db;
 pub mod docs;
+pub mod doccomment;
 pub mod dotnetdocs;
 pub mod editorconfig;
 pub mod fonts;

@@ -577,6 +577,8 @@ pub enum LspEvent {
     Exited,
     /// The server asks the client to apply a `WorkspaceEdit` (after a command).
     ApplyEdit(Value),
+    /// The server's inlay hints changed (options, projects loaded): ask for them again.
+    RefreshInlayHints,
 }
 
 struct Shared {
@@ -688,6 +690,7 @@ impl LspClient {
                         "applyEdit": true,
                         "workspaceEdit": { "documentChanges": true },
                         "diagnostics": { "refreshSupport": true },
+                        "inlayHint": { "refreshSupport": true },
                     },
                     "textDocument": {
                         "synchronization": { "didSave": true, "dynamicRegistration": false },
@@ -887,8 +890,9 @@ impl LspClient {
 
     /// Formats the document with the indentation of its `.editorconfig`.
     /// Inlay hints (types, parameter names) of the whole document.
-    pub fn inlay_hints(&self, path: &Path, lines: usize) -> i64 {
-        self.request("textDocument/inlayHint", json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": { "line": 0, "character": 0 }, "end": { "line": lines, "character": 0 } } }))
+    /// `end` is the end of the document (line, UTF-16 column): a position past it is refused.
+    pub fn inlay_hints(&self, path: &Path, end: (usize, usize)) -> i64 {
+        self.request("textDocument/inlayHint", json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": { "line": 0, "character": 0 }, "end": { "line": end.0, "character": end.1 } } }))
     }
 
     /// New settings (an option changed): kept for the server's next questions and announced.
@@ -987,6 +991,10 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                         events.push(LspEvent::ApplyEdit(edit.clone()));
                     }
                     json!({ "applied": true })
+                }
+                "workspace/inlayHint/refresh" => {
+                    events.push(LspEvent::RefreshInlayHints);
+                    Value::Null
                 }
                 "workspace/diagnostic/refresh" => {
                     events.push(LspEvent::RefreshDiagnostics);

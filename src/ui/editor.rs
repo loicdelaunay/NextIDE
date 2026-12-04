@@ -671,6 +671,52 @@ impl Doc {
     }
 
     fn type_char(&mut self, text: &str) {
+        self.type_char_raw(text);
+        if !self.read_only && self.sel.is_empty() {
+            if let Some(c) = text.chars().next().filter(|_| text.chars().count() == 1) {
+                self.doc_comment_after(c);
+            }
+        }
+    }
+
+    /// The lines of the buffer from `from` (at most `count`).
+    fn lines_from(&self, from: usize, count: usize) -> Vec<String> {
+        (from..(from + count).min(self.buffer.line_count())).map(|l| self.buffer.line(l)).collect()
+    }
+
+    /// Documentation comments prepared as in Rider, after typing their last character:
+    /// `///` (C#), `""""` (Python), `//` above a Go declaration.
+    fn doc_comment_after(&mut self, c: char) {
+        use crate::core::doccomment;
+        let caret = self.sel.head;
+        let (line, column) = self.buffer.line_col(caret);
+        let text = self.buffer.line(line);
+        let before: String = text.chars().take(column).collect();
+        let after: String = text.chars().skip(column).collect();
+        let indent: String = before.chars().take_while(|c| c.is_whitespace()).collect();
+        let typed = before.trim_start();
+        let below = self.lines_from(line + 1, 8);
+        let above = line.checked_sub(1).map(|l| self.buffer.line(l));
+        let template: Option<(String, usize, usize)> = match (self.language, c) {
+            (Language::CSharp, '/') if typed == "///" && after.trim().is_empty() => doccomment::csharp(&indent, &below, above.as_deref()).map(|t| (t.text, t.caret, after.chars().count())),
+            (Language::Go, '/') if typed == "//" && after.trim().is_empty() && !above.as_deref().is_some_and(|a| a.trim_start().starts_with("//")) => doccomment::go(&below).map(|t| {
+                let caret = t.chars().count();
+                (t, caret, after.chars().count())
+            }),
+            (Language::Python, '"') if typed == "\"\"\"" && (after.is_empty() || after == "\"") => {
+                let above_lines = self.lines_from(line.saturating_sub(6), line.min(6));
+                doccomment::python(&indent, &above_lines).map(|t| (t.text, t.caret, after.chars().count()))
+            }
+            _ => None,
+        };
+        let Some((insert, caret_in, remove_after)) = template else { return };
+        self.edit(false, |buffer, _| {
+            buffer.replace(caret..caret + remove_after, &insert);
+            Selection::caret(caret + caret_in)
+        });
+    }
+
+    fn type_char_raw(&mut self, text: &str) {
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             self.insert(text, true);
@@ -703,9 +749,44 @@ impl Doc {
     }
 
     fn newline(&mut self) {
-        let (line, _) = self.buffer.line_col(self.sel.range().start);
+        let (line, column) = self.buffer.line_col(self.sel.range().start);
         let indent = self.buffer.indent_of(line);
         let unit = self.indent.clone();
+        // Documentation comments: Enter after `/**` prepares the block; inside `///` or a
+        // `/** … */` block the next line continues it, as in Rider.
+        if self.sel.is_empty() {
+            let text = self.buffer.line(line);
+            let before: String = text.chars().take(column).collect();
+            let after: String = text.chars().skip(column).collect();
+            let trimmed = before.trim_start();
+            let caret = self.sel.head;
+            let block_language = matches!(self.language, Language::JavaScript | Language::TypeScript | Language::Tsx | Language::C | Language::Cpp | Language::CSharp | Language::Go | Language::Rust);
+            if trimmed == "/**" && (after.trim().is_empty() || after.trim() == "*/") && block_language {
+                let below = self.lines_from(line + 1, 8);
+                let template = crate::core::doccomment::block(self.language, &indent, &below);
+                let remove = after.chars().count();
+                self.edit(false, |buffer, _| {
+                    buffer.replace(caret..caret + remove, &template.text);
+                    Selection::caret(caret + template.caret)
+                });
+                return;
+            }
+            let continuation = if (trimmed.starts_with("///") || trimmed.starts_with("//!")) && matches!(self.language, Language::CSharp | Language::Rust) {
+                Some(format!("\n{indent}{} ", &trimmed[..3]))
+            } else if block_language && (trimmed.starts_with("/**") || (trimmed.starts_with('*') && !trimmed.starts_with("*/"))) && !before.contains("*/") {
+                let star_indent = if trimmed.starts_with("/**") { format!("{indent} ") } else { indent.clone() };
+                Some(format!("\n{star_indent}* "))
+            } else {
+                None
+            };
+            if let Some(text) = continuation {
+                self.edit(false, |buffer, _| {
+                    buffer.replace(caret..caret, &text);
+                    Selection::caret(caret + text.chars().count())
+                });
+                return;
+            }
+        }
         let before = self.sel.range().start.checked_sub(1).and_then(|i| self.buffer.char(i));
         let after = self.buffer.char(self.sel.range().end);
         self.edit(false, |buffer, sel| {
@@ -2447,6 +2528,25 @@ mod tests {
 
     fn caret(doc: &mut Doc, at: usize) {
         doc.sel = Selection::caret(at);
+    }
+
+    #[test]
+    fn doc_comments_are_prepared_and_continued() {
+        let mut d = doc("    \n    public int Add(int a, int b) => a + b;\n");
+        caret(&mut d, 4);
+        for c in ["/", "/", "/"] {
+            d.type_char(c);
+        }
+        assert_eq!(d.buffer.text(), "    /// <summary>\n    /// \n    /// </summary>\n    /// <param name=\"a\"></param>\n    /// <param name=\"b\"></param>\n    /// <returns></returns>\n    public int Add(int a, int b) => a + b;\n");
+        assert_eq!(d.caret_line_col(), (1, 8));
+        // Enter in a /// line continues the comment.
+        d.type_char("x");
+        d.newline();
+        assert_eq!(d.buffer.line(2), "    /// ");
+        let mut d = Doc::from_text(Path::new("/tmp/app.ts"), "/**\nfunction add(a: number, b: number): number {}\n");
+        caret(&mut d, 3);
+        d.newline();
+        assert!(d.buffer.text().starts_with("/**\n * \n * @param a \n * @param b \n * @returns \n */\nfunction"), "{}", d.buffer.text());
     }
 
     #[test]

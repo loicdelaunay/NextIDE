@@ -795,16 +795,16 @@ impl App {
             ui.add_space(8.0);
             let before = Options::from_bits(super::editor::COMPLETION_SUFFIX.load(Ordering::Relaxed));
             let mut options = before;
-            setting_row(ui, "Space after keywords", "public ▸ \"public \", return ▸ \"return \", def ▸ \"def \": keywords that are always followed by something.", &mut |ui| {
+            setting_row(ui, "Space after keywords", "public → \"public \", return → \"return \", def → \"def \": keywords that are always followed by something.", &mut |ui| {
                 widgets::switch(ui, th, &mut options.space_after_keywords);
             });
-            setting_row(ui, "Parentheses after methods", "Greet ▸ \"Greet(|)\" with the caret inside when it takes arguments, after them when it takes none; also new Type().", &mut |ui| {
+            setting_row(ui, "Parentheses after methods", "Greet → \"Greet(|)\" with the caret inside when it takes arguments, after them when it takes none; also new Type().", &mut |ui| {
                 widgets::switch(ui, th, &mut options.method_parentheses);
             });
-            setting_row(ui, "Parentheses after statements", "if ▸ \"if (|)\", and while, for, foreach, switch, catch, using, lock; nameof ▸ \"nameof(|)\" (C#, JavaScript, TypeScript, C/C++).", &mut |ui| {
+            setting_row(ui, "Parentheses after statements", "if → \"if (|)\", and while, for, foreach, switch, catch, using, lock; nameof → \"nameof(|)\" (C#, JavaScript, TypeScript, C/C++).", &mut |ui| {
                 widgets::switch(ui, th, &mut options.statement_parentheses);
             });
-            setting_row(ui, "New line after block keywords", "Python: else ▸ \"else:\" and a new indented line (also try, finally); try, finally, do ▸ a block with the caret inside.", &mut |ui| {
+            setting_row(ui, "New line after block keywords", "Python: else → \"else:\" and a new indented line (also try, finally); try, finally, do → a block with the caret inside.", &mut |ui| {
                 widgets::switch(ui, th, &mut options.newline_after_blocks);
             });
             if options != before {
@@ -824,16 +824,16 @@ impl App {
                 widgets::switch(ui, th, &mut inlay.enabled);
             });
             ui.add_enabled_ui(inlay.enabled, |ui| {
-                setting_row(ui, "Types of implicit variables", "var days ▸ var days: int, and the types of deconstructions, foreach and collection expressions.", &mut |ui| {
+                setting_row(ui, "Types of implicit variables", "var days → var days: int, and the types of deconstructions, foreach and collection expressions.", &mut |ui| {
                     widgets::switch(ui, th, &mut inlay.types);
                 });
-                setting_row(ui, "Types of lambda parameters", "(x, y) => … ▸ (int x, string y) => …, and the return types of functions (TypeScript).", &mut |ui| {
+                setting_row(ui, "Types of lambda parameters", "(x, y) => … → (int x, string y) => …, and the return types of functions (TypeScript).", &mut |ui| {
                     widgets::switch(ui, th, &mut inlay.lambda_types);
                 });
-                setting_row(ui, "Type of new()", "Customer c = new() ▸ new Customer().", &mut |ui| {
+                setting_row(ui, "Type of new()", "Customer c = new() → new Customer().", &mut |ui| {
                     widgets::switch(ui, th, &mut inlay.object_creation);
                 });
-                setting_row(ui, "Parameter names", "Send(\"hi\", true) ▸ Send(text: \"hi\", urgent: true): literals, new objects, indexers and other arguments.", &mut |ui| {
+                setting_row(ui, "Parameter names", "Send(\"hi\", true) → Send(text: \"hi\", urgent: true): literals, new objects, indexers and other arguments.", &mut |ui| {
                     widgets::switch(ui, th, &mut inlay.parameters);
                 });
                 setting_row(ui, "Hide obvious parameter names", "Not when the argument has the parameter's name (Send(text)) or the method says it (SetName(\"x\")).", &mut |ui| {

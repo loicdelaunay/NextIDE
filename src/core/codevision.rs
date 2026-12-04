@@ -105,8 +105,9 @@ impl SourceFile {
     }
 
     fn location(&self, line: usize, column: usize, length: usize) -> Location {
-        let text = self.text.lines().nth(line.saturating_sub(1)).unwrap_or("").trim();
-        Location { path: self.path.clone(), line, column, length, text: text.chars().take(200).collect() }
+        // The line as it is (its indentation counts in `column`; the list trims it itself).
+        let text = self.text.lines().nth(line.saturating_sub(1)).unwrap_or("").trim_end();
+        Location { path: self.path.clone(), line, column, length, text: text.chars().take(400).collect() }
     }
 }
 
