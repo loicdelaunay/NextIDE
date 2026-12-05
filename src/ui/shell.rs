@@ -120,12 +120,12 @@ impl App {
         let th = self.th.clone();
         let c = th.c;
 
-        egui::Panel::top("top-bar").exact_size(52.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 })).show(ui, |ui| self.top_bar(ui, &th));
-        egui::Panel::bottom("status-bar").exact_size(26.0).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| self.status_bar(ui, &th));
-        egui::Panel::left("rail").exact_size(72.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.rail(ui, &th));
+        egui::Panel::top("top-bar").exact_size(widgets::top_bar_height()).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 })).show(ui, |ui| self.top_bar(ui, &th));
+        egui::Panel::bottom("status-bar").exact_size(widgets::status_bar_height()).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| self.status_bar(ui, &th));
+        egui::Panel::left("rail").exact_size(widgets::rail_width()).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.rail(ui, &th));
         let right_stripe = !self.layout.docked(Anchor::Right).is_empty();
         if right_stripe {
-            egui::Panel::right("right-rail").exact_size(super::toolwin::STRIPE_WIDTH).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.right_rail(ui, &th));
+            egui::Panel::right("right-rail").exact_size(widgets::stripe_width()).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(c.surface_container)).show(ui, |ui| self.right_rail(ui, &th));
         }
         // Everything between the stripes, where tool windows can be dropped.
         let content = ui.available_rect_before_wrap();

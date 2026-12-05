@@ -230,7 +230,7 @@ impl App {
     /// Left stripe: the tool windows docked on the left, then a button for the bottom ones.
     pub(super) fn rail(&mut self, ui: &mut Ui, th: &Theme) {
         let mut actions = Vec::new();
-        ui.add_space(8.0);
+        ui.add_space(if widgets::super_compact() { 4.0 } else { 8.0 });
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for tool in self.layout.docked(Anchor::Left) {
@@ -267,6 +267,11 @@ impl App {
         let Some((count, color)) = self.tool_badge(th, tool).filter(|b| b.0 > 0) else { return };
         // Problems and tests already show colours in their tabs; on a stripe only counts that
         // ask for attention are shown.
+        if widgets::super_compact() {
+            // No room for a count on the narrow stripe: a dot.
+            ui.painter().circle_filled(response.rect.right_top() + vec2(-4.0, 4.0), 3.5, color);
+            return;
+        }
         let center = pos2(response.rect.center().x + 14.0, response.rect.top() + 7.0);
         let label = if count > 99 { "99+".to_string() } else { count.to_string() };
         let width = (label.len() as f32 * 6.5 + 8.0).max(16.0);
@@ -277,9 +282,9 @@ impl App {
     /// Right stripe: icon buttons of the tool windows docked on the right.
     pub(super) fn right_rail(&mut self, ui: &mut Ui, th: &Theme) {
         let mut actions = Vec::new();
-        ui.add_space(8.0);
+        ui.add_space(if widgets::super_compact() { 4.0 } else { 8.0 });
         ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().item_spacing.y = if widgets::super_compact() { 4.0 } else { 6.0 };
             for tool in self.layout.docked(Anchor::Right) {
                 let visible = self.layout.visible(tool);
                 let tip = match tool {
@@ -564,6 +569,3 @@ pub(super) fn window_icon() -> std::sync::Arc<egui::IconData> {
     static ICON: std::sync::OnceLock<std::sync::Arc<egui::IconData>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| std::sync::Arc::new(eframe::icon_data::from_png_bytes(super::theme::LOGO_PNG).unwrap_or_default())).clone()
 }
-
-/// Width of the stripe of buttons on the right.
-pub const STRIPE_WIDTH: f32 = 48.0;

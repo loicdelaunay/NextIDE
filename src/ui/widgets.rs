@@ -37,7 +37,7 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 pub fn icon_font(size: f32) -> FontId {
-    FontId::new(size, icon_family())
+    FontId::new((size * icon_scale()).round(), icon_family())
 }
 
 /// Colour of the state layer for a response, over content of colour `content`.
@@ -86,7 +86,7 @@ pub fn icon_button_colored(ui: &mut Ui, _th: &Theme, glyph: &str, tooltip: &str,
 
 /// Icon button with a filled tonal container (toolbar primary actions).
 pub fn icon_button_tonal(ui: &mut Ui, th: &Theme, glyph: &str, tooltip: &str, container: Color32, content: Color32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(if super_compact() { 26.0 } else { 32.0 }), Sense::click());
     let enabled = ui.is_enabled();
     let (bg, fg) = if enabled { (container, content) } else { (Theme::alpha(th.c.on_surface, 0.12), Theme::alpha(th.c.on_surface, 0.38)) };
     ui.painter().rect_filled(rect, CornerRadius::same(16), bg);
@@ -159,14 +159,22 @@ pub fn ctrl_wheel_step(ui: &Ui) -> i32 {
     })
 }
 
-/// How dense the interface is (Settings > Appearance): 0 compact, 1 normal, 2 large.
+/// How dense the interface is (Settings > Appearance): 0 compact, 1 normal, 2 large,
+/// 3 super compact (the values are saved: super compact came last).
 pub static DENSITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+pub const SUPER_COMPACT: u8 = 3;
+
+/// Super compact: smaller icons and narrow stripes of icons without labels, too.
+pub fn super_compact() -> bool {
+    DENSITY.load(std::sync::atomic::Ordering::Relaxed) == SUPER_COMPACT
+}
 
 /// A height of the normal density at the chosen density (rows, tabs, chips, menus, headers).
 pub fn dense(height: f32) -> f32 {
     match DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
         0 => (height * 0.84).round(),
         2 => (height * 1.18).round(),
+        SUPER_COMPACT => (height * 0.72).round(),
         _ => height,
     }
 }
@@ -176,8 +184,32 @@ pub fn code_line_gap() -> f32 {
     match DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
         0 => 1.0,
         2 => 7.0,
+        SUPER_COMPACT => 0.0,
         _ => 3.0,
     }
+}
+
+/// The size of every icon, relative to the normal one.
+pub fn icon_scale() -> f32 {
+    if super_compact() { 0.84 } else { 1.0 }
+}
+
+/// Width of the stripe of tool window buttons on the left (icons alone when super compact).
+pub fn rail_width() -> f32 {
+    if super_compact() { 38.0 } else { 72.0 }
+}
+
+/// Width of the stripe of tool window buttons on the right.
+pub fn stripe_width() -> f32 {
+    if super_compact() { 34.0 } else { 48.0 }
+}
+
+/// Heights of the top bar and of the status bar.
+pub fn top_bar_height() -> f32 {
+    if super_compact() { 40.0 } else { 52.0 }
+}
+pub fn status_bar_height() -> f32 {
+    if super_compact() { 22.0 } else { 26.0 }
 }
 
 /// Assist / filter chip.
@@ -206,8 +238,20 @@ pub fn chip(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, selected: 
 
 /// Navigation rail destination: icon inside a pill indicator, label underneath.
 pub fn rail_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, selected: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, dense(54.0)), Sense::click());
     let c = &th.c;
+    if super_compact() {
+        // The icon alone in a small rounded square; its name is the tooltip.
+        let (rect, response) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+        let fg = if selected { c.on_secondary_container } else { c.on_surface_variant };
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect, CornerRadius::same(RADIUS_S), c.secondary_container);
+        }
+        painter.rect_filled(rect, CornerRadius::same(RADIUS_S), state_layer(&response, c.on_surface));
+        painter.text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(21.0), fg);
+        return response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(text);
+    }
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, dense(54.0)), Sense::click());
     let pill = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + dense(18.0)), vec2(52.0, 30.0));
     let t = ui.ctx().animate_bool_with_time(response.id.with("sel"), selected, 0.15);
     let painter = ui.painter();

@@ -852,9 +852,12 @@ impl App {
         // Density, as JetBrains' compact mode: the height of rows, tabs, menus and lines of code.
         let density = widgets::DENSITY.load(std::sync::atomic::Ordering::Relaxed);
         let mut chosen = density;
-        setting_row(ui, "Density", "Compact fits more rows, tabs and lines of code on the screen; large gives them more room. The text keeps its size.", &mut |ui| {
-            if let Some(clicked) = widgets::segmented(ui, th, &[("", "Compact"), ("", "Normal"), ("", "Large")], density as usize) {
-                chosen = clicked as u8;
+        // In the order shown; the saved values are older than "Super compact".
+        const DENSITIES: [u8; 4] = [widgets::SUPER_COMPACT, 0, 1, 2];
+        setting_row(ui, "Density", "Compact fits more rows, tabs and lines of code on the screen; large gives them more room. Super compact also makes the icons smaller and the side bars narrow (icons without labels). The text keeps its size.", &mut |ui| {
+            let selected = DENSITIES.iter().position(|d| *d == density).unwrap_or(2);
+            if let Some(clicked) = widgets::segmented(ui, th, &[("", "Super compact"), ("", "Compact"), ("", "Normal"), ("", "Large")], selected) {
+                chosen = DENSITIES[clicked];
             }
         });
         if chosen != density {

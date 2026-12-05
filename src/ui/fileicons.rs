@@ -190,6 +190,7 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: FileIcon, ov
         }
         Mark::Label(text) => {
             // A rounded badge, a little wider than tall for three-letter labels.
+            let size = size * super::widgets::icon_scale();
             let chars = text.chars().count();
             let width = if chars >= 3 { size * 1.28 } else { size * 0.9 };
             let rect = Rect::from_center_size(center, vec2(width, size * 0.86));
