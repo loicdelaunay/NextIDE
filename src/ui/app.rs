@@ -458,6 +458,10 @@ pub struct App {
     pub(super) database: super::database::DatabaseView,
     /// The HTTP Client window: requests sent from .http files and their responses.
     pub(super) http: super::httpclient::HttpView,
+    /// The Git window.
+    pub(super) git: super::git::GitView,
+    /// The Terminal window.
+    pub(super) terminal: super::terminal::TerminalView,
     /// Images decoded, zoom and players of the media previews.
     pub(super) media: super::mediaview::MediaCache,
     /// A solution to open on the next frame (chosen in a dialog).
@@ -592,6 +596,8 @@ impl App {
             usages_popup: None,
             database: Default::default(),
             http: Default::default(),
+            git: Default::default(),
+            terminal: Default::default(),
             media: Default::default(),
             pending_open: None,
             startup: startup.clone(),

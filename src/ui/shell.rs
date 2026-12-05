@@ -1945,6 +1945,7 @@ impl App {
             match side.as_str() {
                 "search" => self.layout.show(Tool::Search),
                 "nuget" => self.layout.show(Tool::NuGet),
+                "git" => self.layout.show(Tool::Git),
                 "none" => self.layout.set_open(Anchor::Left, false),
                 _ => self.layout.show(Tool::Explorer),
             }
@@ -1959,6 +1960,7 @@ impl App {
                 "cve" | "security" => Tool::Security,
                 "database" | "db" => Tool::Database,
                 "http" | "rest" => Tool::Http,
+                "terminal" => Tool::Terminal,
                 _ => Tool::Problems,
             });
         }

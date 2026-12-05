@@ -38,6 +38,8 @@ pub fn tool_icon(tool: Tool) -> &'static str {
         Tool::Tools => icons::TERMINAL,
         Tool::Database => icons::DATABASE,
         Tool::Http => icons::API,
+        Tool::Git => icons::ACCOUNT_TREE,
+        Tool::Terminal => icons::TERMINAL,
     }
 }
 
@@ -156,6 +158,8 @@ impl App {
             Tool::Security => self.security_panel(ui),
             Tool::Database => self.database_panel(ui),
             Tool::Http => self.http_panel(ui),
+            Tool::Git => self.git_panel(ui),
+            Tool::Terminal => self.terminal_panel(ui),
         }
     }
 

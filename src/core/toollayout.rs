@@ -21,6 +21,10 @@ pub enum Tool {
     Database,
     /// The responses of the requests sent from .http files.
     Http,
+    /// Changes, branches and history of the solution's Git repository.
+    Git,
+    /// Shells running in the solution's folder.
+    Terminal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -51,9 +55,10 @@ impl Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Explorer,
         Tool::Search,
+        Tool::Git,
         Tool::NuGet,
         Tool::Problems,
         Tool::Build,
@@ -65,6 +70,7 @@ impl Tool {
         Tool::Tools,
         Tool::Database,
         Tool::Http,
+        Tool::Terminal,
         Tool::Chat,
     ];
 
@@ -84,12 +90,14 @@ impl Tool {
             Tool::Tools => "Tools",
             Tool::Database => "Database",
             Tool::Http => "HTTP Client",
+            Tool::Git => "Git",
+            Tool::Terminal => "Terminal",
         }
     }
 
     pub fn default_anchor(self) -> Anchor {
         match self {
-            Tool::Explorer | Tool::Search | Tool::NuGet => Anchor::Left,
+            Tool::Explorer | Tool::Search | Tool::NuGet | Tool::Git => Anchor::Left,
             Tool::Chat => Anchor::Right,
             _ => Anchor::Bottom,
         }

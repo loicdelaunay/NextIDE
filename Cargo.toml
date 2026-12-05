@@ -48,11 +48,25 @@ serde_json = { version = "1", features = ["preserve_order"] }
 roxmltree = "0.21"
 regex = "1"
 crossbeam-channel = "0.5"
+# The Git engine shared with FalconGit (src/git, see scripts/sync-falcongit.sh) and what it uses.
+git2 = { version = "0.21", default-features = false, features = ["https", "ssh", "vendored-libgit2"] }
+anyhow = "1"
+parking_lot = "0.12"
+similar = "2"
+base64 = "0.22"
+url = "2"
+directories = "6"
+# The integrated terminal.
+portable-pty = "0.9"
+vt100 = "0.16"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff", "tga", "qoi", "pnm"] }
 
+[target.'cfg(unix)'.dependencies]
+git2 = { version = "0.21", default-features = false, features = ["vendored-openssl"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Media", "Win32_Media_Multimedia"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Media", "Win32_Media_Multimedia", "Win32_Security_Credentials"] }
 drag = "2"
 
 [profile.dev]
