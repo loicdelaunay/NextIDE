@@ -30,6 +30,7 @@ fn parse_arguments() -> Startup {
             "--tests" => startup.tests = true,
             "--review" => startup.review = true,
             "--chat" => startup.chat = Some(value()),
+            "--terminal-run" => startup.terminal_run = Some(value()),
             "--debug" => startup.debug = true,
             "--hover" => startup.hover = true,
             "--breakpoint" => startup.breakpoints.push(value().parse().unwrap_or(1)),

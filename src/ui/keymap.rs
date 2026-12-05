@@ -28,6 +28,7 @@ pub enum Command {
     StepInto,
     StepOut,
     ToggleChat,
+    ToggleTerminal,
     // Editor
     Undo,
     Redo,
@@ -52,10 +53,10 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 41] = [
+    pub const ALL: [Command; 42] = [
         Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::FindInFiles, Command::GoToLine, Command::Build, Command::Run,
         Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NewProject, Command::OpenFolder, Command::Settings,
-        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
+        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::ToggleTerminal, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
         Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::FindNext,
         Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
         Command::Rename, Command::ToggleBreakpoint, Command::ShowActions,
@@ -91,6 +92,7 @@ impl Command {
             Command::ToggleExplorer => VIEW_SIDEBAR,
             Command::ToggleToolWindows => DOCK_TO_BOTTOM,
             Command::ToggleChat => SMART_TOY,
+            Command::ToggleTerminal => TERMINAL,
             Command::Undo => UNDO,
             Command::Redo => REDO,
             Command::SelectAll => SELECT_ALL,
@@ -138,6 +140,7 @@ impl Command {
             Command::ToggleExplorer => "Show / hide the explorer",
             Command::ToggleToolWindows => "Show / hide the tool windows",
             Command::ToggleChat => "Show / hide the AI chat",
+            Command::ToggleTerminal => "Show / hide the terminal",
             Command::Undo => "Undo",
             Command::Redo => "Redo",
             Command::SelectAll => "Select all",
@@ -202,7 +205,7 @@ impl Preset {
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
                 ("Shift+F5", Stop), ("Ctrl+W", CloseTab), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+PageDown", NextTab),
                 ("Ctrl+Shift+Tab", PreviousTab), ("Ctrl+PageUp", PreviousTab), ("Ctrl+Shift+N", NewProject), ("Ctrl+K Ctrl+O", OpenFolder),
-                ("Ctrl+,", Settings), ("Ctrl+B", ToggleExplorer), ("Ctrl+J", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat),
+                ("Ctrl+,", Settings), ("Ctrl+B", ToggleExplorer), ("Ctrl+J", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal),
                 ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Shift+Alt+Down", DuplicateLine),
                 ("Ctrl+Shift+K", DeleteLine), ("Ctrl+/", ToggleComment), ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown),
                 ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
@@ -215,7 +218,7 @@ impl Preset {
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
                 ("Shift+F5", Stop), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+Shift+Tab", PreviousTab),
                 ("Ctrl+Shift+N", NewProject), ("Ctrl+Shift+Alt+O", OpenFolder), ("Ctrl+Alt+S", Settings), ("Ctrl+Alt+L", ToggleExplorer),
-                ("Ctrl+Alt+O", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat),
+                ("Ctrl+Alt+O", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal),
                 ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine),
                 ("Ctrl+Shift+L", DeleteLine), ("Ctrl+K Ctrl+/", ToggleComment), ("Ctrl+K Ctrl+C", ToggleComment), ("Ctrl+/", ToggleComment),
                 ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown), ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious),
@@ -230,7 +233,7 @@ impl Preset {
                 ("F8", StepOver), ("F10", StepOver), ("F7", StepInto), ("F11", StepInto), ("Shift+F8", StepOut), ("Shift+F11", StepOut),
                 ("Ctrl+F8", ToggleBreakpoint), ("Ctrl+F2", Stop), ("Shift+F5", Stop),
                 ("Ctrl+F4", CloseTab), ("Alt+Right", NextTab), ("Alt+Left", PreviousTab), ("Ctrl+Alt+Insert", NewProject),
-                ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat),
+                ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Alt+F12", ToggleTerminal),
                 ("Ctrl+Z", Undo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine), ("Ctrl+Y", DeleteLine),
                 ("Ctrl+/", ToggleComment), ("Alt+Shift+Up", MoveLineUp), ("Alt+Shift+Down", MoveLineDown), ("Ctrl+F", Find),
                 ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Q", QuickDocumentation), ("Ctrl+Alt+L", Format),
@@ -298,6 +301,7 @@ impl Stroke {
         let key = match self.key {
             Key::Slash => "/".to_string(),
             Key::Comma => ",".to_string(),
+            Key::Backtick => "`".to_string(),
             Key::ArrowUp => "Up".to_string(),
             Key::ArrowDown => "Down".to_string(),
             Key::ArrowLeft => "Left".to_string(),
@@ -373,6 +377,13 @@ impl Keymap {
             });
         }
         labels
+    }
+
+    /// The command a single key press is bound to (no chords), without side effects: used by
+    /// the terminal to let a few shortcuts through.
+    pub fn command_for(&self, key: Key, modifiers: Modifiers) -> Option<Command> {
+        let stroke = Stroke::from_event(key, modifiers);
+        self.bindings.iter().find(|b| b.first == stroke && b.second.is_none()).map(|b| b.command)
     }
 
     /// "Ctrl+K…" while a chord is half typed.
@@ -562,6 +573,11 @@ mod tests {
             assert_eq!(keymap.label(Command::ToggleChat), "Ctrl+Alt+I");
             assert_eq!(keymap.resolve(&[stroke("Ctrl+Alt+I")], 0.0, true).0, [Command::ToggleChat]);
         }
+        // The terminal: Ctrl+` (VS Code, Visual Studio), Alt+F12 (Rider).
+        assert_eq!((code.label(Command::ToggleTerminal), vs.label(Command::ToggleTerminal), rider.label(Command::ToggleTerminal)), ("Ctrl+`".to_string(), "Ctrl+`".to_string(), "Alt+F12".to_string()));
+        assert_eq!(code.command_for(Key::Backtick, Modifiers::CTRL), Some(Command::ToggleTerminal));
+        assert_eq!(rider.command_for(Key::F12, Modifiers::ALT), Some(Command::ToggleTerminal));
+        assert_eq!(code.command_for(Key::K, Modifiers::CTRL), None);
         assert_eq!(Preset::from_id("rider"), Preset::Rider);
         assert_eq!(Preset::from_id("unknown"), Preset::VsCode);
     }

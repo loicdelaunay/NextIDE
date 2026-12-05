@@ -247,6 +247,7 @@ impl App {
             }
             NewProject => self.dialog = Some(Dialog::new_project(self)),
             CopyPath(path) => self.ctx.copy_text(path.to_string_lossy().to_string()),
+            OpenInTerminal(dir) => self.open_terminal_in(&dir),
             OpenWith(path, chooser) => self.open_with(&path, chooser),
             RevealInSystem(path) => {
                 if let Err(error) = crate::core::media::reveal(&path) {
@@ -1516,7 +1517,7 @@ impl App {
             let (glyph, title, detail) = match log {
                 Log::Build => (icons::CONSTRUCTION, "Nothing built yet", "Build the solution with Ctrl+Shift+B."),
                 Log::Run => (icons::PLAY_CIRCLE, "Nothing is running", "Start the startup project with F5."),
-                Log::Tools => (icons::TERMINAL, "No tool output", "Restores, installations and project creation are logged here."),
+                Log::Tools => (icons::BUILD, "No tool output", "Restores, installations and project creation are logged here."),
             };
             empty_state(ui, &th, glyph, title, detail);
             return;

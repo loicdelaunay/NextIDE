@@ -37,6 +37,7 @@ pub mod sqlite;
 pub mod syntax;
 pub mod textrender;
 pub mod templates;
+pub mod terminal;
 pub mod toolchain;
 pub mod unittest;
 pub mod update;

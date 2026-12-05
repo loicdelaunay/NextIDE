@@ -35,7 +35,7 @@ pub fn tool_icon(tool: Tool) -> &'static str {
         Tool::Usages => icons::MANAGE_SEARCH,
         Tool::Tests => icons::SCIENCE,
         Tool::Security => icons::SHIELD,
-        Tool::Tools => icons::TERMINAL,
+        Tool::Tools => icons::BUILD,
         Tool::Database => icons::DATABASE,
         Tool::Http => icons::API,
         Tool::Git => icons::ACCOUNT_TREE,

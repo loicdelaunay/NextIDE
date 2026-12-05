@@ -43,6 +43,7 @@ pub struct NewProjectState {
 pub enum SettingsTab {
     Appearance,
     Editor,
+    Terminal,
     Features,
     Keyboard,
     Sdk,
@@ -53,12 +54,13 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 9] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Features, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
+    pub const ALL: [SettingsTab; 10] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Terminal, SettingsTab::Features, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
 
     pub fn title(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Editor => "Editor",
+            SettingsTab::Terminal => "Terminal",
             SettingsTab::Features => "Features",
             SettingsTab::Keyboard => "Keymap",
             SettingsTab::Sdk => "SDKs & tools",
@@ -73,6 +75,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Appearance => icons::PALETTE,
             SettingsTab::Editor => icons::CODE,
+            SettingsTab::Terminal => icons::TERMINAL,
             SettingsTab::Features => icons::TUNE,
             SettingsTab::Keyboard => icons::KEYBOARD,
             SettingsTab::Sdk => icons::DEPLOYED_CODE,
@@ -613,6 +616,7 @@ impl App {
                                     SettingsTab::Sdk => self.sdk_settings(ui),
                                     SettingsTab::Ai => self.ai_settings_page(ui, &th),
                                     SettingsTab::Network => self.network_settings_page(ui, &th),
+                                    SettingsTab::Terminal => self.terminal_settings_page(ui, &th),
                                     page => self.settings_content(ui, &th, page),
                                 }
                                 ui.add_space(12.0);

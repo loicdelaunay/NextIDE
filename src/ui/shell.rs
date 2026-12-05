@@ -249,6 +249,10 @@ impl App {
         if self.dialog.is_some() {
             return;
         }
+        // A focused terminal keeps its keys (only its own shortcuts reach the IDE).
+        if self.terminal_take_input(&ctx) {
+            return;
+        }
         let editor_focused = self.quick.is_none() && self.docs.get(self.active).map(|d| ctx.memory(|m| m.has_focus(editor::editor_id(&d.path)))).unwrap_or(false);
         for command in self.keymap.process(&ctx, editor_focused) {
             self.run_command(command);
@@ -630,6 +634,7 @@ impl App {
         });
         ui.menu_button(title("Tools"), |ui| {
             ui.set_min_width(270.0);
+            entry(ui, true, "Terminal", Command::ToggleTerminal);
             for (id, glyph, text, enabled) in [
                 ("sdk", icons::DEPLOYED_CODE, "SDKs & tools", true),
                 ("chat", icons::SMART_TOY, "AI chat", true),
@@ -2042,6 +2047,9 @@ impl App {
                 None if !text.is_empty() => self.chat_send(text, false),
                 None => {}
             }
+        }
+        if let Some(command) = self.startup.terminal_run.take() {
+            self.run_in_terminal(&command, None, true);
         }
         if self.startup.review && now - started > 0.5 {
             self.startup.review = false;

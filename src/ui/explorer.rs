@@ -29,6 +29,8 @@ pub enum ExplorerAction {
     OpenWith(PathBuf, bool),
     /// Shown in the system's file manager.
     RevealInSystem(PathBuf),
+    /// A new terminal in this folder (folders, projects, the solution).
+    OpenInTerminal(PathBuf),
     /// Dragged out, to another application or folder.
     DragOut(PathBuf),
     /// The unit tests of a project (its file) or, `None`, of the whole solution.
@@ -643,6 +645,11 @@ impl Explorer {
                     }
                     if item(ui, icons::FOLDER_OPEN, if cfg!(windows) { "Reveal in File Explorer" } else { "Reveal in the file manager" }) {
                         actions.push(ExplorerAction::RevealInSystem(row.path.clone()));
+                    }
+                    if let Some(directory) = directory.as_ref().filter(|_| !matches!(row.kind, RowKind::File | RowKind::Member { .. })) {
+                        if item(ui, icons::TERMINAL, "Open in terminal") {
+                            actions.push(ExplorerAction::OpenInTerminal(directory.clone()));
+                        }
                     }
                     if item(ui, icons::CONTENT_COPY, "Copy path") {
                         actions.push(ExplorerAction::CopyPath(row.path.clone()));

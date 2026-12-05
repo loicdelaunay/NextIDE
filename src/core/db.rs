@@ -377,6 +377,14 @@ pub mod keys {
     pub const EDITOR_MINIMAP_OPACITY: &str = "editor.minimapOpacity";
     /// Font size of the Build, Run and Tools logs (Ctrl + mouse wheel).
     pub const LOG_FONT_SIZE: &str = "ui.log.fontSize";
+    /// The integrated terminal: shell program (empty: the default one) and its arguments,
+    /// font size, scrollback lines, blinking cursor, IDE shortcuts let through (command names).
+    pub const TERMINAL_SHELL: &str = "terminal.shell";
+    pub const TERMINAL_SHELL_ARGS: &str = "terminal.shellArgs";
+    pub const TERMINAL_FONT_SIZE: &str = "terminal.fontSize";
+    pub const TERMINAL_SCROLLBACK: &str = "terminal.scrollback";
+    pub const TERMINAL_CURSOR_BLINK: &str = "terminal.cursorBlink";
+    pub const TERMINAL_PASSTHROUGH: &str = "terminal.passthrough";
     /// What follows an accepted completion: bits of `completion::Options`.
     pub const COMPLETION_SUFFIX: &str = "editor.completion.suffix";
     /// Inlay hints: bits of `inlay::InlayOptions`.

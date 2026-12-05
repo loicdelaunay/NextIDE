@@ -320,6 +320,8 @@ pub struct Startup {
     pub tests: bool,
     /// Start the AI security review (scenario of `--review`).
     pub review: bool,
+    /// Run this command line in a terminal (scenario of `--terminal-run`).
+    pub terminal_run: Option<String>,
     /// Open the AI chat and send this request; "draft:…" only types it (scenario of `--chat`).
     pub chat: Option<String>,
     pub light: bool,
@@ -750,6 +752,7 @@ impl App {
             Command::ToggleExplorer => self.toggle_tool(Tool::Explorer),
             Command::ToggleToolWindows => self.toggle_anchor(Anchor::Bottom),
             Command::ToggleChat => self.toggle_chat(),
+            Command::ToggleTerminal => self.toggle_terminal(),
             editor_command => {
                 let action = self.docs.get_mut(self.active).and_then(|doc| doc.command(editor_command));
                 if let Some(action) = action {
@@ -932,6 +935,8 @@ impl App {
             cancel.cancel();
         }
         self.security = Default::default();
+        // The terminals end with the solution (what runs in them too).
+        self.terminal.close_all();
     }
 
     pub(super) fn save_session(&mut self) {
