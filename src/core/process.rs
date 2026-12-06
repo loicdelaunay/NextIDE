@@ -90,9 +90,15 @@ pub fn kill_tree(pid: u32) {
     }
     #[cfg(unix)]
     {
-        // The child was started in its own process group (see `hide_console`).
-        let _ = Command::new("kill").args(["-TERM", &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        // The child was started in its own process group (see `hide_console`): the group gets
+        // SIGTERM, the process itself SIGKILL. The system calls are made directly: the `kill`
+        // program of procps reads `-1234` as options and signals every process (`kill(-1)`).
+        let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 1) else { return };
+        // SAFETY: plain system calls on a process group id and a process id.
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+            libc::kill(pid, libc::SIGKILL);
+        }
     }
 }
 
@@ -162,4 +168,41 @@ pub fn capture(spec: &ProcessSpec) -> Res<Captured> {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn killing_a_tree_ends_the_process_and_what_it_started() {
+        // The shell leads its own group and starts a program that would outlive it; both hold
+        // the pipe, which therefore closes only when both are gone.
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 30 & echo started; wait"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        hide_console(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "started");
+
+        let started = Instant::now();
+        kill_tree(child.id());
+        assert!(child.wait().unwrap().signal().is_some());
+        let mut rest = String::new();
+        output.read_to_string(&mut rest).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10), "the program started by the shell was left running");
+    }
+
+    #[test]
+    fn process_ids_that_name_everything_are_never_signalled() {
+        // 0 would be the caller's own group (and 1, negated, every process): refused, like an
+        // id that is no process id at all.
+        kill_tree(0);
+        kill_tree(u32::MAX);
+    }
 }
