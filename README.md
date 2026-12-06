@@ -64,9 +64,30 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Alt+Entrée | Comme Rider (`Ctrl+.` aussi avec les raccourcis VS Code / Visual Studio) : les corrections et refactorisations proposées au curseur (celles du problème de la ligne d'abord), au clavier ou à la souris, avec l'aperçu de la modification à côté |
 | Réseau | Réglages > Network : certificats de la machine, fichier de certificat (PEM/DER) ou sans vérification, proxy — pour les téléchargements et le fournisseur d'IA |
 | Onglets d'éditeur | Comme Rider : glisser un onglet sur un bord de l'éditeur le partage (à droite, à gauche, en haut, en bas, plusieurs niveaux), au milieu d'un autre groupe il y passe, dans la barre d'onglets il change de place, hors de la fenêtre il s'ouvre dans une fenêtre à part ; mêmes actions au clic droit (Split right / down, Move to the other group, Open in a new window) ; le bouton de la fenêtre ou sa fermeture remet ses fichiers dans la fenêtre principale ; séparateurs redimensionnables |
-| Fenêtres d'outils | Comme Rider : chaque fenêtre (explorateur, recherche, Libs, chat, problèmes, build, run, débogage, usages, tests, CVE, outils, base de données, client HTTP) se range à gauche, à droite ou en bas, en glissant son bouton ou son onglet sur la zone voulue ; se détache dans une vraie fenêtre (glisser au milieu, ou menu du clic droit / ⋮ « Detach into a window »), se raccroche avec son bouton ou en fermant sa fenêtre ; disposition, position et taille des fenêtres détachées mémorisées, « Reset the tool window layout » pour revenir à la disposition d'origine |
+| Git | Fenêtre « Git » à gauche (`Ctrl+Shift+G` VS Code, `Ctrl+K` / `Alt+0` Rider, `Ctrl+0 Ctrl+G` Visual Studio), sur le moteur de FalconGit (libgit2) : dépôt trouvé depuis le dossier de la solution (ou « Initialize repository »), état relu hors du fil de l'interface après chaque enregistrement, chaque opération, au retour du focus et toutes les 10 s. **Changes** : fichiers en conflit, indexés et non indexés (lettre d'état, icône, nom + dossier), stage / unstage / discard par fichier, par dossier ou tout (avec confirmation), clic droit (ouvrir, diff, `.gitignore`, historique, copier le chemin, révéler) ; message (résumé + description, `Ctrl+Entrée`), amend (reprend le dernier message), identité lue de la configuration Git (dialogue pour la définir si elle manque), « Commit and push ». **Diff** dans un onglet de l'éditeur : unifié ou côte à côte, coloration tree-sitter, fonds ajout / suppression, mots modifiés surlignés, stage / unstage / discard par hunk ou par ligne (clic dans la gouttière, Maj+clic pour une plage), fichiers nouveaux, supprimés, renommés, binaires, et fichiers d'un commit. **Branches** : locales en arbre (`feature/…`), distantes par remote, tags, stashes (avec leurs fichiers), filtre ; double clic = checkout (changements locaux : stash et réapplication, ou annuler) ; nouvelle branche, renommer, supprimer (aussi sur le remote), merge, rebase, upstream, push, fast-forward, tag, stash apply / pop / drop. **Réseau** : fetch, pull (fast-forward si possible, option rebase), push (upstream au premier push, force-with-lease proposé en cas de rejet), avec progression ; authentification de FalconGit (helpers de credentials, agent SSH, clés `~/.ssh`, `known_hosts`) et dialogues NextIDE pour l'utilisateur / mot de passe, la phrase de passe d'une clé ou une nouvelle clé d'hôte ; erreurs en clair (notification + journal Git). **Log** : graphe des branches, pastilles branches / tags, auteur, date, SHA, recherche, détails et fichiers du commit, virtualisé ; étroit dans la fenêtre (détails dessous), toutes les colonnes quand elle est large ou dans l'onglet « Git Log » de l'éditeur ; clic droit : checkout, branche, tag, cherry-pick, revert, reset soft / mixed / hard. **Éditeur** : lignes ajoutées / modifiées / supprimées par rapport à HEAD dans la gouttière (clic : ancien texte, « Revert »), clic droit « Git » › historique du fichier et blame ; branche courante dans la barre d'état (menu pour en changer) ; noms colorés dans l'explorateur (modifié, nouveau, non suivi, en conflit, ignoré). **Merge / rebase / cherry-pick en cours** : bandeau Continue / Skip / Abort, « accept ours / theirs » et « mark resolved », outil de fusion dans un onglet (chaque conflit avec ses deux côtés : le nôtre, le leur ou les deux, résultat modifiable, « Save and mark resolved ») |
+| Fenêtres d'outils | Comme Rider : chaque fenêtre (explorateur, recherche, Libs, Git, chat, problèmes, build, run, débogage, usages, tests, CVE, outils, base de données, client HTTP) se range à gauche, à droite ou en bas, en glissant son bouton ou son onglet sur la zone voulue ; se détache dans une vraie fenêtre (glisser au milieu, ou menu du clic droit / ⋮ « Detach into a window »), se raccroche avec son bouton ou en fermant sa fenêtre ; disposition, position et taille des fenêtres détachées mémorisées, « Reset the tool window layout » pour revenir à la disposition d'origine |
 | Fenêtre | Logo Material (icône de l'exécutable Windows, barre des tâches), ouvrir une autre solution ici ou dans une nouvelle fenêtre (choix mémorisable), barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications ; une erreur interne n'arrête pas l'IDE (message, détails dans `workspace/logs/crash.log`) |
 | Mise à jour | Vérifie les releases GitHub au démarrage puis toutes les heures ; une nouvelle version affiche un bouton vert dans la barre du haut et une notification en haut à droite (nouveautés, Update now / Later), comme Discord ; télécharge, contrôle le SHA-256, remplace l'exécutable, Restart now |
+
+## Moteur Git partagé avec FalconGit
+
+`src/git/` est le dossier `src/git/` de [FalconGit](https://github.com/loicdelaunay/FalconGit)
+copié **tel quel** (version et commit dans `src/git/UPSTREAM`) : on ne le modifie jamais ici.
+Ce que NextIDE ajoute passe par l'API publique du moteur : `src/core/gitbridge.rs` (sans
+interface, testé) et `src/ui/git*.rs`. Les helpers d'affichage repris de FalconGit (diff, lanes du
+graphe, menus) disent en tête de fichier de quel fichier ils viennent.
+
+Mettre à jour le moteur :
+
+```bash
+scripts/sync-falcongit.sh                  # dernier commit de FalconGit (ou un tag : v0.4.0)
+FALCONGIT_DIR=../FalconGit scripts/sync-falcongit.sh   # depuis une copie locale
+scripts/sync-falcongit.sh --check          # vérifie seulement que src/git n'a pas été modifié
+```
+
+Le script copie le moteur, puis affiche les éléments publics apparus ou disparus, les fichiers de
+NextIDE qui utilisent le moteur (et où ils utilisent ce qui a disparu) et les crates qui manquent
+dans `Cargo.toml`. Ensuite : `cargo build && cargo test`, corriger la colle si besoin, commiter.
 
 ## Installation
 
@@ -121,7 +142,12 @@ src/core/      indépendant de l'interface
   lsp.rs       client du serveur de langage
   dap.rs       client du débogueur
   update.rs    mise à jour automatique
-src/ui/        interface (egui) : thème M3, composants, éditeur, panneaux, dialogues
+  gitbridge.rs Git côté IDE : dépôt de la solution, état pour l'interface, diffs colorés, lignes modifiées, identité, push et force-with-lease (sur le moteur de src/git)
+src/git/       moteur Git de FalconGit, copié tel quel (voir « Moteur Git partagé avec FalconGit »)
+src/ui/        interface (egui) : thème M3, composants, éditeur, panneaux, dialogues ; git*.rs : fenêtre Git
+               (git.rs état et opérations, git_changes.rs, git_branches.rs, git_log.rs, git_tabs.rs onglets
+               diff / blame / historique / log, git_merge.rs outil de fusion, git_dialogs.rs, git_editor.rs
+               gouttière et menu de l'éditeur)
 assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécutable Windows par build.rs)
 ```
 
@@ -133,5 +159,7 @@ assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécut
   d'intelligence Razor).
 - Débogage : variables et pile d'appels en lecture ; pas encore d'espions ni de points
   d'arrêt conditionnels.
-- Pas encore d'intégration Git.
+- Git : dans FalconGit mais pas repris ici — pull requests / issues / Jira / Trello, serveur MCP,
+  Git Flow, LFS, gestion des sous-modules et des worktrees, rebase interactif, avatars, plusieurs
+  dépôts à la fois, undo / redo des opérations, signature des commits.
 - Terminal : pas de partage d'un terminal en deux ; les caractères absents des polices de l'IDE (idéogrammes, certains symboles) s'affichent en carrés ; le pavé numérique ne se distingue pas du reste du clavier (mode « application keypad »).

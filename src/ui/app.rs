@@ -101,6 +101,8 @@ pub enum Msg {
     DbPage(u64, Result<crate::core::sqlite::QueryResult, String>),
     DbScript { generation: u64, path: PathBuf, changed: bool, result: Result<Vec<crate::core::sqlite::QueryResult>, String> },
     DbFound(Vec<PathBuf>),
+    /// Git: the result of work done off the UI thread, applied to the app.
+    Git(super::git::GitApply),
 }
 
 /// Where the self-update stands.
@@ -753,6 +755,7 @@ impl App {
             Command::ToggleToolWindows => self.toggle_anchor(Anchor::Bottom),
             Command::ToggleChat => self.toggle_chat(),
             Command::ToggleTerminal => self.toggle_terminal(),
+            Command::GitCommit => self.git_commit_shortcut(),
             editor_command => {
                 let action = self.docs.get_mut(self.active).and_then(|doc| doc.command(editor_command));
                 if let Some(action) = action {
@@ -1131,6 +1134,7 @@ impl App {
                         self.tests_file_saved(&path);
                     }
                 }
+                self.git_file_saved(&path);
             }
             Err(error) => self.error(error),
         }
@@ -1359,6 +1363,9 @@ impl App {
                     }
                 }
                 EditorAction::CodeActions { at } => self.request_code_actions(index, at),
+                EditorAction::GitHistory => self.git_editor_history(index),
+                EditorAction::GitBlame => self.git_editor_blame(index),
+                EditorAction::GitMark { line } => self.git_mark_clicked(index, line),
                 EditorAction::ApplyCodeAction { action } => self.apply_code_action(index, action),
                 EditorAction::PreviewCodeAction { action } => self.preview_code_action(index, action),
                 EditorAction::ShowLocations { title, targets } => self.show_locations(title, targets),
@@ -2704,6 +2711,7 @@ impl App {
                 Msg::DbPage(generation, result) => self.on_database_page(generation, result),
                 Msg::DbScript { generation, path, changed, result } => self.on_database_script(generation, path, changed, result),
                 Msg::DbFound(found) => self.database.found = Some(found),
+                Msg::Git(apply) => apply(self),
                 Msg::ToolchainInstalled(component, result) => self.on_component_installed(component, result),
                 Msg::InstallDone(key, result) => {
                     self.sdk.installs.remove(&key);
@@ -2882,6 +2890,7 @@ impl App {
         self.pump_inlay_hints(now);
         self.pump_workspace_diagnostics(now);
         self.pump_preview(now);
+        self.pump_git(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;
         }

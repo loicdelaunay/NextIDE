@@ -201,6 +201,7 @@ impl App {
         self.tool_drop_zones(ui, &th, content);
         self.quick_open(ui, &th);
         self.show_dialog(ui);
+        self.git_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
         self.update_notice(ui, &th);
         self.snackbar_ui(ui, &th);
@@ -721,6 +722,7 @@ impl App {
                 self.toggle_tool(Tool::Problems);
             }
             ui.add_space(8.0);
+            self.git_status_item(ui, th);
 
             // What is happening in the background.
             let activity = if self.build_cancel.is_some() {
@@ -1177,6 +1179,11 @@ impl App {
         let Some(active) = info.active.as_ref().and_then(|a| self.docs.iter().position(|d| d.path == *a)).or(tabs.last().copied()) else { return vec![] };
         let active = if activate.is_some() { self.active } else { active };
         let targets = vec![GroupTargets { group, rect: group_rect, strip: strip_rect, tabs: tab_rects }];
+        // A diff, blame, history or log tab of the Git window.
+        if self.git.tabs.contains_key(&self.docs[active].path) {
+            self.git_tab_view(ui, th, active);
+            return targets;
+        }
 
         // Breadcrumb: project › folders › file › enclosing symbols.
         let root = self.solution.as_ref().map(|s| s.root.clone());

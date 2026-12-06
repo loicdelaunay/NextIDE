@@ -142,6 +142,11 @@ pub enum EditorAction {
     NewGrpcRequest { line: usize },
     /// Right click: ask the server for the fixes of the place (shown atop the menu).
     CodeActions { at: usize },
+    /// Git entries of the context menu: the file's history, its blame.
+    GitHistory,
+    GitBlame,
+    /// A changed-lines mark of the gutter was clicked (0-based line).
+    GitMark { line: usize },
     /// One of those fixes was chosen.
     ApplyCodeAction { action: crate::core::lsp::CodeAction },
     /// One of those fixes is hovered: what it would change.
@@ -359,6 +364,8 @@ pub struct Doc {
     pub hover: Option<Hover>,
     pub signature: Option<SignatureHelp>,
     pub find: Option<Find>,
+    /// Blocks of lines that differ from Git's HEAD (marks in the gutter).
+    pub git_marks: Arc<Vec<crate::core::gitbridge::LineChange>>,
     /// 1-based lines with a breakpoint, and the line the debugger is stopped on.
     pub breakpoints: BTreeSet<usize>,
     pub execution_line: Option<usize>,
@@ -470,6 +477,7 @@ impl Doc {
             hover: None,
             signature: None,
             find: None,
+            git_marks: Arc::new(Vec::new()),
             breakpoints: BTreeSet::new(),
             execution_line: None,
             test_marks: Vec::new(),
@@ -1842,7 +1850,10 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let at = hit(doc, pos);
             // The gutter stays put when the text scrolls horizontally.
             if pos.x < clip.left() + gutter - 8.0 {
-                if response.clicked() {
+                // The right edge of the gutter belongs to the Git marks.
+                let line = doc.buffer.line_col(at).0;
+                let on_git_mark = pos.x > clip.left() + gutter - 20.0 && doc.git_marks.iter().any(|m| line >= m.line && line < m.line + m.count.max(1));
+                if response.clicked() && !on_git_mark {
                     actions.push(EditorAction::ToggleBreakpoint { line: doc.buffer.line_col(at).0 + 1 });
                 }
             } else if response.triple_clicked() {
@@ -2005,6 +2016,16 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 ui.separator();
                 if widgets::menu_item(ui, th, icons::ADD_COMMENT, "Add the selection to the chat", "", has_selection) {
                     actions.push(EditorAction::AskAi { command: "" });
+                }
+            });
+            let git_icon = egui::RichText::new(icons::ACCOUNT_TREE).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
+            ui.menu_button((git_icon, egui::RichText::new("Git").font(widgets::body())), |ui| {
+                ui.set_min_width(220.0);
+                if widgets::menu_item(ui, th, icons::HISTORY, "Show history of this file", "", true) {
+                    actions.push(EditorAction::GitHistory);
+                }
+                if widgets::menu_item(ui, th, icons::PERSON, "Annotate (blame)", "", true) {
+                    actions.push(EditorAction::GitBlame);
                 }
             });
             ui.separator();
@@ -2354,6 +2375,40 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if doc.execution_line == Some(line + 1) {
                 painter.text(marker, Align2::CENTER_CENTER, icons::ARROW_RIGHT, widgets::icon_font(20.0), c.warning);
+            }
+        }
+        // Lines changed since Git's HEAD: bars between the line numbers and the code.
+        for mark in doc.git_marks.iter() {
+            use crate::core::gitbridge::LineChangeKind;
+            let x = gutter_rect.right() - 6.0;
+            let color = match mark.kind {
+                LineChangeKind::Added => c.success,
+                LineChangeKind::Modified => c.info,
+                LineChangeKind::Deleted => c.error,
+            };
+            let rect = if mark.kind == LineChangeKind::Deleted {
+                if mark.line < first || mark.line > last + 1 {
+                    continue;
+                }
+                let y = m.line_top(mark.line);
+                painter.add(egui::Shape::convex_polygon(vec![pos2(x - 1.0, y - 4.0), pos2(x + 4.0, y), pos2(x - 1.0, y + 4.0)], color, Stroke::NONE));
+                Rect::from_center_size(pos2(x + 1.0, y), vec2(8.0, 8.0))
+            } else {
+                let (start, end) = (mark.line.max(first), (mark.line + mark.count).min(last + 1));
+                if start >= end {
+                    continue;
+                }
+                // Line by line, so the Code Vision bands between them stay clear.
+                for line in start..end {
+                    painter.rect_filled(Rect::from_min_max(pos2(x, m.line_top(line) + 1.0), pos2(x + 3.0, m.line_top(line) + row_height - 1.0)), 1.0, color);
+                }
+                Rect::from_min_max(pos2(x, m.line_top(start)), pos2(x + 3.0, m.line_top(end - 1) + row_height))
+            };
+            if response.hover_pos().is_some_and(|p| rect.expand2(vec2(4.0, 0.0)).contains(p)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    actions.push(EditorAction::GitMark { line: mark.line });
+                }
             }
         }
         // Breakpoint column under the pointer, as in Rider: a hand cursor and a ghost breakpoint

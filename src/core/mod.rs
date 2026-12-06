@@ -17,6 +17,7 @@ pub mod doccomment;
 pub mod dotnetdocs;
 pub mod editorconfig;
 pub mod fonts;
+pub mod gitbridge;
 pub mod gpu;
 pub mod httpfile;
 pub mod index;

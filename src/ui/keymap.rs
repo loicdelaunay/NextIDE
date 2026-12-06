@@ -29,6 +29,8 @@ pub enum Command {
     StepOut,
     ToggleChat,
     ToggleTerminal,
+    /// The Git window, its commit message focused.
+    GitCommit,
     // Editor
     Undo,
     Redo,
@@ -53,10 +55,10 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 42] = [
+    pub const ALL: [Command; 43] = [
         Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::FindInFiles, Command::GoToLine, Command::Build, Command::Run,
         Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NewProject, Command::OpenFolder, Command::Settings,
-        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::ToggleTerminal, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
+        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
         Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::FindNext,
         Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
         Command::Rename, Command::ToggleBreakpoint, Command::ShowActions,
@@ -93,6 +95,7 @@ impl Command {
             Command::ToggleToolWindows => DOCK_TO_BOTTOM,
             Command::ToggleChat => SMART_TOY,
             Command::ToggleTerminal => TERMINAL,
+            Command::GitCommit => ACCOUNT_TREE,
             Command::Undo => UNDO,
             Command::Redo => REDO,
             Command::SelectAll => SELECT_ALL,
@@ -141,6 +144,7 @@ impl Command {
             Command::ToggleToolWindows => "Show / hide the tool windows",
             Command::ToggleChat => "Show / hide the AI chat",
             Command::ToggleTerminal => "Show / hide the terminal",
+            Command::GitCommit => "Git: commit",
             Command::Undo => "Undo",
             Command::Redo => "Redo",
             Command::SelectAll => "Select all",
@@ -205,7 +209,7 @@ impl Preset {
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
                 ("Shift+F5", Stop), ("Ctrl+W", CloseTab), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+PageDown", NextTab),
                 ("Ctrl+Shift+Tab", PreviousTab), ("Ctrl+PageUp", PreviousTab), ("Ctrl+Shift+N", NewProject), ("Ctrl+K Ctrl+O", OpenFolder),
-                ("Ctrl+,", Settings), ("Ctrl+B", ToggleExplorer), ("Ctrl+J", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal),
+                ("Ctrl+,", Settings), ("Ctrl+B", ToggleExplorer), ("Ctrl+J", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal), ("Ctrl+Shift+G", GitCommit),
                 ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Shift+Alt+Down", DuplicateLine),
                 ("Ctrl+Shift+K", DeleteLine), ("Ctrl+/", ToggleComment), ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown),
                 ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
@@ -218,7 +222,7 @@ impl Preset {
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
                 ("Shift+F5", Stop), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+Shift+Tab", PreviousTab),
                 ("Ctrl+Shift+N", NewProject), ("Ctrl+Shift+Alt+O", OpenFolder), ("Ctrl+Alt+S", Settings), ("Ctrl+Alt+L", ToggleExplorer),
-                ("Ctrl+Alt+O", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal),
+                ("Ctrl+Alt+O", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal), ("Ctrl+0 Ctrl+G", GitCommit),
                 ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine),
                 ("Ctrl+Shift+L", DeleteLine), ("Ctrl+K Ctrl+/", ToggleComment), ("Ctrl+K Ctrl+C", ToggleComment), ("Ctrl+/", ToggleComment),
                 ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown), ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious),
@@ -233,7 +237,7 @@ impl Preset {
                 ("F8", StepOver), ("F10", StepOver), ("F7", StepInto), ("F11", StepInto), ("Shift+F8", StepOut), ("Shift+F11", StepOut),
                 ("Ctrl+F8", ToggleBreakpoint), ("Ctrl+F2", Stop), ("Shift+F5", Stop),
                 ("Ctrl+F4", CloseTab), ("Alt+Right", NextTab), ("Alt+Left", PreviousTab), ("Ctrl+Alt+Insert", NewProject),
-                ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Alt+F12", ToggleTerminal),
+                ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Alt+F12", ToggleTerminal), ("Ctrl+K", GitCommit), ("Alt+0", GitCommit),
                 ("Ctrl+Z", Undo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine), ("Ctrl+Y", DeleteLine),
                 ("Ctrl+/", ToggleComment), ("Alt+Shift+Up", MoveLineUp), ("Alt+Shift+Down", MoveLineDown), ("Ctrl+F", Find),
                 ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Q", QuickDocumentation), ("Ctrl+Alt+L", Format),

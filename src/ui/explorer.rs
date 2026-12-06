@@ -123,6 +123,8 @@ pub struct Explorer {
     pub options: ExplorerOptions,
     /// Scroll the selected row into view on the next frame.
     pub scroll_to_selected: bool,
+    /// Git state of changed and ignored files and folders (their names are coloured).
+    pub vcs: Arc<HashMap<PathBuf, crate::core::gitbridge::FileState>>,
 }
 
 pub fn project_icon(kind: ProjectKind) -> &'static str {
@@ -400,7 +402,8 @@ impl Explorer {
                         actions.push(ExplorerAction::DragOut(target));
                     }
                 }
-                let fg = if selected { c.on_secondary_container } else { c.on_surface };
+                let git_state = if matches!(row.kind, RowKind::File | RowKind::Dir) { self.vcs.get(&row.path).copied() } else { None };
+                let fg = if selected { c.on_secondary_container } else { git_state.map(|s| super::git::state_color(th, s)).unwrap_or(c.on_surface) };
                 let mut x = rect.left() + 10.0 + row.depth as f32 * 14.0;
                 let mid = rect.center().y;
                 let chevron = egui::Rect::from_min_max(pos2(x - 2.0, rect.top()), pos2(x + 16.0, rect.bottom()));

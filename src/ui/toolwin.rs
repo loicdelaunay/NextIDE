@@ -130,6 +130,7 @@ impl App {
             Tool::Usages => (!self.usages.1.is_empty()).then_some((self.usages.1.len(), th.c.primary)),
             Tool::Tests => self.tests_badge(th),
             Tool::Security => self.security_badge(th),
+            Tool::Git => self.git_badge(th),
             Tool::NuGet => {
                 let updates: usize = self.nuget.updates.values().map(Vec::len).sum();
                 (updates > 0).then_some((updates, th.c.error))
