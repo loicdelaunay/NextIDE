@@ -152,6 +152,12 @@ pub fn parse_launch_profiles(text: &str) -> Vec<LaunchProfile> {
 
 /// JSON with comments and trailing commas, as Visual Studio writes it.
 pub fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(&strip_jsonc(text)).ok()
+}
+
+/// The plain JSON of a JSONC text: comments and trailing commas removed, line breaks kept (the
+/// positions of parse errors still match the file).
+pub fn strip_jsonc(text: &str) -> String {
     // Visual Studio writes a byte order mark first.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut clean = String::with_capacity(text.len());
@@ -187,6 +193,9 @@ pub fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
                     if last == '*' && c == '/' {
                         break;
                     }
+                    if c == '\n' {
+                        clean.push('\n');
+                    }
                     last = c;
                 }
             }
@@ -202,7 +211,7 @@ pub fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
             _ => clean.push(ch),
         }
     }
-    serde_json::from_str(&clean).ok()
+    clean
 }
 
 /// The configurations offered before any is saved: one per runnable project, or one per

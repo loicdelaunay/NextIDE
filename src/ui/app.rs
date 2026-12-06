@@ -66,6 +66,11 @@ pub enum Msg {
     /// The NVIDIA card found (if any) and the machine's memory, in MB.
     GpuDetected(Option<crate::core::gpu::Gpu>, Option<u64>),
     FontsScanned(Vec<crate::core::fonts::SystemFont>),
+    /// The plugins read for a solution root (`plugins_ui.rs`), and an external tool that ended.
+    PluginsLoaded(Option<PathBuf>, Vec<crate::core::plugins::Plugin>),
+    ExternalToolDone(String, Result<i32, String>),
+    /// Work of the Remote window done in the background, applied on the interface thread.
+    Remote(Box<dyn FnOnce(&mut App) + Send>),
     NuGetUpdates(HashMap<PathBuf, Vec<crate::core::nuget::PackageUpdate>>),
     /// The restore of every .NET project checked; `true` when the solution was just opened for
     /// the first time (its dependencies are then installed if needed).
@@ -233,7 +238,8 @@ pub struct QuickOpen {
     pub types: Vec<SymbolHit>,
     pub members: Vec<SymbolHit>,
     pub files: Vec<FileHit>,
-    pub actions: Vec<Command>,
+    /// Commands and external tools of plugins.
+    pub actions: Vec<super::keymap::Action>,
     pub text: Vec<TextHit>,
     /// The shortened query actually used when nothing matched the full one.
     pub near: Option<String>,
@@ -345,6 +351,10 @@ pub struct Startup {
     pub seed: Option<String>,
     pub theme: Option<String>,
     pub keymap: Option<String>,
+    /// Interface language for this run (en, fr, system), and where to write the texts shown
+    /// without a translation.
+    pub lang: Option<String>,
+    pub dump_untranslated: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub wait: f64,
 }
@@ -416,6 +426,8 @@ pub struct App {
     index_cancel: Arc<AtomicBool>,
 
     pub(super) keymap: Keymap,
+    /// Settings > Keymap: search, find by shortcut, the shortcut being captured.
+    pub(super) keymap_editor: super::keymap_editor::KeymapEditor,
     /// The settings page shown last, reopened next time.
     pub(super) settings_tab: super::dialogs::SettingsTab,
     pub(super) quick_text: Option<(u64, Vec<TextHit>)>,
@@ -506,6 +518,10 @@ pub struct App {
     pub(super) pending_open: Option<PathBuf>,
     /// Refactoring and code analysis (TODO window, Refactor This, Generate, hierarchies…).
     pub(super) analysis: super::analysis::AnalysisState,
+    /// Plugins: the list, the tool waiting for the user, Settings > Plugins.
+    pub(super) plugins: super::plugins_ui::PluginsState,
+    /// The Remote window: targets, the folder shown, remote files open in the editor.
+    pub(super) remote: super::remote_ui::RemoteState,
     /// .NET technologies around the code: .resx grids, EF Core, publish profiles, Docker…
     pub(super) tech: super::tech::TechState,
 }
@@ -630,6 +646,7 @@ impl App {
             fonts_scanning: false,
             settings_tab: super::dialogs::SettingsTab::Appearance,
             keymap: Keymap::new(Preset::from_id(&startup.keymap.clone().unwrap_or_else(|| db.setting_or(keys::KEYMAP, "vscode")))),
+            keymap_editor: Default::default(),
             breakpoints: Default::default(),
             debug: None,
             debugger: Default::default(),
@@ -659,6 +676,8 @@ impl App {
             media: Default::default(),
             pending_open: None,
             analysis: Default::default(),
+            plugins: Default::default(),
+            remote: Default::default(),
             tech: Default::default(),
             startup: startup.clone(),
             paths,
@@ -668,7 +687,9 @@ impl App {
         if let Ok(executable) = std::env::current_exe() {
             update::cleanup(&executable);
         }
-        super::editor_replace::set_bar_keys(app.keymap.shortcut(Command::Find), app.keymap.shortcut(Command::Replace));
+        app.rebuild_keymap();
+        app.apply_language();
+        app.start_untranslated_dump();
         app.apply_network_settings();
         app.check_for_updates(false);
 
@@ -763,7 +784,7 @@ impl App {
     pub(super) fn set_keymap(&mut self, preset: Preset) {
         self.keymap = Keymap::new(preset);
         self.db.set_setting(keys::KEYMAP, preset.id());
-        super::editor_replace::set_bar_keys(self.keymap.shortcut(Command::Find), self.keymap.shortcut(Command::Replace));
+        self.rebuild_keymap();
     }
 
     /// Runs a command coming from the keymap or a menu.
@@ -1169,7 +1190,7 @@ impl App {
         }
         let format = self.db.setting_bool(keys::EDITOR_FORMAT_ON_SAVE, false);
         let Some(doc) = self.docs.get(index) else { return };
-        let formats = ServerKind::for_language(doc.language).map(|k| self.server_ready(k)).unwrap_or(false) || doc.language == crate::core::syntax::Language::Json;
+        let formats = ServerKind::for_file(doc.language, &doc.path).map(|k| self.server_ready(k)).unwrap_or(false) || doc.language == crate::core::syntax::Language::Json;
         if format && formats {
             self.format_doc(index, true);
             return;
@@ -1185,7 +1206,7 @@ impl App {
         match doc.save() {
             Ok(()) => {
                 let path = doc.path.clone();
-                let kind = ServerKind::for_language(doc.language);
+                let kind = ServerKind::for_file(doc.language, &doc.path);
                 // Disjoint fields: the document is borrowed mutably, the clients immutably.
                 let mut clients: Vec<(ServerKind, &LspClient)> = self.lsp.iter().map(|c| (ServerKind::CSharp, c)).collect();
                 clients.extend(self.servers.iter().filter_map(|(k, s)| s.client.as_ref().map(|c| (*k, c))));
@@ -1219,6 +1240,7 @@ impl App {
                 }
                 self.git_file_saved(&path);
                 self.analysis_file_saved(&path);
+                self.remote_file_saved(&path);
                 self.tech_file_saved(&path);
             }
             Err(error) => self.error(error),
@@ -1398,7 +1420,7 @@ impl App {
                 }
             }
             let doc = &self.docs[index];
-            let Some(kind) = ServerKind::for_language(doc.language) else { continue };
+            let Some(kind) = ServerKind::for_file(doc.language, &doc.path) else { continue };
             let usable = match kind {
                 ServerKind::CSharp => self.lsp.is_some() && self.lsp_state != LspState::Starting,
                 other => self.servers.get(&other).map(|s| s.client.is_some()).unwrap_or(false),
@@ -1465,7 +1487,7 @@ impl App {
                 EditorAction::Rename { at } => {
                     if let Some(doc) = self.docs.get(index) {
                         let word = doc.buffer.word_range(at);
-                        let kind = ServerKind::for_language(doc.language);
+                        let kind = ServerKind::for_file(doc.language, &doc.path);
                         if !word.is_empty() && kind.map(|k| self.server_ready(k)).unwrap_or(false) {
                             self.dialog = Some(Dialog::rename(doc.path.clone(), word.start, doc.buffer.slice(word)));
                         } else if let Some(kind) = kind {
@@ -1811,7 +1833,7 @@ impl App {
                 LspEvent::RefreshDiagnostics => {
                     self.workspace_outdated = true;
                     for doc in &mut self.docs {
-                        if ServerKind::for_language(doc.language) == Some(kind) {
+                        if ServerKind::for_file(doc.language, &doc.path) == Some(kind) {
                             doc.diagnostics_pulled_version = None;
                         }
                     }
@@ -1832,7 +1854,7 @@ impl App {
                     self.apply_workspace_edit(&edit);
                 }
                 LspEvent::RefreshInlayHints => {
-                    for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+                    for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
                         doc.inlay_requested = None;
                     }
                 }
@@ -2951,6 +2973,9 @@ impl App {
                     self.fonts_scanning = false;
                     self.system_fonts = Some(fonts);
                 }
+                Msg::PluginsLoaded(root, list) => self.on_plugins_loaded(root, list),
+                Msg::ExternalToolDone(name, result) => self.on_external_tool_done(name, result),
+                Msg::Remote(apply) => apply(self),
                 Msg::Http(apply) => apply(self),
                 Msg::DebugReady(result) => match result {
                     Ok((program, launch)) => self.launch_debugger(program, launch),

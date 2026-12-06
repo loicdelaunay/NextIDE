@@ -38,7 +38,7 @@ impl App {
         for kind in kinds {
             let ready = self.server_ready(kind);
             if ready && self.semantic.ready.get(&kind) != Some(&true) {
-                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
                     doc.semantic_version = None;
                     doc.semantic_requested = None;
                 }

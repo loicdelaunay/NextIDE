@@ -283,6 +283,37 @@ impl Command {
     }
 }
 
+/// What a shortcut runs: a command of the IDE, or an external tool of a plugin (by its id,
+/// `<plugin>/<tool>`). The id is how the user's shortcuts are saved.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Action {
+    Command(Command),
+    Tool(String),
+}
+
+impl Action {
+    pub fn id(&self) -> String {
+        match self {
+            Action::Command(command) => format!("{command:?}"),
+            Action::Tool(id) => format!("tool:{id}"),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.strip_prefix("tool:") {
+            Some(tool) => Some(Action::Tool(tool.to_string())),
+            None => Command::ALL.into_iter().find(|c| format!("{c:?}") == id).map(Action::Command),
+        }
+    }
+}
+
+/// An external tool's place in the keymap: its id and the shortcut its plugin suggests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolKey {
+    pub id: String,
+    pub defaults: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
     VsCode,
@@ -405,6 +436,45 @@ pub fn strip_modifier_keys(ctx: &egui::Context) {
     ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key, .. } if is_modifier_key(*key))));
 }
 
+/// The label of a key press ("Ctrl+Shift+K"), for capturing a new shortcut; none for a
+/// modifier key alone.
+pub fn stroke_label(key: Key, modifiers: Modifiers) -> Option<String> {
+    (!is_modifier_key(key)).then(|| Stroke::from_event(key, modifiers).label())
+}
+
+/// A shortcut written by hand or saved, in the keymap's own spelling ("Alt+Shift+Up" →
+/// "Shift+Alt+Up"); none when a stroke cannot be read.
+pub fn normalize_shortcut(text: &str) -> Option<String> {
+    if text == "Shift Shift" {
+        return Some(text.to_string());
+    }
+    let strokes: Option<Vec<String>> = text.split(' ').filter(|s| !s.is_empty()).map(|s| Stroke::parse(s).map(|s| s.label())).collect();
+    strokes.filter(|s| !s.is_empty() && s.len() <= 2).map(|s| s.join(" "))
+}
+
+/// A shortcut as shown to the user. On macOS, Cmd and Ctrl both trigger the "Ctrl" bindings
+/// (`Stroke::from_event`) and Cmd is the one Mac users expect: "Cmd+S". The keys whose Cmd
+/// version macOS keeps for itself (Cmd+Tab, Cmd+Space, Cmd+`, Cmd+H, Cmd+M, Cmd+Q) still say
+/// Ctrl, the key that reaches the IDE. Elsewhere, and in unit tests, the label is unchanged.
+pub fn display_shortcut(label: &str) -> String {
+    if cfg!(target_os = "macos") && !cfg!(test) { mac_label(label) } else { label.to_string() }
+}
+
+/// "Ctrl+K Ctrl+D" as macOS shows it: "Cmd+K Cmd+D".
+fn mac_label(label: &str) -> String {
+    label
+        .split(' ')
+        .map(|stroke| {
+            let key = stroke.rsplit('+').next().unwrap_or("");
+            match stroke.strip_prefix("Ctrl+") {
+                Some(rest) if !["Tab", "Space", "`", "H", "M", "Q"].contains(&key) => format!("Cmd+{rest}"),
+                _ => stroke.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// One key press with its modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stroke {
@@ -433,9 +503,10 @@ impl Stroke {
         let mut key = None;
         for part in text.split('+') {
             match part {
-                "Ctrl" => stroke.ctrl = true,
+                // "Cmd": shortcuts as macOS shows them (both keys trigger them, see `display_shortcut`).
+                "Ctrl" | "Cmd" => stroke.ctrl = true,
                 "Shift" => stroke.shift = true,
-                "Alt" => stroke.alt = true,
+                "Alt" | "Option" => stroke.alt = true,
                 "/" => key = Some(Key::Slash),
                 "," => key = Some(Key::Comma),
                 "Up" => key = Some(Key::ArrowUp),
@@ -482,15 +553,41 @@ impl Stroke {
     }
 }
 
+/// A binding runs a command, or the external tool of that index in `Keymap::tools`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Command(Command),
+    Tool(usize),
+}
+
+impl Target {
+    fn is_editor(self) -> bool {
+        matches!(self, Target::Command(command) if command.is_editor())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Binding {
     first: Stroke,
     second: Option<Stroke>,
-    command: Command,
+    command: Target,
+}
+
+/// "Ctrl+K Ctrl+D", "F5".
+fn binding_label(binding: &Binding) -> String {
+    match binding.second {
+        Some(second) => format!("{} {}", binding.first.label(), second.label()),
+        None => binding.first.label(),
+    }
 }
 
 pub struct Keymap {
     pub preset: Preset,
+    /// The user's shortcuts in this preset (Settings > Keymap), already applied.
+    pub overrides: crate::core::keybindings::KeyOverrides,
+    /// External tools that can have shortcuts, and the ones fired since `take_fired_tools`.
+    tools: Vec<ToolKey>,
+    fired_tools: Vec<String>,
     bindings: Vec<Binding>,
     double_shift: Option<Command>,
     /// First stroke of a chord waiting for its second stroke, with the time it was pressed.
@@ -502,20 +599,111 @@ pub struct Keymap {
 
 impl Keymap {
     pub fn new(preset: Preset) -> Self {
-        let mut bindings = Vec::new();
-        let mut double_shift = None;
-        for (text, command) in preset.table() {
-            if *text == "Shift Shift" {
-                double_shift = Some(*command);
-                continue;
-            }
-            let mut strokes = text.split(' ').map(Stroke::parse);
-            if let Some(Some(first)) = strokes.next() {
-                let second = strokes.next().flatten();
-                bindings.push(Binding { first, second, command: *command });
+        Self::with_overrides(preset, Default::default(), Vec::new())
+    }
+
+    /// The preset with the user's shortcuts in place of its own for the actions they changed,
+    /// and the external tools (their plugin's shortcut unless changed).
+    pub fn with_overrides(preset: Preset, overrides: crate::core::keybindings::KeyOverrides, tools: Vec<ToolKey>) -> Self {
+        let mut keymap = Self { preset, overrides, tools, fired_tools: Vec::new(), bindings: Vec::new(), double_shift: None, pending: None, shift_was_down: false, shift_clean: false, last_shift_tap: -10.0 };
+        let mut targets: Vec<(Target, Vec<String>)> = Vec::new();
+        for command in Command::ALL {
+            let action = Action::Command(command);
+            let list = keymap.overrides.get(&action.id()).map(<[String]>::to_vec).unwrap_or_else(|| keymap.default_labels(&action));
+            targets.push((Target::Command(command), list));
+        }
+        for (index, tool) in keymap.tools.iter().enumerate() {
+            let list = keymap.overrides.get(&Action::Tool(tool.id.clone()).id()).map(<[String]>::to_vec).unwrap_or_else(|| tool.defaults.clone());
+            targets.push((Target::Tool(index), list));
+        }
+        for (target, list) in targets {
+            for text in list {
+                keymap.bind(&text, target);
             }
         }
-        Self { preset, bindings, double_shift, pending: None, shift_was_down: false, shift_clean: false, last_shift_tap: -10.0 }
+        keymap
+    }
+
+    fn bind(&mut self, text: &str, target: Target) {
+        if text == "Shift Shift" {
+            if let Target::Command(command) = target {
+                self.double_shift = Some(command);
+            }
+            return;
+        }
+        let mut strokes = text.split(' ').filter(|s| !s.is_empty()).map(Stroke::parse);
+        if let Some(Some(first)) = strokes.next() {
+            let second = strokes.next().flatten();
+            self.bindings.push(Binding { first, second, command: target });
+        }
+    }
+
+    fn target(&self, action: &Action) -> Option<Target> {
+        match action {
+            Action::Command(command) => Some(Target::Command(*command)),
+            Action::Tool(id) => self.tools.iter().position(|t| t.id == *id).map(Target::Tool),
+        }
+    }
+
+    fn action(&self, target: Target) -> Action {
+        match target {
+            Target::Command(command) => Action::Command(command),
+            Target::Tool(index) => Action::Tool(self.tools.get(index).map(|t| t.id.clone()).unwrap_or_default()),
+        }
+    }
+
+    /// The shortcuts of an action in the preset itself (or its plugin), before the user's changes.
+    pub fn default_labels(&self, action: &Action) -> Vec<String> {
+        match action {
+            Action::Command(command) => self.preset.table().iter().filter(|(_, c)| c == command).filter_map(|(text, _)| normalize_shortcut(text)).collect(),
+            Action::Tool(id) => self.tools.iter().find(|t| t.id == *id).map(|t| t.defaults.iter().filter_map(|s| normalize_shortcut(s)).collect()).unwrap_or_default(),
+        }
+    }
+
+    /// Every shortcut bound to an action, the user's changes included.
+    pub fn action_labels(&self, action: &Action) -> Vec<String> {
+        let Some(target) = self.target(action) else { return Vec::new() };
+        let mut labels: Vec<String> = Vec::new();
+        if matches!(target, Target::Command(command) if self.double_shift == Some(command)) {
+            labels.push("Shift Shift".to_string());
+        }
+        for binding in self.bindings.iter().filter(|b| b.command == target) {
+            labels.push(binding_label(binding));
+        }
+        labels
+    }
+
+    /// The external tools the keymap knows.
+    pub fn tools(&self) -> &[ToolKey] {
+        &self.tools
+    }
+
+    /// The external tools whose shortcut was pressed since the last call.
+    pub fn take_fired_tools(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.fired_tools)
+    }
+
+    /// The other actions a shortcut would clash with: the same keys, or a single key that is the
+    /// first stroke of a chord (or the other way round), which would make one of them unreachable.
+    pub fn conflicts(&self, shortcut: &str, except: &Action) -> Vec<(Action, String)> {
+        let mut found: Vec<(Action, String)> = Vec::new();
+        if shortcut == "Shift Shift" {
+            if let Some(command) = self.double_shift.filter(|c| Action::Command(*c) != *except) {
+                found.push((Action::Command(command), shortcut.to_string()));
+            }
+            return found;
+        }
+        let mut strokes = shortcut.split(' ').filter(|s| !s.is_empty()).map(Stroke::parse);
+        let Some(Some(first)) = strokes.next() else { return found };
+        let second = strokes.next().flatten();
+        for binding in self.bindings.iter().filter(|b| b.first == first) {
+            let action = self.action(binding.command);
+            let clash = binding.second == second || binding.second.is_some() != second.is_some();
+            if clash && action != *except {
+                found.push((action, binding_label(binding)));
+            }
+        }
+        found
     }
 
     /// The primary shortcut of a command, for menus and tooltips ("Ctrl+K Ctrl+D").
@@ -529,11 +717,8 @@ impl Keymap {
         if self.double_shift == Some(command) {
             labels.push("Shift Shift".to_string());
         }
-        for binding in self.bindings.iter().filter(|b| b.command == command) {
-            labels.push(match binding.second {
-                Some(second) => format!("{} {}", binding.first.label(), second.label()),
-                None => binding.first.label(),
-            });
+        for binding in self.bindings.iter().filter(|b| b.command == Target::Command(command)) {
+            labels.push(display_shortcut(&binding_label(binding)));
         }
         labels
     }
@@ -542,13 +727,16 @@ impl Keymap {
     /// the terminal to let a few shortcuts through.
     pub fn command_for(&self, key: Key, modifiers: Modifiers) -> Option<Command> {
         let stroke = Stroke::from_event(key, modifiers);
-        self.bindings.iter().find(|b| b.first == stroke && b.second.is_none()).map(|b| b.command)
+        self.bindings.iter().find(|b| b.first == stroke && b.second.is_none()).and_then(|b| match b.command {
+            Target::Command(command) => Some(command),
+            Target::Tool(_) => None,
+        })
     }
 
     /// The first one-stroke shortcut of a command, as egui describes it (for widgets that
     /// handle a command's key themselves while a text field has the focus).
     pub fn shortcut(&self, command: Command) -> Option<egui::KeyboardShortcut> {
-        let binding = self.bindings.iter().find(|b| b.command == command && b.second.is_none())?;
+        let binding = self.bindings.iter().find(|b| b.command == Target::Command(command) && b.second.is_none())?;
         let stroke = binding.first;
         let modifiers = Modifiers { alt: stroke.alt, shift: stroke.shift, command: stroke.ctrl, ctrl: false, mac_cmd: false };
         Some(egui::KeyboardShortcut::new(modifiers, stroke.key))
@@ -556,7 +744,7 @@ impl Keymap {
 
     /// "Ctrl+K…" while a chord is half typed.
     pub fn pending_label(&self) -> Option<String> {
-        self.pending.map(|(stroke, _)| format!("{}…", stroke.label()))
+        self.pending.map(|(stroke, _)| format!("{}…", display_shortcut(&stroke.label())))
     }
 
     /// Resolves key presses into commands. Returns the commands and whether each key event
@@ -568,6 +756,7 @@ impl Keymap {
             self.pending = None;
         }
         let allowed = |binding: &&Binding| editor_focused || !binding.command.is_editor();
+        let mut fired: Vec<Target> = Vec::new();
 
         for (index, stroke) in strokes.iter().enumerate() {
             if let Some((first, _)) = self.pending.take() {
@@ -577,7 +766,7 @@ impl Keymap {
                     b.first == first && b.second.map(|s| s == *stroke || (s.key == stroke.key && s.shift == stroke.shift && s.alt == stroke.alt)).unwrap_or(false)
                 });
                 if let Some(binding) = found {
-                    commands.push(binding.command);
+                    fired.push(binding.command);
                 }
                 continue;
             }
@@ -587,8 +776,14 @@ impl Keymap {
                 continue;
             }
             if let Some(binding) = self.bindings.iter().filter(allowed).find(|b| b.first == *stroke && b.second.is_none()) {
-                commands.push(binding.command);
+                fired.push(binding.command);
                 consumed[index] = true;
+            }
+        }
+        for target in fired {
+            match target {
+                Target::Command(command) => commands.push(command),
+                Target::Tool(index) => self.fired_tools.extend(self.tools.get(index).map(|t| t.id.clone())),
             }
         }
         (commands, consumed)
@@ -815,5 +1010,98 @@ mod tests {
         assert_eq!(code.resolve(&[stroke("Ctrl+Shift+B")], 0.0, false).0, [Command::Build]);
         // Plain typing is never consumed.
         assert_eq!(code.resolve(&[stroke("A"), stroke("Shift+B")], 0.0, true), (vec![], vec![false, false]));
+    }
+
+    #[test]
+    fn user_shortcuts_replace_the_presets_and_survive_a_round_trip() {
+        use crate::core::keybindings::KeyOverrides;
+        let format = Action::Command(Command::Format);
+        let base = Keymap::new(Preset::VsCode);
+        let defaults = base.default_labels(&format);
+        assert_eq!(defaults, ["Shift+Alt+F"]);
+
+        // Add: Format also on Ctrl+Alt+L, written in another order of modifiers.
+        let mut overrides = KeyOverrides::default();
+        overrides.add(&format.id(), &normalize_shortcut("Alt+Ctrl+L").unwrap(), &defaults, &defaults);
+        // Remove: delete line loses its only shortcut.
+        let delete = Action::Command(Command::DeleteLine);
+        overrides.remove(&delete.id(), "Ctrl+Shift+K", &base.action_labels(&delete), &base.default_labels(&delete));
+        // A chord of the user's own.
+        let todo = Action::Command(Command::ShowTodo);
+        overrides.set(&todo.id(), vec!["Ctrl+M Ctrl+T".into()], &base.default_labels(&todo));
+        // Persisted and read back, as the settings store does.
+        let overrides = KeyOverrides::from_json(&overrides.to_json());
+        let mut keymap = Keymap::with_overrides(Preset::VsCode, overrides.clone(), Vec::new());
+        assert_eq!(keymap.labels(Command::Format), ["Shift+Alt+F", "Ctrl+Alt+L"]);
+        assert_eq!(keymap.resolve(&[stroke("Ctrl+Alt+L")], 0.0, true).0, [Command::Format]);
+        assert!(keymap.labels(Command::DeleteLine).is_empty());
+        assert_eq!(keymap.resolve(&[stroke("Ctrl+Shift+K")], 1.0, true), (vec![], vec![false]));
+        assert_eq!(keymap.label(Command::ShowTodo), "Ctrl+M Ctrl+T");
+        assert!(keymap.resolve(&[stroke("Ctrl+M")], 2.0, false).0.is_empty());
+        assert_eq!(keymap.resolve(&[stroke("Ctrl+T")], 2.2, false).0, [Command::ShowTodo]);
+        // The default chord of the preset is gone, the others are untouched.
+        assert_eq!(keymap.command_for(Key::T, Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT), None);
+        assert_eq!(keymap.label(Command::Save), "Ctrl+S");
+
+        // Reset: back to the preset.
+        let mut overrides = overrides;
+        overrides.reset(&format.id());
+        let keymap = Keymap::with_overrides(Preset::VsCode, overrides, Vec::new());
+        assert_eq!(keymap.labels(Command::Format), ["Shift+Alt+F"]);
+        // Another preset does not see these changes.
+        assert_eq!(Keymap::new(Preset::Rider).label(Command::DeleteLine), "Ctrl+Y");
+        assert_eq!(Action::from_id(&format.id()), Some(format));
+        assert_eq!(Action::from_id("tool:user/grep"), Some(Action::Tool("user/grep".into())));
+        assert_eq!(Action::from_id("NoSuchCommand"), None);
+    }
+
+    #[test]
+    fn conflicts_name_the_other_action_and_chord_prefixes() {
+        let code = Keymap::new(Preset::VsCode);
+        let format = Action::Command(Command::Format);
+        assert_eq!(code.conflicts("Ctrl+D", &format), [(Action::Command(Command::AddNextOccurrence), "Ctrl+D".to_string())]);
+        assert_eq!(code.conflicts("Ctrl+K Ctrl+D", &format), [(Action::Command(Command::SkipOccurrence), "Ctrl+K Ctrl+D".to_string())]);
+        // A single Ctrl+K would hide every Ctrl+K chord.
+        let prefix = code.conflicts("Ctrl+K", &format);
+        assert!(prefix.len() > 5 && prefix.iter().any(|(a, l)| *a == Action::Command(Command::SaveAll) && l == "Ctrl+K S"));
+        // A chord starting with a key bound alone hides that key's command.
+        assert_eq!(code.conflicts("Ctrl+D Ctrl+X", &format), [(Action::Command(Command::AddNextOccurrence), "Ctrl+D".to_string())]);
+        // Free keys, and the action's own shortcut, are no conflict.
+        assert!(code.conflicts("Ctrl+K Ctrl+Q", &format).is_empty() && code.conflicts("Ctrl+Alt+F12", &format).is_empty());
+        assert!(code.conflicts("Shift+Alt+F", &format).is_empty());
+        assert_eq!(Keymap::new(Preset::Rider).conflicts("Shift Shift", &format), [(Action::Command(Command::SearchEverywhere), "Shift Shift".to_string())]);
+        assert_eq!(stroke_label(Key::K, Modifiers::CTRL | Modifiers::SHIFT).as_deref(), Some("Ctrl+Shift+K"));
+        assert_eq!(stroke_label(Key::ShiftLeft, Modifiers::SHIFT), None);
+        assert_eq!(normalize_shortcut("Alt+Shift+Up").as_deref(), Some("Shift+Alt+Up"));
+        assert_eq!(normalize_shortcut("Ctrl+Nope"), None);
+        assert_eq!(normalize_shortcut("A B C"), None);
+        // macOS: Cmd in the labels, except where macOS keeps Cmd for itself; Cmd and Option read back.
+        assert_eq!(mac_label("Ctrl+K Ctrl+D"), "Cmd+K Cmd+D");
+        assert_eq!((mac_label("Ctrl+Tab"), mac_label("Ctrl+Space"), mac_label("Shift+F6")), ("Ctrl+Tab".into(), "Ctrl+Space".into(), "Shift+F6".into()));
+        assert_eq!(normalize_shortcut("Cmd+Option+L").as_deref(), Some("Ctrl+Alt+L"));
+    }
+
+    #[test]
+    fn external_tools_get_shortcuts_like_commands() {
+        use crate::core::keybindings::KeyOverrides;
+        let tools = vec![ToolKey { id: "user/grep".into(), defaults: vec!["Ctrl+Alt+G".into()] }, ToolKey { id: "user/fmt".into(), defaults: vec![] }];
+        let mut keymap = Keymap::with_overrides(Preset::VsCode, KeyOverrides::default(), tools.clone());
+        let grep = Action::Tool("user/grep".into());
+        assert_eq!(keymap.action_labels(&grep), ["Ctrl+Alt+G"]);
+        assert!(keymap.resolve(&[stroke("Ctrl+Alt+G")], 0.0, false).0.is_empty());
+        assert_eq!(keymap.take_fired_tools(), ["user/grep"]);
+        assert!(keymap.take_fired_tools().is_empty());
+        assert_eq!(keymap.command_for(Key::G, Modifiers::CTRL | Modifiers::ALT), None);
+        assert_eq!(keymap.conflicts("Ctrl+Alt+G", &Action::Command(Command::Format)), [(grep.clone(), "Ctrl+Alt+G".to_string())]);
+        // The user moves it to a chord.
+        let mut overrides = KeyOverrides::default();
+        overrides.set(&grep.id(), vec!["Ctrl+K G".into()], &keymap.default_labels(&grep));
+        let fmt = Action::Tool("user/fmt".into());
+        overrides.add(&fmt.id(), "Ctrl+Alt+F", &[], &[]);
+        let mut keymap = Keymap::with_overrides(Preset::VsCode, overrides, tools);
+        keymap.resolve(&[stroke("Ctrl+K")], 0.0, true);
+        keymap.resolve(&[stroke("G")], 0.1, true);
+        keymap.resolve(&[stroke("Ctrl+Alt+F")], 0.2, true);
+        assert_eq!(keymap.take_fired_tools(), ["user/grep", "user/fmt"]);
     }
 }

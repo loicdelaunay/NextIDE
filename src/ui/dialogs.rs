@@ -4,7 +4,7 @@ use super::app::App;
 use super::explorer::{class_template, project_icon};
 use super::app::UpdateState;
 use super::icons;
-use super::keymap::{Command, Preset};
+use super::keymap::Command;
 use super::theme::{self, Theme, ThemePreset};
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
@@ -50,6 +50,8 @@ pub enum SettingsTab {
     /// TODO patterns, analyzers, NextIDE's inspections, spell checking, code cleanup.
     Inspections,
     Keyboard,
+    /// Installed plugins, external tools.
+    Plugins,
     Sdk,
     Ai,
     Network,
@@ -58,7 +60,7 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 11] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Terminal, SettingsTab::Features, SettingsTab::Inspections, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
+    pub const ALL: [SettingsTab; 12] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Terminal, SettingsTab::Features, SettingsTab::Inspections, SettingsTab::Keyboard, SettingsTab::Plugins, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -68,6 +70,7 @@ impl SettingsTab {
             SettingsTab::Features => "Features",
             SettingsTab::Inspections => "Inspections",
             SettingsTab::Keyboard => "Keymap",
+            SettingsTab::Plugins => "Plugins",
             SettingsTab::Sdk => "SDKs & tools",
             SettingsTab::Ai => "AI",
             SettingsTab::Network => "Network",
@@ -84,6 +87,7 @@ impl SettingsTab {
             SettingsTab::Features => icons::TUNE,
             SettingsTab::Inspections => icons::RULE,
             SettingsTab::Keyboard => icons::KEYBOARD,
+            SettingsTab::Plugins => icons::EXTENSION,
             SettingsTab::Sdk => icons::DEPLOYED_CODE,
             SettingsTab::Ai => icons::AUTO_AWESOME,
             SettingsTab::Network => icons::PUBLIC,
@@ -477,7 +481,7 @@ impl App {
                     ui.set_width(520.0);
                     let name = project.file_stem().and_then(|n| n.to_str()).unwrap_or("project").to_string();
                     dialog_title(ui, &th, icons::HUB, &format!("References of {name}"));
-                    ui.add(egui::Label::new(egui::RichText::new("The projects of the solution it uses (ProjectReference). NuGet packages are managed in the Libs window.").font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr("The projects of the solution it uses (ProjectReference). NuGet packages are managed in the Libs window.")).font(widgets::body()).color(c.on_surface_variant)).wrap());
                     ui.add_space(4.0);
                     if others.is_empty() {
                         widgets::text(ui, "No other .NET project in this solution.", widgets::small(), c.outline);
@@ -602,7 +606,7 @@ impl App {
                                 let (rect, response) = widgets::row(ui, &th, ("settings-page", page.title()), 40.0, selected);
                                 let fg = if selected { c.on_secondary_container } else { c.on_surface_variant };
                                 ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), egui::Align2::CENTER_CENTER, page.icon(), widgets::icon_font(20.0), fg);
-                                ui.painter().text(pos2(rect.left() + 48.0, rect.center().y), egui::Align2::LEFT_CENTER, page.title(), widgets::label(), if selected { fg } else { c.on_surface });
+                                ui.painter().text(pos2(rect.left() + 48.0, rect.center().y), egui::Align2::LEFT_CENTER, crate::core::i18n::tr(page.title()), widgets::label(), if selected { fg } else { c.on_surface });
                                 if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     *tab = page;
                                     self.settings_tab = page;
@@ -625,6 +629,8 @@ impl App {
                                     SettingsTab::Network => self.network_settings_page(ui, &th),
                                     SettingsTab::Terminal => self.terminal_settings_page(ui, &th),
                                     SettingsTab::Inspections => self.inspections_settings_page(ui, &th),
+                                    SettingsTab::Keyboard => self.keymap_settings_page(ui, &th),
+                                    SettingsTab::Plugins => self.plugins_settings_page(ui, &th),
                                     page => self.settings_content(ui, &th, page),
                                 }
                                 ui.add_space(12.0);
@@ -716,7 +722,7 @@ impl App {
                     ui.set_width(270.0);
                     widgets::text(ui, title, widgets::label(), c.on_surface);
                     if !detail.is_empty() {
-                        ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr(detail)).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
@@ -732,6 +738,13 @@ impl App {
                         preset = *candidate;
                     }
         }
+                // The themes of plugins (Settings > Plugins).
+                for (index, (_, theme)) in crate::core::plugins::themes(&crate::core::plugins::registry()).iter().enumerate().rev() {
+                    let candidate = ThemePreset::Plugin(index as u8);
+                    if widgets::chip(ui, th, Some(icons::EXTENSION), &theme.name, preset == candidate).clicked() {
+                        preset = candidate;
+                    }
+                }
         });
         let mut dark = th.dark;
         setting_row(ui, "Mode", "", &mut |ui| {
@@ -756,6 +769,7 @@ impl App {
         if dark != th.dark || seed != th.seed || preset != th.preset {
             self.set_theme(preset, seed, dark);
         }
+        self.language_setting(ui, th, &setting_row);
 
         // Fonts: bundled ones, or any regular font installed on the machine.
         self.scan_fonts();
@@ -1052,31 +1066,6 @@ impl App {
             }
             ui.add_space(4.0);
         }
-        if page == SettingsTab::Keyboard {
-            let mut keymap = self.keymap.preset;
-            setting_row(ui, "Keymap", "Shortcuts follow the conventions of the selected editor.", &mut |ui| {
-                let options: Vec<(&str, &str)> = Preset::ALL.iter().map(|p| ("", p.title())).collect();
-                let selected = Preset::ALL.iter().position(|p| *p == keymap).unwrap_or(0);
-                if let Some(clicked) = widgets::segmented(ui, th, &options, selected) {
-                    keymap = Preset::ALL[clicked];
-        }
-        });
-        if keymap != self.keymap.preset {
-            self.set_keymap(keymap);
-        }
-        egui::CollapsingHeader::new(egui::RichText::new("All shortcuts").font(widgets::label()).color(c.on_surface)).id_salt("shortcuts").default_open(true).show(ui, |ui| {
-            for command in Command::ALL {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-                ui.painter().text(pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, command.title(), widgets::body(), c.on_surface);
-                let mut right = rect.right() - 4.0;
-                for label in self.keymap.labels(command).iter().rev() {
-                    right -= widgets::paint_badge(ui, pos2(right, rect.center().y), label, c.surface_container_highest, c.on_surface) + 6.0;
-                }
-            }
-        });
-
-        ui.add_space(4.0);
-        }
         if page == SettingsTab::Updates {
             let mut auto_update = self.db.setting_bool(keys::UPDATE_AUTO_CHECK, true);
             let mut check_now = false;
@@ -1204,7 +1193,7 @@ impl App {
         let c = th.c;
         ui.set_width(860.0);
         dialog_title(ui, th, icons::TUNE, "Run configurations");
-        ui.add(egui::Label::new(egui::RichText::new("What Run and Debug start: the project, its launch profile, the program's arguments, working directory and environment. The selected configuration is the one in the top bar.").font(widgets::body()).color(c.on_surface_variant)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr("What Run and Debug start: the project, its launch profile, the program's arguments, working directory and environment. The selected configuration is the one in the top bar.")).font(widgets::body()).color(c.on_surface_variant)).wrap());
         ui.add_space(4.0);
         let mut keep = true;
         let mut remove: Option<usize> = None;

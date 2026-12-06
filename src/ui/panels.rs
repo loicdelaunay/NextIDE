@@ -112,7 +112,7 @@ pub(super) fn empty_state(ui: &mut Ui, th: &Theme, glyph: &str, title: &str, det
         ui.add_space(6.0);
         widgets::text(ui, title, widgets::title(), th.c.on_surface_variant);
         if !detail.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::small()).color(th.c.outline)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr(detail)).font(widgets::small()).color(th.c.outline)).wrap());
         }
     });
 }
@@ -1340,7 +1340,7 @@ impl App {
         for doc in &self.docs {
             doc.path.hash(&mut hasher);
             doc.diagnostics_version.hash(&mut hasher);
-            ServerKind::for_language(doc.language).is_some_and(|k| self.server_ready(k)).hash(&mut hasher);
+            ServerKind::for_file(doc.language, &doc.path).is_some_and(|k| self.server_ready(k)).hash(&mut hasher);
         }
         let key = hasher.finish();
         if let Some(cache) = self.problems_cache.borrow().as_ref().filter(|c| c.key == key) {
@@ -1385,7 +1385,7 @@ impl App {
             }
         }
         if !self.build_diagnostics.is_empty() {
-            let served: HashSet<Cow<str>> = self.docs.iter().filter(|d| ServerKind::for_language(d.language).is_some_and(|k| self.server_ready(k))).map(|d| path_key(&d.path)).collect();
+            let served: HashSet<Cow<str>> = self.docs.iter().filter(|d| ServerKind::for_file(d.language, &d.path).is_some_and(|k| self.server_ready(k))).map(|d| path_key(&d.path)).collect();
             for d in &self.build_diagnostics {
                 if let Some(file) = &d.file {
                     let key = path_key(file);

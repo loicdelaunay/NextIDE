@@ -32,7 +32,7 @@ impl LangServer {
 impl App {
     /// The server for a document's language, if any.
     pub(super) fn server_kind(&self, index: usize) -> Option<ServerKind> {
-        self.docs.get(index).and_then(|d| ServerKind::for_language(d.language))
+        self.docs.get(index).and_then(|d| ServerKind::for_file(d.language, &d.path))
     }
 
     pub(super) fn client(&self, kind: ServerKind) -> Option<&LspClient> {
@@ -71,6 +71,7 @@ impl App {
             ServerKind::CSharp => (self.lsp_state.clone(), self.lsp_status.clone()),
             other => match self.servers.get(&other) {
                 Some(server) => (server.state.clone(), server.status.clone()),
+                None if matches!(other, ServerKind::Plugin(_)) => (LspState::Off(format!("{} starts when a file of its extension is open.", other.label())), String::new()),
                 None => {
                     let toolchain = other.toolchain().map(|t| t.short()).unwrap_or("");
                     let installed = other.toolchain().and_then(|t| self.toolchains.get(&t)).and_then(|s| s.server_tool(other)).map(|t| t.found()).unwrap_or(false);
@@ -111,14 +112,20 @@ impl App {
 
     /// Starts the servers of the languages in use: open documents and projects of the solution.
     pub(super) fn ensure_language_servers(&mut self) {
-        let mut wanted: Vec<ServerKind> = self.docs.iter().filter_map(|d| ServerKind::for_language(d.language)).filter(|k| *k != ServerKind::CSharp).collect();
+        let mut wanted: Vec<ServerKind> = self.docs.iter().filter_map(|d| ServerKind::for_file(d.language, &d.path)).filter(|k| *k != ServerKind::CSharp).collect();
         if let Some(solution) = &self.solution {
             wanted.extend(solution.projects.iter().filter_map(|p| p.toolchain()).map(Toolchain::server));
         }
-        wanted.sort_by_key(|k| *k as u8);
+        wanted.sort();
         wanted.dedup();
         if wanted.is_empty() {
             return;
+        }
+        // Plugin servers need no toolchain scan.
+        for kind in wanted.iter().copied().filter(|k| matches!(k, ServerKind::Plugin(_))) {
+            if !self.servers.contains_key(&kind) {
+                self.start_server(kind);
+            }
         }
         if self.toolchains.is_empty() {
             self.scan_toolchains(); // starts them once the scan is done
@@ -132,6 +139,10 @@ impl App {
     }
 
     fn start_server(&mut self, kind: ServerKind) {
+        if let ServerKind::Plugin(index) = kind {
+            self.start_plugin_server(index);
+            return;
+        }
         if kind == ServerKind::FSharp {
             self.start_fsharp_server();
             return;
@@ -161,7 +172,7 @@ impl App {
             .solution
             .as_ref()
             .map(|s| s.root.clone())
-            .or_else(|| self.docs.iter().find(|d| ServerKind::for_language(d.language) == Some(kind)).and_then(|d| d.path.parent().map(|p| p.to_path_buf())))
+            .or_else(|| self.docs.iter().find(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)).and_then(|d| d.path.parent().map(|p| p.to_path_buf())))
             .unwrap_or_else(|| self.paths.projects.clone());
         let root = if outermost.len() == 1 { outermost[0].clone() } else { root };
 
@@ -179,7 +190,7 @@ impl App {
                 server.state = LspState::Starting;
                 server.status = format!("Starting {}…", kind.label());
                 self.servers.insert(kind, server);
-                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
                     doc.synced_version = None;
                     doc.diagnostics_pulled_version = None;
                 }
@@ -228,7 +239,7 @@ impl App {
         }
         self.servers.remove(&kind);
         self.pending.retain(|(k, _), _| *k != kind);
-        for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+        for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
             doc.diagnostic_sources.clear();
             doc.diagnostics.clear();
             doc.diagnostics_version += 1;
@@ -245,7 +256,7 @@ impl App {
                 server.state = LspState::Ready;
                 server.status.clear();
                 self.workspace_outdated = true;
-                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
+                for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
                     doc.diagnostics_pulled_version = None;
                 }
                 true

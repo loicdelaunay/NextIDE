@@ -468,6 +468,18 @@ pub mod keys {
     /// The active file is sent with chat requests.
     pub const CHAT_EDITOR_CONTEXT: &str = "chat.editorContext";
     pub const KEYMAP: &str = "ui.keymap";
+    /// Interface language: system, en or fr (`i18n::Choice`).
+    pub const UI_LANGUAGE: &str = "ui.language";
+    /// The user's shortcuts of a keymap preset (`keybindings::settings_key`), JSON.
+    pub const KEYMAP_OVERRIDES_PREFIX: &str = "ui.keymap.overrides:";
+    /// Plugins switched off (ids), and the solution plugins the user trusts (`dir#fingerprint`), JSON lists.
+    pub const PLUGINS_DISABLED: &str = "plugins.disabled";
+    pub const PLUGINS_TRUSTED: &str = "plugins.trusted";
+    /// Remote window: SSH hosts added by hand (JSON list of `remote::Target`), the target and
+    /// folder shown last, the command last run there.
+    pub const REMOTE_TARGETS: &str = "remote.targets";
+    pub const REMOTE_LAST: &str = "remote.last";
+    pub const REMOTE_COMMAND: &str = "remote.command";
     pub const UPDATE_AUTO_CHECK: &str = "update.autoCheck";
     pub const UPDATE_LAST_CHECK: &str = "update.lastCheck";
     pub const UPDATE_SKIPPED: &str = "update.skippedVersion";

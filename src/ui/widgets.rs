@@ -4,6 +4,7 @@
 //! state layers (8 % hover, 12 % pressed) and sizes use a compact desktop density.
 
 use super::theme::{Theme, icon_family, medium};
+use crate::core::i18n::tr;
 use egui::{Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 pub const RADIUS_XS: u8 = 4;
@@ -81,7 +82,7 @@ pub fn icon_button_colored(ui: &mut Ui, _th: &Theme, glyph: &str, tooltip: &str,
     }
     paint_icon(ui, rect, glyph, (size * 0.6).max(16.0), color);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if tooltip.is_empty() { response } else { response.on_hover_text(tooltip) }
+    if tooltip.is_empty() { response } else { response.on_hover_text(tr(tooltip)) }
 }
 
 /// Icon button with a filled tonal container (toolbar primary actions).
@@ -94,7 +95,7 @@ pub fn icon_button_tonal(ui: &mut Ui, th: &Theme, glyph: &str, tooltip: &str, co
         ui.painter().rect_filled(rect, CornerRadius::same(16), state_layer(&response, fg));
     }
     paint_icon(ui, rect, glyph, 20.0, fg);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tooltip)
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(tooltip))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,7 @@ pub enum Btn {
 
 /// M3 common button (pill shaped) with an optional leading icon.
 pub fn button(ui: &mut Ui, th: &Theme, kind: Btn, glyph: Option<&str>, text: &str) -> Response {
+    let text = tr(text);
     let font = label();
     let text_w = text_width(ui, text, &font);
     let icon_w = if glyph.is_some() { 18.0 + 8.0 } else { 0.0 };
@@ -214,6 +216,7 @@ pub fn status_bar_height() -> f32 {
 
 /// Assist / filter chip.
 pub fn chip(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, selected: bool) -> Response {
+    let text = tr(text);
     let font = FontId::new(12.0, medium());
     let icon_w = if glyph.is_some() { 20.0 } else { 0.0 };
     let size = vec2(10.0 + icon_w + text_width(ui, text, &font) + 12.0, dense(28.0));
@@ -238,6 +241,7 @@ pub fn chip(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, selected: 
 
 /// Navigation rail destination: icon inside a pill indicator, label underneath.
 pub fn rail_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, selected: bool) -> Response {
+    let text = tr(text);
     let c = &th.c;
     if super_compact() {
         // The icon alone in a small rounded square; its name is the tooltip.
@@ -268,6 +272,7 @@ pub fn rail_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, selected: boo
 
 /// Primary tab: label (and optional count badge) with an active indicator line.
 pub fn tab(ui: &mut Ui, th: &Theme, glyph: Option<&str>, text: &str, badge: Option<(usize, Color32)>, selected: bool) -> Response {
+    let text = tr(text);
     let font = FontId::new(12.5, medium());
     let icon_w = if glyph.is_some() { 22.0 } else { 0.0 };
     let badge_text = badge.filter(|b| b.0 > 0).map(|b| (b.0.to_string(), b.1));
@@ -326,7 +331,7 @@ pub fn switch(ui: &mut Ui, th: &Theme, on: &mut bool) -> Response {
 /// Segmented button. Returns the index that was clicked, if any.
 pub fn segmented(ui: &mut Ui, th: &Theme, options: &[(&str, &str)], selected: usize) -> Option<usize> {
     let font = label();
-    let widths: Vec<f32> = options.iter().map(|(glyph, text)| 16.0 + if glyph.is_empty() { 0.0 } else { 24.0 } + text_width(ui, text, &font) + 16.0).collect();
+    let widths: Vec<f32> = options.iter().map(|(glyph, text)| 16.0 + if glyph.is_empty() { 0.0 } else { 24.0 } + text_width(ui, tr(text), &font) + 16.0).collect();
     let total: f32 = widths.iter().sum();
     let (rect, _) = ui.allocate_exact_size(vec2(total, 34.0), Sense::hover());
     let c = &th.c;
@@ -352,7 +357,7 @@ pub fn segmented(ui: &mut Ui, th: &Theme, options: &[(&str, &str)], selected: us
             painter.text(Pos2::new(tx + 8.0, segment.center().y), Align2::CENTER_CENTER, *glyph, icon_font(17.0), fg);
             tx += 24.0;
         }
-        painter.text(Pos2::new(tx, segment.center().y), Align2::LEFT_CENTER, *text, font.clone(), fg);
+        painter.text(Pos2::new(tx, segment.center().y), Align2::LEFT_CENTER, tr(text), font.clone(), fg);
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             clicked = Some(index);
         }
@@ -383,7 +388,7 @@ pub fn text_field(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str, glyph:
     }
     let edit = egui::TextEdit::singleline(text)
         .id(id)
-        .hint_text(egui::RichText::new(hint).color(Theme::alpha(c.on_surface_variant, 0.7)))
+        .hint_text(egui::RichText::new(tr(hint)).color(Theme::alpha(c.on_surface_variant, 0.7)))
         .frame(egui::Frame::NONE)
         .text_color(c.on_surface)
         .font(body())
@@ -418,7 +423,7 @@ pub fn sash(ui: &mut Ui, th: &Theme, id: &str, rect: Rect, resize_width: bool) -
 /// whether it was clicked (the menu stays open).
 pub fn menu_check(ui: &mut Ui, th: &Theme, on: bool, text: &str) -> bool {
     let mark = egui::RichText::new(super::icons::CHECK).font(icon_font(17.0)).color(if on { th.c.primary } else { Color32::TRANSPARENT });
-    let button = egui::Button::new((mark, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, dense(28.0)));
+    let button = egui::Button::new((mark, egui::RichText::new(tr(text)).font(body()))).min_size(vec2(0.0, dense(28.0)));
     ui.add(button).clicked()
 }
 
@@ -427,7 +432,7 @@ pub fn menu_check(ui: &mut Ui, th: &Theme, on: bool, text: &str) -> bool {
 pub fn menu_item_response(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, enabled: bool) -> Response {
     let icon_color = if enabled { th.c.on_surface_variant } else { Theme::alpha(th.c.on_surface_variant, 0.38) };
     let icon = egui::RichText::new(glyph).font(icon_font(17.0)).color(icon_color);
-    let button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, dense(28.0)));
+    let button = egui::Button::new((icon, egui::RichText::new(tr(text)).font(body()))).min_size(vec2(0.0, dense(28.0)));
     let response = ui.add_enabled(enabled, button);
     if response.clicked() {
         ui.close();
@@ -438,7 +443,7 @@ pub fn menu_item_response(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, enab
 pub fn menu_item(ui: &mut Ui, th: &Theme, glyph: &str, text: &str, shortcut: &str, enabled: bool) -> bool {
     let icon_color = if enabled { th.c.on_surface_variant } else { Theme::alpha(th.c.on_surface_variant, 0.38) };
     let icon = egui::RichText::new(glyph).font(icon_font(17.0)).color(icon_color);
-    let mut button = egui::Button::new((icon, egui::RichText::new(text).font(body()))).min_size(vec2(0.0, dense(28.0)));
+    let mut button = egui::Button::new((icon, egui::RichText::new(tr(text)).font(body()))).min_size(vec2(0.0, dense(28.0)));
     if !shortcut.is_empty() {
         button = button.shortcut_text(egui::RichText::new(shortcut).font(small()));
     }
@@ -463,7 +468,7 @@ pub fn secret_field(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str) -> R
     let edit = egui::TextEdit::singleline(text)
         .id(id)
         .password(true)
-        .hint_text(egui::RichText::new(hint).color(Theme::alpha(c.on_surface_variant, 0.7)))
+        .hint_text(egui::RichText::new(tr(hint)).color(Theme::alpha(c.on_surface_variant, 0.7)))
         .frame(egui::Frame::NONE)
         .text_color(c.on_surface)
         .font(body())
@@ -499,7 +504,8 @@ pub fn paint_text_clipped(ui: &Ui, pos: Pos2, max_width: f32, text: &str, font: 
 }
 
 pub fn text(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32) -> Response {
-    ui.label(egui::RichText::new(text).font(font).color(color))
+    let text: String = text.into();
+    ui.label(egui::RichText::new(tr(&text)).font(font).color(color))
 }
 
 pub fn divider(ui: &mut Ui, th: &Theme) {
@@ -560,7 +566,7 @@ pub fn section(ui: &mut Ui, th: &Theme, text: &str) {
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        self::text(ui, text.to_uppercase(), label_small(), th.c.on_surface_variant);
+        self::text(ui, tr(text).to_uppercase(), label_small(), th.c.on_surface_variant);
     });
 }
 

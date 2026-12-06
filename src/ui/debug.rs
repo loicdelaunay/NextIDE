@@ -871,7 +871,10 @@ impl App {
         let Some(state) = self.debug.as_ref().map(|s| s.state) else { return };
         let attached = self.debug.as_ref().is_some_and(|s| s.client.is_attached());
         let paused = state == DebugState::Paused;
-        let tip = |title: &str, shortcut: String| if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") };
+        let tip = |title: &str, shortcut: String| {
+            let title = crate::core::i18n::tr(title);
+            if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") }
+        };
         let stop = if attached { "Detach from the process" } else { "Stop debugging" };
         if widgets::icon_button_colored(ui, th, icons::STOP, &tip(stop, self.keymap.label(Command::Stop)), c.error, 32.0).clicked() {
             self.stop_debugging();

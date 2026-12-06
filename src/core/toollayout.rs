@@ -37,6 +37,8 @@ pub enum Tool {
     Hierarchy,
     /// The assemblies a .NET project references, decompiled with ILSpy.
     Assemblies,
+    /// SSH hosts, WSL distributions and containers: their files, a terminal, commands.
+    Remote,
     /// Containers, images, volumes, networks and Compose projects of the local Docker.
     Docker,
 }
@@ -69,12 +71,13 @@ impl Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 23] = [
+    pub const ALL: [Tool; 24] = [
         Tool::Explorer,
         Tool::Search,
         Tool::Git,
         Tool::NuGet,
         Tool::Assemblies,
+        Tool::Remote,
         Tool::Problems,
         Tool::Build,
         Tool::Run,
@@ -119,13 +122,14 @@ impl Tool {
             Tool::Todo => "TODO",
             Tool::Hierarchy => "Hierarchy",
             Tool::Assemblies => "Assemblies",
+            Tool::Remote => "Remote",
             Tool::Docker => "Docker",
         }
     }
 
     pub fn default_anchor(self) -> Anchor {
         match self {
-            Tool::Explorer | Tool::Search | Tool::NuGet | Tool::Git | Tool::Assemblies => Anchor::Left,
+            Tool::Explorer | Tool::Search | Tool::NuGet | Tool::Git | Tool::Assemblies | Tool::Remote => Anchor::Left,
             Tool::Chat => Anchor::Right,
             _ => Anchor::Bottom,
         }

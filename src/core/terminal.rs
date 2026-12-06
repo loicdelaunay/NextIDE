@@ -149,6 +149,10 @@ pub fn detect_shells() -> Vec<Shell> {
             .map(str::to_string)
             .collect();
         listed.extend(["/bin/bash", "/bin/zsh", "/usr/bin/fish", "/bin/sh"].map(String::from));
+        // zsh is the login shell of macOS (an app started from the Finder may have no $SHELL).
+        if cfg!(target_os = "macos") {
+            listed.insert(0, "/bin/zsh".into());
+        }
         let mut seen_names: Vec<String> = std::env::var("SHELL").ok().filter(|s| usable(s)).map(|s| shell_name(&s)).into_iter().collect();
         for program in listed {
             // /usr/bin/bash and /bin/bash are often the same shell: one per name.

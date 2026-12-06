@@ -82,7 +82,9 @@ impl WorkspacePaths {
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
-        Self::new(exe_dir)
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let bundle = if cfg!(target_os = "macos") { bundle_data_dir(&exe_dir, home.as_deref()) } else { None };
+        Self::new(bundle.unwrap_or(exe_dir))
     }
 
     pub fn all_directories(&self) -> Vec<&Path> {
@@ -112,6 +114,16 @@ impl WorkspacePaths {
             ("Projects", "projects", &self.projects),
         ]
     }
+}
+
+/// Inside a macOS application bundle (`NextIDE.app/Contents/MacOS`), nothing is written next to
+/// the executable (the bundle may be read-only, or moved by Gatekeeper): the data goes to
+/// `~/Library/Application Support/NextIDE`. A bare executable keeps everything beside it.
+pub fn bundle_data_dir(exe_dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let contents = exe_dir.parent().filter(|_| exe_dir.file_name().is_some_and(|n| n == "MacOS"))?;
+    let bundle = contents.parent().filter(|_| contents.file_name().is_some_and(|n| n == "Contents"))?;
+    bundle.extension().filter(|e| *e == "app")?;
+    Some(home?.join("Library").join("Application Support").join("NextIDE"))
 }
 
 /// Total size in bytes of a directory tree (best effort, symlinks not followed).
@@ -177,6 +189,15 @@ mod tests {
         assert_eq!(paths.dotnet_root, Path::new("/opt/ide/workspace/sdks/dotnet"));
         assert_eq!(paths.nuget_packages, Path::new("/opt/ide/workspace/packages/nuget"));
         assert!(paths.all_directories().iter().all(|d| d.starts_with("/opt/ide/workspace")));
+    }
+
+    #[test]
+    fn a_macos_bundle_keeps_its_data_in_application_support() {
+        let home = Path::new("/Users/me");
+        assert_eq!(bundle_data_dir(Path::new("/Applications/NextIDE.app/Contents/MacOS"), Some(home)), Some(PathBuf::from("/Users/me/Library/Application Support/NextIDE")));
+        assert_eq!(bundle_data_dir(Path::new("/Users/me/Downloads"), Some(home)), None, "a bare executable is portable");
+        assert_eq!(bundle_data_dir(Path::new("/opt/Contents/MacOS"), Some(home)), None, "not in a .app");
+        assert_eq!(bundle_data_dir(Path::new("/Applications/NextIDE.app/Contents/MacOS"), None), None);
     }
 
     #[test]

@@ -215,6 +215,13 @@ pub fn load(db: &crate::core::db::Database) {
     // A user template replaces a built-in one with the same abbreviation.
     list.retain(|t| !user.iter().any(|u| u.language == t.language && u.abbreviation == t.abbreviation));
     list.extend(user.into_iter().map(|t| Template { user: true, ..t }));
+    // Those of the plugins, unless one of the above has the abbreviation.
+    for template in crate::core::plugins::registry().iter().filter(|p| p.active()).flat_map(|p| p.manifest.live_templates.iter()) {
+        let template = Template { abbreviation: template.abbreviation.clone(), description: template.description.clone(), body: template.body.clone(), language: template.language.clone(), user: false };
+        if !template.abbreviation.is_empty() && !list.iter().any(|t| t.language == template.language && t.abbreviation == template.abbreviation) {
+            list.push(template);
+        }
+    }
     set_templates(list);
 }
 

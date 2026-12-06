@@ -33,6 +33,8 @@ pub enum ThemePreset {
     VsCode,
     VisualStudio,
     Rider,
+    /// A colour theme of a plugin (`plugins::themes`), by its index.
+    Plugin(u8),
 }
 
 impl ThemePreset {
@@ -44,11 +46,23 @@ impl ThemePreset {
             Self::VsCode => "vscode",
             Self::VisualStudio => "visualstudio",
             Self::Rider => "rider",
+            Self::Plugin(index) => crate::core::plugins::theme_id(index as usize),
         }
     }
 
     pub fn from_id(id: &str) -> Self {
+        if let Some(index) = crate::core::plugins::theme_index(id).and_then(|i| u8::try_from(i).ok()) {
+            return Self::Plugin(index);
+        }
         Self::ALL.into_iter().find(|p| p.id() == id).unwrap_or(Self::Material)
+    }
+
+    /// A plugin's theme is light or dark by itself.
+    pub fn forced_dark(self) -> Option<bool> {
+        match self {
+            Self::Plugin(index) => crate::core::plugins::theme_def(index as usize).map(|t| t.dark),
+            _ => None,
+        }
     }
 
     pub fn title(self) -> &'static str {
@@ -57,6 +71,7 @@ impl ThemePreset {
             Self::VsCode => "VS Code",
             Self::VisualStudio => "Visual Studio",
             Self::Rider => "Rider",
+            Self::Plugin(index) => crate::core::plugins::theme_title(index as usize),
         }
     }
 }
@@ -90,8 +105,54 @@ struct Palette {
     syntax: [u32; 22],
 }
 
+/// A plugin theme's colours ("background": "#002B36", "keyword": "#859900"…) over a palette;
+/// unknown keys and unreadable values are ignored.
+fn apply_theme_colors(p: &mut Palette, colors: &std::collections::BTreeMap<String, String>) {
+    const SYNTAX: [&str; 22] = [
+        "keyword", "type", "function", "string", "number", "comment", "constant", "property", "parameter", "variable", "operator", "punctuation", "attribute", "tag", "namespace",
+        "struct", "interface", "enum", "typeParameter", "field", "event", "extensionMethod",
+    ];
+    for (key, value) in colors {
+        let Some(color) = parse_hex(value).map(|c| (u32::from(c.r()) << 16) | (u32::from(c.g()) << 8) | u32::from(c.b())) else { continue };
+        let field = match key.as_str() {
+            "background" => &mut p.background,
+            "side" => &mut p.side,
+            "bars" => &mut p.bars,
+            "raised" => &mut p.raised,
+            "raisedHigh" => &mut p.raised_high,
+            "lowest" => &mut p.lowest,
+            "text" => &mut p.text,
+            "muted" => &mut p.muted,
+            "outline" => &mut p.outline,
+            "outlineVariant" => &mut p.outline_variant,
+            "accent" => &mut p.accent,
+            "onAccent" => &mut p.on_accent,
+            "accentContainer" => &mut p.accent_container,
+            "onAccentContainer" => &mut p.on_accent_container,
+            "selected" => &mut p.selected,
+            "onSelected" => &mut p.on_selected,
+            "tertiary" => &mut p.tertiary,
+            "error" => &mut p.error,
+            "warning" => &mut p.warning,
+            "success" => &mut p.success,
+            "info" => &mut p.info,
+            other => match SYNTAX.iter().position(|s| *s == other) {
+                Some(index) => &mut p.syntax[index],
+                None => continue,
+            },
+        };
+        *field = color;
+    }
+}
+
 fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
     Some(match (preset, dark) {
+        (ThemePreset::Plugin(index), _) => {
+            let theme = crate::core::plugins::theme_def(index as usize)?;
+            let mut palette = palette_for(ThemePreset::VsCode, theme.dark)?;
+            apply_theme_colors(&mut palette, &theme.colors);
+            palette
+        }
         (ThemePreset::Material, _) => return None,
         (ThemePreset::VsCode, true) => Palette {
             background: 0x1E1E1E, side: 0x252526, bars: 0x2C2C2C, raised: 0x37373D, raised_high: 0x45454B, lowest: 0x181818,
@@ -231,6 +292,7 @@ fn palette(source: Color32, chroma: Option<f64>) -> TonalPalette {
 impl Theme {
     /// Builds a theme: dynamic Material colours, or one of the editor-inspired palettes.
     pub fn with_preset(preset: ThemePreset, seed: Color32, dark: bool) -> Self {
+        let dark = preset.forced_dark().unwrap_or(dark);
         let Some(p) = palette_for(preset, dark) else { return Self::new(seed, dark) };
         let (background, text, error, tertiary) = (hex(p.background), hex(p.text), hex(p.error), hex(p.tertiary));
         let contrast_ink = if dark { hex(p.lowest) } else { Color32::WHITE };
@@ -675,5 +737,16 @@ mod tests {
         assert!(luminance(dark.c.surface) < 0.02 && luminance(light.c.surface) > 0.9);
         assert_eq!(to_hex(parse_hex("#0b6bcb").unwrap()), "#0B6BCB");
         assert!(parse_hex("nope").is_none());
+    }
+
+    #[test]
+    fn plugin_theme_colours_override_the_base_palette() {
+        let mut palette = palette_for(ThemePreset::VsCode, true).unwrap();
+        let colors: std::collections::BTreeMap<String, String> =
+            [("background", "#002B36"), ("keyword", "#859900"), ("extensionMethod", "#B58900"), ("unknown", "#FFFFFF"), ("text", "not a colour")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        apply_theme_colors(&mut palette, &colors);
+        assert_eq!((palette.background, palette.syntax[0], palette.syntax[21]), (0x002B36, 0x859900, 0xB58900));
+        assert_eq!(palette.text, 0xD4D4D4, "an unreadable value keeps the base colour");
+        assert_eq!(ThemePreset::from_id("plugin:none/theme"), ThemePreset::Material, "a theme whose plugin is not loaded");
     }
 }

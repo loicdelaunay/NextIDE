@@ -119,6 +119,7 @@ impl App {
         self.track_recent_files();
         self.track_bookmarks(ui.input(|i| i.time));
         self.track_templates();
+        self.track_plugins();
         self.shortcuts(ui);
         self.usages_popup_keys(&ui.ctx().clone());
         self.analysis_keys(&ui.ctx().clone());
@@ -208,6 +209,7 @@ impl App {
         self.recent_files_popup(ui, &th);
         self.bookmarks_popup(ui, &th);
         self.show_dialog(ui);
+        self.plugins_overlays(ui, &th);
         self.git_dialog_ui(ui);
         self.http_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
@@ -259,6 +261,7 @@ impl App {
         }
 
         if self.dialog.is_some() {
+            super::keymap_editor::capture_keys(&ctx, &mut self.keymap_editor);
             return;
         }
         // A focused terminal keeps its keys (only its own shortcuts reach the IDE).
@@ -268,6 +271,9 @@ impl App {
         let editor_focused = self.quick.is_none() && self.docs.get(self.active).map(|d| ctx.memory(|m| m.has_focus(editor::editor_id(&d.path)))).unwrap_or(false);
         for command in self.keymap.process(&ctx, editor_focused) {
             self.run_command(command);
+        }
+        for tool in self.keymap.take_fired_tools() {
+            self.run_external_tool(&tool, None);
         }
     }
 
@@ -421,7 +427,10 @@ impl App {
                 window_buttons(ui, th, maximized);
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let tip = |title: &str, shortcut: String| if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") };
+                let tip = |title: &str, shortcut: String| {
+                    let title = crate::core::i18n::tr(title);
+                    if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") }
+                };
                 if widgets::icon_button(ui, th, icons::SETTINGS, &tip("Settings", self.keymap.label(Command::Settings))).clicked() {
                     self.open_settings(self.settings_tab);
                 }
@@ -534,7 +543,7 @@ impl App {
                     ui.painter().rect_filled(pill, CornerRadius::same(17), th.hover());
                 }
                 ui.painter().text(pos2(pill.left() + 22.0, pill.center().y), Align2::CENTER_CENTER, icons::SEARCH, widgets::icon_font(18.0), c.on_surface_variant);
-                ui.painter().text(pos2(pill.left() + 40.0, pill.center().y), Align2::LEFT_CENTER, "Search everywhere", widgets::body(), c.on_surface_variant);
+                ui.painter().text(pos2(pill.left() + 40.0, pill.center().y), Align2::LEFT_CENTER, crate::core::i18n::tr("Search everywhere"), widgets::body(), c.on_surface_variant);
                 if pill.width() > 300.0 {
                     widgets::paint_badge(ui, pos2(pill.right() - 12.0, pill.center().y), &self.keymap.label(Command::SearchEverywhere), c.surface_container, c.on_surface_variant);
                 }
@@ -547,7 +556,7 @@ impl App {
 
     fn menus(&mut self, ui: &mut Ui, th: &Theme) {
         let c = th.c;
-        let title = |text: &str| egui::RichText::new(text).font(widgets::body()).color(c.on_surface);
+        let title = |text: &str| egui::RichText::new(crate::core::i18n::tr(text)).font(widgets::body()).color(c.on_surface);
         let has_solution = self.solution.is_some();
         let has_doc = !self.docs.is_empty();
         let debugging = self.debug.is_some();
@@ -562,6 +571,7 @@ impl App {
         let plain = |ui: &mut Ui, enabled: bool, glyph: &str, text: &str| -> bool { widgets::menu_item(ui, th, glyph, text, "", enabled) };
         let mut build: Option<BuildAction> = None;
         let mut other: Option<&'static str> = None;
+        let mut external_tool: Option<String> = None;
 
         ui.menu_button(title("File"), |ui| {
             ui.set_min_width(270.0);
@@ -702,6 +712,11 @@ impl App {
         ui.menu_button(title("Tools"), |ui| {
             ui.set_min_width(270.0);
             entry(ui, true, "Terminal", Command::ToggleTerminal);
+            let (tool, configure) = self.external_tools_menu(ui, th);
+            external_tool = tool;
+            if configure {
+                other = Some("plugins");
+            }
             for (id, glyph, text, enabled) in [
                 ("sdk", icons::DEPLOYED_CODE, "SDKs & tools", true),
                 ("chat", icons::SMART_TOY, "AI chat", true),
@@ -722,6 +737,9 @@ impl App {
         if let Some(command) = run {
             self.run_command(command);
         }
+        if let Some(tool) = external_tool {
+            self.run_external_tool(&tool, None);
+        }
         if let Some(action) = build {
             self.build(action);
         }
@@ -733,6 +751,7 @@ impl App {
             }
             Some("exit") => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             Some("sdk") => self.open_settings(SettingsTab::Sdk),
+            Some("plugins") => self.open_settings(SettingsTab::Plugins),
             Some("ai") => self.open_settings(SettingsTab::Ai),
             Some("chat") => self.show_chat(),
             Some("nuget") => {
@@ -1433,7 +1452,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_space((ui.available_width() - 300.0).max(0.0) / 2.0);
                         let (rect, _) = ui.allocate_exact_size(vec2(300.0, 26.0), Sense::hover());
-                        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, action, widgets::body(), c.on_surface_variant);
+                        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, crate::core::i18n::tr(action), widgets::body(), c.on_surface_variant);
                         widgets::paint_badge(ui, pos2(rect.right(), rect.center().y), keys_text, c.surface_container_high, c.on_surface);
                     });
                 }
@@ -1629,9 +1648,7 @@ impl App {
             ranked.extend(quick.files.iter().enumerate().map(|(i, f)| (score(f.name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&f.name)) + closeness(&f.path) + 200, 2u8, i)));
             ranked.sort_by(|a, b| b.0.cmp(&a.0));
             quick.ranked = ranked.into_iter().map(|(_, kind, index)| (kind, index)).collect();
-            let mut actions: Vec<(i32, Command)> = Command::ALL.iter().filter_map(|command| Some((crate::core::index::match_score(&query, command.title())?, *command))).collect();
-            actions.sort_by(|a, b| b.0.cmp(&a.0));
-            quick.actions = if query.is_empty() { Vec::new() } else { actions.into_iter().map(|(_, command)| command).collect() };
+            quick.actions = self.quick_actions(&query);
             quick.selected = 0;
             quick.searched = Some(query.clone());
         }
@@ -1849,10 +1866,10 @@ impl App {
                                 widgets::paint_text_clipped(ui, pos2(rect.left() + 52.0 + name_width, rect.center().y), rect.width() - name_width - 70.0, &directory, widgets::small(), muted);
                             }
                             QuickRow::Action(i) => {
-                                let command = quick.actions[*i];
-                                widgets::paint_icon(ui, icon_rect, command.icon(), 18.0, if selected { fg } else { c.tertiary });
-                                widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() - 200.0, command.title(), widgets::label(), fg);
-                                let shortcut = self.keymap.label(command);
+                                let action = &quick.actions[*i];
+                                widgets::paint_icon(ui, icon_rect, Self::action_icon(action), 18.0, if selected { fg } else { c.tertiary });
+                                widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() - 200.0, &self.action_title(action), widgets::label(), fg);
+                                let shortcut = self.action_shortcut(action);
                                 if !shortcut.is_empty() {
                                     widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), &shortcut, c.surface_container_highest, c.on_surface);
                                 }
@@ -1890,7 +1907,7 @@ impl App {
         }
 
         // ----------------------------------------------------------- activate
-        let mut command: Option<Command> = None;
+        let mut command: Option<super::keymap::Action> = None;
         if let Some(index) = activate {
             match rows[index] {
                 QuickRow::Type(i) | QuickRow::Member(i) => {
@@ -1912,7 +1929,7 @@ impl App {
                     keep = false;
                 }
                 QuickRow::Action(i) => {
-                    command = Some(quick.actions[i]);
+                    command = Some(quick.actions[i].clone());
                     keep = false;
                 }
                 QuickRow::More(tab, _) => {
@@ -1929,7 +1946,7 @@ impl App {
             doc.request_focus = true;
         }
         if let Some(command) = command {
-            self.run_command(command);
+            self.run_action(command);
         }
     }
 
@@ -2029,7 +2046,7 @@ impl App {
                         }
                         _ => {}
                     }
-                    ui.add(egui::Label::new(egui::RichText::new(&snackbar.text).font(widgets::body()).color(c.inverse_on_surface)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr(&snackbar.text)).font(widgets::body()).color(c.inverse_on_surface)).wrap());
                     if ui.add(egui::Button::new(egui::RichText::new("Dismiss").font(widgets::label()).color(c.inverse_primary)).frame(false)).clicked() {
                         dismiss = true;
                     }
@@ -2073,6 +2090,7 @@ impl App {
                 "docker" => Tool::Docker,
                 "http" | "rest" => Tool::Http,
                 "endpoints" => Tool::Endpoints,
+                "remote" => Tool::Remote,
                 "terminal" => Tool::Terminal,
                 "todo" => Tool::Todo,
                 "hierarchy" => Tool::Hierarchy,

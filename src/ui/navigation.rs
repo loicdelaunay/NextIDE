@@ -75,7 +75,7 @@ impl App {
     /// The back and forward arrows of the top bar.
     pub(super) fn navigation_arrows(&mut self, ui: &mut Ui, th: &Theme) {
         let tip = |title: &str, command: Command| {
-            let shortcut = self.keymap.label(command);
+            let (shortcut, title) = (self.keymap.label(command), crate::core::i18n::tr(title));
             if shortcut.is_empty() { title.to_string() } else { format!("{title} ({shortcut})") }
         };
         let (back_tip, forward_tip) = (tip("Back", Command::NavigateBack), tip("Forward", Command::NavigateForward));

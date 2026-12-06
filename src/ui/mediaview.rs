@@ -233,7 +233,7 @@ impl App {
     fn media_toolbar_end(&mut self, ui: &mut Ui, th: &Theme, path: &Path) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.0);
-            if widgets::icon_button(ui, th, icons::FOLDER_OPEN, if cfg!(windows) { "Reveal in File Explorer" } else { "Reveal in the file manager" }).clicked() {
+            if widgets::icon_button(ui, th, icons::FOLDER_OPEN, if cfg!(windows) { "Reveal in File Explorer" } else if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in the file manager" }).clicked() {
                 if let Err(error) = media::reveal(path) {
                     self.error(error);
                 }

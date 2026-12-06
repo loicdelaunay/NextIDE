@@ -523,6 +523,7 @@ impl Explorer {
                         if item(ui, icons::CREATE_NEW_FOLDER, "New folder…") {
                             actions.push(ExplorerAction::NewFolder(directory.clone()));
                         }
+                        super::plugins_ui::explorer_file_templates(ui, th, directory);
                     }
                     match row.kind {
                         RowKind::Project(_) => {
@@ -540,7 +541,7 @@ impl Explorer {
                             // Rider's advanced build actions.
                             if project.is_some_and(|p| p.is_dotnet()) {
                                 let icon = egui::RichText::new(icons::TUNE).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
-                                ui.menu_button((icon, egui::RichText::new("Advanced build").font(widgets::body())), |ui| {
+                                ui.menu_button((icon, egui::RichText::new(crate::core::i18n::tr("Advanced build")).font(widgets::body())), |ui| {
                                     ui.set_min_width(300.0);
                                     for (glyph, text, action, options) in [
                                         (icons::CONSTRUCTION, "Build only this project", BuildAction::Build, BuildOptions::ONLY_PROJECT),
@@ -644,6 +645,9 @@ impl Explorer {
                         }
                     }
                     ui.separator();
+                    if !matches!(row.kind, RowKind::Member { .. }) {
+                        super::plugins_ui::explorer_menu_tools(ui, th, &row.path);
+                    }
                     if matches!(row.kind, RowKind::File) {
                         actions.extend(super::tech::file_menu(ui, th, &row.path).into_iter().map(|a| ExplorerAction::Tech(row.path.clone(), a)));
                         if Language::from_path(&row.path) == Language::Html && item(ui, icons::OPEN_IN_BROWSER, "Open preview in browser") {
@@ -656,7 +660,7 @@ impl Explorer {
                             actions.push(ExplorerAction::OpenWith(row.path.clone(), true));
                         }
                     }
-                    if item(ui, icons::FOLDER_OPEN, if cfg!(windows) { "Reveal in File Explorer" } else { "Reveal in the file manager" }) {
+                    if item(ui, icons::FOLDER_OPEN, if cfg!(windows) { "Reveal in File Explorer" } else if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in the file manager" }) {
                         actions.push(ExplorerAction::RevealInSystem(row.path.clone()));
                     }
                     if let Some(directory) = directory.as_ref().filter(|_| !matches!(row.kind, RowKind::File | RowKind::Member { .. })) {

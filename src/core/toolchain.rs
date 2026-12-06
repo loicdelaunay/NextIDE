@@ -96,7 +96,7 @@ impl Toolchain {
 }
 
 /// Language servers. C# (Roslyn) is managed by the .NET side (`sdk.rs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ServerKind {
     CSharp,
     /// FsAutoComplete, a .NET tool from NuGet (`core::dotnettool`).
@@ -109,6 +109,8 @@ pub enum ServerKind {
     Json,
     Html,
     Css,
+    /// A server declared by a plugin: its index in `plugins::servers` (`ui/plugins_ui.rs`).
+    Plugin(u8),
 }
 
 impl ServerKind {
@@ -125,6 +127,15 @@ impl ServerKind {
         }
     }
 
+    /// The server of a file: its language's, or for a file of no known language, the one a
+    /// plugin declares for its extension.
+    pub fn for_file(language: Language, path: &Path) -> Option<Self> {
+        match Self::for_language(language) {
+            None if language == Language::Plain => super::plugins::server_index(&super::plugins::registry(), path).and_then(|i| u8::try_from(i).ok()).map(Self::Plugin),
+            kind => kind,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::CSharp => "Roslyn",
@@ -137,6 +148,7 @@ impl ServerKind {
             Self::Json => "JSON language server",
             Self::Html => "HTML language server",
             Self::Css => "CSS language server",
+            Self::Plugin(index) => super::plugins::server_label(index as usize),
         }
     }
 
@@ -152,6 +164,7 @@ impl ServerKind {
             Self::Json => "JSON",
             Self::Html => "HTML",
             Self::Css => "CSS (SCSS, Less)",
+            Self::Plugin(index) => super::plugins::server_language(index as usize),
         }
     }
 
@@ -163,6 +176,7 @@ impl ServerKind {
             Self::Gopls => Some(Toolchain::Go),
             Self::TypeScript | Self::Json | Self::Html | Self::Css => Some(Toolchain::Node),
             Self::Pyright => Some(Toolchain::Python),
+            Self::Plugin(_) => None,
         }
     }
 
@@ -215,6 +229,7 @@ impl Component {
             Self::Server(ServerKind::Html) => "vscode-html-language-server (installed with the JSON one): tags, attributes, CSS and JavaScript inside the page, formatting.",
             Self::Server(ServerKind::Css) => "vscode-css-language-server (installed with the JSON one): properties, values, colours and validation for CSS, SCSS and Less.",
             Self::Server(ServerKind::CSharp) => "Microsoft's Roslyn language server from nuget.org.",
+            Self::Server(ServerKind::Plugin(_)) => "A language server declared by a plugin (Settings > Plugins).",
             Self::Server(ServerKind::FSharp) => "FsAutoComplete, the F# language server, installed with dotnet tool install from nuget.org.",
         }
     }
@@ -236,6 +251,8 @@ impl Component {
             // The HTML and CSS servers come in the same npm package as the JSON one.
             Self::Server(ServerKind::Json | ServerKind::Html | ServerKind::Css) => paths.tools.join("json-language-server"),
             Self::Server(ServerKind::CSharp) => sdk::language_server_dir(paths),
+            // Installed by the user, never by NextIDE.
+            Self::Server(ServerKind::Plugin(_)) => paths.tools.join("plugin-servers"),
             Self::Server(ServerKind::FSharp) => super::dotnettool::FSAUTOCOMPLETE.dir(paths),
         }
     }
@@ -647,7 +664,7 @@ pub struct ServerCommand {
 pub fn server_command(paths: &WorkspacePaths, kind: ServerKind, executable: &Path) -> Option<ServerCommand> {
     let env = environment(paths);
     match kind {
-        ServerKind::CSharp => None,
+        ServerKind::CSharp | ServerKind::Plugin(_) => None,
         ServerKind::FSharp => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: serde_json::json!({ "AutomaticWorkspaceInit": true }) }),
         ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--background-index".into(), "--header-insertion=never".into()], init_options: Value::Null }),
         ServerKind::RustAnalyzer | ServerKind::Gopls => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: Value::Null }),
@@ -715,7 +732,7 @@ pub fn language_id(path: &Path) -> &'static str {
         Language::Css => "css",
         Language::Vue if extension == "svelte" => "svelte",
         Language::Vue => "vue",
-        Language::Plain => "plaintext",
+        Language::Plain => super::plugins::language_id(path).unwrap_or("plaintext"),
     }
 }
 
@@ -771,6 +788,7 @@ pub fn install(paths: &WorkspacePaths, component: Component, cancel: &CancelToke
         Component::Server(ServerKind::Html) => install_npm_server(paths, ServerKind::Html, &["vscode-langservers-extracted"], &extracted_server_script(paths, "vscode-html-language-server"), cancel, log),
         Component::Server(ServerKind::Css) => install_npm_server(paths, ServerKind::Css, &["vscode-langservers-extracted"], &extracted_server_script(paths, "vscode-css-language-server"), cancel, log),
         Component::Server(ServerKind::CSharp) => sdk::install_language_server(paths, cancel, progress),
+        Component::Server(ServerKind::Plugin(_)) => Err("A plugin's language server is installed by the user.".into()),
         Component::Server(ServerKind::FSharp) => {
             let env = sdk::DotnetEnv::new(paths.clone());
             let sink = move |line: &str, _: bool| log(line.to_string());

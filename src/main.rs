@@ -38,6 +38,8 @@ fn parse_arguments() -> Startup {
             "--seed" => startup.seed = Some(value()),
             "--theme" => startup.theme = Some(value()),
             "--keymap" => startup.keymap = Some(value()),
+            "--lang" => startup.lang = Some(value()),
+            "--dump-untranslated" => startup.dump_untranslated = Some(PathBuf::from(value())),
             "--screenshot" => startup.screenshot = Some(PathBuf::from(value())),
             "--wait" => startup.wait = value().parse().unwrap_or(1.0),
             "--bench-scroll" => nextide::ui::editor_folding::start_bench(value().parse().unwrap_or(300)),

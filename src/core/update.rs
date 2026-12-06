@@ -32,6 +32,8 @@ pub fn asset_name() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some("NextIDE-windows-x64.exe"),
         ("linux", "x86_64") => Some("NextIDE-linux-x64"),
+        // Apple silicon only: the release has no Intel Mac build.
+        ("macos", "aarch64") => Some("NextIDE-macos-arm64"),
         _ => None,
     }
 }

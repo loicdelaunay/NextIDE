@@ -70,6 +70,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Thèmes | Material You (couleur dynamique), VS Code, Visual Studio, Rider — clair et sombre ; densité super compacte, compacte, normale ou large (Réglages > Appearance) ; en super compact les icônes sont plus petites et les barres de gauche et de droite deviennent étroites (icônes seules, nom en infobulle) |
 | HTTP / REST / gRPC | Fichiers `.http` / `.rest` (format du client HTTP de JetBrains et de REST Client de VS Code, créés par les modèles ASP.NET) : coloration, structure, icône d'exécution devant chaque requête (ou `Ctrl+Entrée`, bouton « Send ») ; variables `@nom = valeur` et `{{nom}}`, variables dynamiques (`{{$uuid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$processEnv X}}`), environnements de `http-client.env.json` (et `http-client.private.env.json`, `$shared`) choisis dans la barre de l'éditeur, corps depuis un fichier (`< ./body.json`) ; scripts JavaScript (QuickJS intégré, 5 s au plus) avant la requête (`< {% … %}`, `< ./script.js`) et sur la réponse (`> {% … %}`, `> ./script.js`) avec l'API du client HTTP de JetBrains : `client.global.set/get/clear/clearAll`, `client.test`, `client.assert`, `client.log`, `client.exit`, `response.status`, `response.body` (objet si JSON), `response.headers.valueOf/valuesOf`, `response.contentType`, `request.variables.set/get`, `request.environment.get` ; variables globales réutilisables en `{{nom}}` (liste et effacement dans la fenêtre), variables de requête de REST Client (`# @name login` puis `{{login.response.body.$.token}}`, `{{login.response.headers.X}}`, la requête nommée est envoyée d'abord si besoin), `# @no-redirect`, `# @no-cookie-jar`, `# @timeout 30`, un cookie jar par environnement, `>> fichier` / `>>! fichier` (corps enregistré), corps multipart avec `< ./fichier` ; « Run all » (dans l'ordre, arrêt au premier échec en option, bilan) ; fenêtre « HTTP Client » : historique gardé par solution (fichiers sous le dossier de l'IDE, index dans la base, taille maximale réglable), recherche et filtres méthode / statut / hôte, statut, durée, taille, corps (JSON indenté), en-têtes, tests et log des scripts (requête rouge si un test échoue), requête envoyée, renvoyer, ouvrir dans un `.http` brouillon, comparer deux réponses ; « Paste cURL » (syntaxe bash et cmd de Windows : `-X`, `-H`, `-d`, `--json`, `-u`, `-F`, `-b`, `--url`, `-G`…) et « Copy as cURL » ; « Import OpenAPI… » (Swagger 2 / OpenAPI 3 en JSON ou YAML, fichier ou adresse) : un `.http` avec une requête par opération groupée par tag, `{{baseUrl}}`, variables de paramètres avec leur exemple, corps JSON tiré du schéma. Requêtes gRPC (`GRPC hôte:port/package.Service/Méthode` + corps JSON) envoyées avec grpcurl, téléchargé dans `workspace/tools` au premier besoin, avec les `.proto` de la solution (ou la réflexion du serveur) |
 | Protocol Buffers | Fichiers `.proto` : coloration, structure (messages, enums, services, rpc, champs, oneof) et index ; icône devant chaque rpc qui ajoute au fichier `.http` du projet une requête gRPC avec l'adresse de `launchSettings.json` et un corps JSON à remplir (champs du message) |
+| Clavier | Préréglages VS Code, Visual Studio, Rider, y compris les accords (`Ctrl+K Ctrl+D`) et `Shift Shift` ; éditeur de raccourcis comme Rider (Réglages > Keymap) : toutes les commandes par groupe (fichier, navigation, édition, débogage… et outils externes des plugins), recherche par nom ou « Find by shortcut » (on tape les touches), ajouter un raccourci (la touche suivante, ou deux de suite pour un accord ; `Échap`, Entrée, Retour arrière sont des touches comme les autres), le retirer d'un clic, revenir à celui du préréglage, « Reset all » ; un raccourci déjà pris (ou premier temps d'un accord) affiche la commande qui l'a, à réattribuer ou annuler ; les changements sont gardés pour chaque préréglage et s'appliquent partout (menus, infobulles, « Search everywhere », aides des fenêtres) |
 | Ressources `.resx` | Éditeur en grille comme Rider (bascule « Grid » / « XML » dans l'en-tête de l'onglet) : une ligne par clé, une colonne par culture trouvée à côté (`Strings.resx`, `Strings.fr.resx`, `Strings.de-DE.resx`…) et le commentaire ; édition sur place (taper sur une cellule, `Entrée` / `F2`, éditeur multiligne par `Maj+Entrée`), ajouter / renommer / supprimer / dupliquer une clé dans toutes les cultures, ajouter une culture (fichier créé avec l'en-tête du fichier neutre), filtre, tri par colonne, traductions manquantes surlignées (puce « Missing »), copier / coller de lignes en TSV, annuler / rétablir de la grille (`Ctrl+Z` / `Ctrl+Y`) ; `Ctrl+S` écrit le fichier et les cultures modifiées en ne réécrivant que les nœuds `<data>` changés (en-tête, schéma, commentaires, ordre, BOM et fins de ligne conservés) ; les ressources non texte (fichiers, images, binaire) sont en lecture seule |
 | Entity Framework Core | Clic droit sur un projet qui référence EF Core ▸ Entity Framework Core : fenêtre des migrations (appliquées / en attente, `dotnet ef migrations list --json`), ajouter une migration, supprimer la dernière, mettre à jour la base (jusqu'à la dernière, jusqu'à une migration, ou tout annuler), script SQL ouvert dans un onglet (idempotent en option), supprimer la base (confirmation), scaffolding d'un DbContext depuis une chaîne de connexion (choix du fournisseur) ; projet de démarrage et DbContext au choix (`dotnet ef dbcontext list --json`) ; `dotnet-ef` installé à la demande dans `workspace/tools` (Réglages > SDK > .NET) ; bouton qui ajoute `Microsoft.EntityFrameworkCore.Design` s'il manque ; sortie dans la fenêtre Tools |
 | User secrets | Clic droit sur un projet ▸ Manage user secrets : `dotnet user-secrets init` si le projet n'a pas de `UserSecretsId`, puis son `secrets.json` (dans le profil de l'utilisateur, là où l'application le lit) dans un onglet, avec une puce « outside the repository » |
@@ -82,7 +83,6 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | XAML | `.xaml` / `.axaml` (WPF, WinUI, .NET MAUI, Avalonia) : extensions de balisage colorées dans les attributs (`{Binding Path=…, Mode=…}`, `{StaticResource …}`, `{x:Static …}`), arbre des éléments avec `x:Name` / `x:Key` dans la structure, puce « Code-behind » / « Markup » pour passer de `X.xaml` à `X.xaml.cs`, Ctrl+clic sur `x:Class` ou sur un gestionnaire d'événement (`Click="OnSave"`) → classe ou méthode du code-behind |
 | .NET MAUI | Choix de l'appareil à côté de la configuration de lancement pour les cibles Android (`adb devices -l`, émulateurs `emulator -list-avds` à démarrer) et iOS (`xcrun simctl`, sous macOS), lancement par `dotnet build -t:Run -f net*-android -p:AdbTarget=-s …` ; workloads manquants détectés (`dotnet workload list`) et installés dans le terminal |
 | Moteurs de jeu | Unity (`Assets/` + `ProjectSettings/ProjectVersion.txt`), Godot (`project.godot`), Unreal (`*.uproject`) : bandeau dans l'explorateur (moteur, version, conseils) ; Unity : `Library/`, `Temp/`, `Logs/` hors de l'explorateur, de l'index et de la recherche, `.meta` masqués, solution générée à ouvrir, shaders (`.shader`, `.cginc`, `.hlsl`) colorés ; Godot : configurations « Godot: run game » / « Godot: run editor » (exécutable de Godot, `--path`), coloration et structure GDScript, `.tscn` / `.tres` comme des fichiers INI ; Unreal : association du moteur et modules affichés |
-| Clavier | Préréglages VS Code, Visual Studio, Rider, y compris les accords (`Ctrl+K Ctrl+D`) et `Shift Shift` |
 | Corrections rapides | Clic droit sur un problème (erreur, avertissement, suggestion) : jusqu'à trois corrections du serveur de langage en tête du menu, la correction préférée d'abord (ajouter un `using`, simplifier…), sinon des refactorisations ; au survol, l'aperçu des lignes changées (supprimées en rouge, ajoutées en vert) à côté du menu |
 | Inlay hints | Comme Rider, activés par défaut : type des `var`, des paramètres de lambdas et des `new()`, noms des paramètres (sauf quand l'argument les dit déjà), affichés dans des pastilles discrètes par le serveur de langage (C#, TypeScript, Go, Rust, C/C++), le type après le nom comme Rider (`var total :int`) ; un clic sur un type ouvre sa déclaration ; chaque sorte se règle dans Réglages > Features |
 | Documentation du framework | Survol d'un type ou membre .NET (`DateTime`, `DateTime.UtcNow`) : résumé, paramètres et valeur de retour lus dans la documentation XML des packs de référence du SDK, même sans serveur, avec le lien vers Microsoft Learn ; Ctrl+clic ouvre la source de métadonnées (Roslyn) |
@@ -105,7 +105,64 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Git | Fenêtre « Git » à gauche (`Ctrl+Shift+G` VS Code, `Ctrl+K` / `Alt+0` Rider, `Ctrl+0 Ctrl+G` Visual Studio), sur le moteur de FalconGit (libgit2) : dépôt trouvé depuis le dossier de la solution (ou « Initialize repository »), état relu hors du fil de l'interface après chaque enregistrement, chaque opération, au retour du focus et toutes les 10 s. **Changes** : fichiers en conflit, indexés et non indexés (lettre d'état, icône, nom + dossier), stage / unstage / discard par fichier, par dossier ou tout (avec confirmation), clic droit (ouvrir, diff, `.gitignore`, historique, copier le chemin, révéler) ; message (résumé + description, `Ctrl+Entrée`), amend (reprend le dernier message), identité lue de la configuration Git (dialogue pour la définir si elle manque), « Commit and push ». **Diff** dans un onglet de l'éditeur : unifié ou côte à côte, coloration tree-sitter, fonds ajout / suppression, mots modifiés surlignés, stage / unstage / discard par hunk ou par ligne (clic dans la gouttière, Maj+clic pour une plage), fichiers nouveaux, supprimés, renommés, binaires, et fichiers d'un commit. **Branches** : locales en arbre (`feature/…`), distantes par remote, tags, stashes (avec leurs fichiers), filtre ; double clic = checkout (changements locaux : stash et réapplication, ou annuler) ; nouvelle branche, renommer, supprimer (aussi sur le remote), merge, rebase, upstream, push, fast-forward, tag, stash apply / pop / drop. **Réseau** : fetch, pull (fast-forward si possible, option rebase), push (upstream au premier push, force-with-lease proposé en cas de rejet), avec progression ; authentification de FalconGit (helpers de credentials, agent SSH, clés `~/.ssh`, `known_hosts`) et dialogues NextIDE pour l'utilisateur / mot de passe, la phrase de passe d'une clé ou une nouvelle clé d'hôte ; erreurs en clair (notification + journal Git). **Log** : graphe des branches, pastilles branches / tags, auteur, date, SHA, recherche, détails et fichiers du commit, virtualisé ; étroit dans la fenêtre (détails dessous), toutes les colonnes quand elle est large ou dans l'onglet « Git Log » de l'éditeur ; clic droit : checkout, branche, tag, cherry-pick, revert, reset soft / mixed / hard. **Éditeur** : lignes ajoutées / modifiées / supprimées par rapport à HEAD dans la gouttière (clic : ancien texte, « Revert »), clic droit « Git » › historique du fichier et blame ; branche courante dans la barre d'état (menu pour en changer) ; noms colorés dans l'explorateur (modifié, nouveau, non suivi, en conflit, ignoré). **Merge / rebase / cherry-pick en cours** : bandeau Continue / Skip / Abort, « accept ours / theirs » et « mark resolved », outil de fusion dans un onglet (chaque conflit avec ses deux côtés : le nôtre, le leur ou les deux, résultat modifiable, « Save and mark resolved ») |
 | Fenêtres d'outils | Comme Rider : chaque fenêtre (explorateur, recherche, Libs, Assemblies, Git, chat, problèmes, build, run, débogage, usages, TODO, Hierarchy, tests, couverture, profileur, CVE, outils, base de données, client HTTP, endpoints) se range à gauche, à droite ou en bas, en glissant son bouton ou son onglet sur la zone voulue ; se détache dans une vraie fenêtre (glisser au milieu, ou menu du clic droit / ⋮ « Detach into a window »), se raccroche avec son bouton ou en fermant sa fenêtre ; disposition, position et taille des fenêtres détachées mémorisées, « Reset the tool window layout » pour revenir à la disposition d'origine |
 | Fenêtre | Logo Material (icône de l'exécutable Windows, barre des tâches), ouvrir une autre solution ici ou dans une nouvelle fenêtre (choix mémorisable), barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications ; une erreur interne n'arrête pas l'IDE (message, détails dans `workspace/logs/crash.log`) |
+| Plugins | Dossiers déclaratifs `plugin.json` (voir « Plugins » plus bas) : outils externes avec macros (menu Tools > External tools, menus de l'éditeur et de l'explorateur, « Search everywhere », raccourcis modifiables dans Réglages > Keymap ; dans le terminal intégré ou dans la fenêtre Tools avec une notification à la fin ; `$Prompt$` demande une valeur, « save all » avant), serveurs de langage pour de nouvelles extensions (diagnostics, complétion, survol, aller à la définition par le client LSP de l'IDE), live templates, modèles de fichiers (explorateur > New from template), thèmes de couleurs (Réglages > Appearance) ; Réglages > Plugins : liste, activer / désactiver, recharger, erreurs par plugin, nouveau plugin commenté, formulaire « New external tool » ; un plugin d'une solution (`.nextide/plugins`) demande l'accord de l'utilisateur avant sa première commande |
+| Développement à distance | Fenêtre « Remote » (partiel, sans serveur à installer) : hôtes SSH de `~/.ssh/config` et ajoutés à la main (utilisateur, port), distributions WSL (Windows), conteneurs Docker en marche ; parcourir les dossiers de la cible, ouvrir un fichier dans l'éditeur (copie locale dans `workspace/cache/remote`, onglet « fichier — ssh: hôte »), l'enregistrer le renvoie sur la cible (notification, erreur en clair, la copie locale reste pour réessayer) ; ouvrir un terminal sur la cible dans le dossier (`ssh -t`, `wsl -d … --cd`, `docker exec -it -w`) ; lancer une commande (build, run, tests) dans le dossier, sortie dans le terminal intégré. Tout passe par les programmes `ssh`, `wsl.exe` et `docker` du système, hors du fil de l'interface ; SSH sans terminal (`BatchMode`) : clé ou agent nécessaires pour lire les fichiers. Pas de serveur de langage ni de débogage à distance, pas de cycle de vie des dev containers. Pour les conteneurs, la fenêtre « Docker » gère leur cycle de vie (démarrer, arrêter, logs, shell) ; « Remote » sert à parcourir et modifier les fichiers d'un conteneur en marche et à y lancer une commande dans un dossier |
+| Langue | Interface en anglais ou en français (Réglages > Appearance > Language : System, English, Français), appliquée sans redémarrer ; table française intégrée (menus, réglages, fenêtres d'outils, dialogues, boutons, raccourcis, plugins, Git…), le texte anglais quand une traduction manque ; `--dump-untranslated <fichier>` liste les textes affichés sans traduction |
 | Mise à jour | Vérifie les releases GitHub au démarrage puis toutes les heures ; une nouvelle version affiche un bouton vert dans la barre du haut et une notification en haut à droite (nouveautés, Update now / Later), comme Discord ; télécharge, contrôle le SHA-256, remplace l'exécutable, Restart now |
+
+## Plugins
+
+Un plugin est un dossier avec un fichier `plugin.json` (JSON avec commentaires et virgules
+finales) : rien n'est chargé dans l'IDE, il déclare seulement ce qu'il ajoute. Emplacements :
+`plugins/<nom>/plugin.json` à côté de `nextide.db` (dossier de `NEXTIDE_HOME`), ou
+`.nextide/plugins/<nom>/plugin.json` dans une solution pour le partager avec le dépôt. Réglages >
+Plugins les liste (ce que chacun apporte, activer / désactiver, « Open plugins folder »,
+« Reload », erreurs d'un manifeste invalide affichées sur le plugin), crée un plugin
+(« New plugin… » : dossier et `plugin.json` commenté, ouvert dans l'éditeur) et un outil externe
+sans écrire de fichier (« New external tool… », enregistré dans le plugin `user`).
+
+```jsonc
+{
+  "name": "Mes outils", "version": "1.0.0", "description": "…", "author": "…",
+  // Outils externes : Tools > External tools, « Search everywhere », raccourci (Réglages > Keymap)
+  "externalTools": [{
+    "id": "wc", "name": "Count lines",
+    "command": "wc -l $FilePath$",         // macros remplacées et citées pour le shell
+    "workingDirectory": "$SolutionDir$",
+    "runIn": "output",                      // "terminal" (terminal intégré) ou "output" (fenêtre Tools)
+    "saveAll": true, "shortcut": "Ctrl+Alt+G",
+    "contextMenus": ["editor", "explorer"]  // aussi au clic droit de l'éditeur / de l'explorateur
+  }],
+  // Serveurs de langage pour des extensions inconnues de NextIDE (diagnostics, complétion,
+  // survol, définition… par le client LSP de l'IDE)
+  "languageServers": [{ "name": "Lua", "command": "lua-language-server", "args": [],
+                        "extensions": ["lua"], "languageId": "lua",
+                        "initializationOptions": {}, "settings": {} }],
+  "liveTemplates": [{ "abbreviation": "todo", "description": "TODO", "body": "// TODO: $END$", "language": "csharp" }],
+  "fileTemplates": [{ "name": "Note", "extension": "md", "body": "# $NAME$\n" }],
+  "themes": [{ "name": "Solarized dark", "dark": true,
+               "colors": { "background": "#002B36", "text": "#93A1A1", "accent": "#268BD2", "keyword": "#859900" } }]
+}
+```
+
+Macros : `$FilePath$`, `$FileDir$`, `$FileName$`, `$FileNameWithoutExtension$`, `$SolutionDir$`,
+`$ProjectDir$`, `$SelectedText$`, `$LineNumber$`, `$ColumnNumber$`, `$Prompt$` (valeur demandée au
+lancement). Les valeurs sont citées selon le shell (`'…'` pour sh / bash / zsh, `"…"` pour cmd,
+`'…'` sans expansion pour PowerShell) : un chemin avec des espaces arrive entier. Un `command` de
+serveur avec un chemin est relatif au dossier du plugin, sinon cherché dans le `PATH`. Couleurs
+d'un thème (les absentes viennent du thème VS Code du même mode) : `background`, `side`, `bars`,
+`raised`, `raisedHigh`, `lowest`, `text`, `muted`, `outline`, `outlineVariant`, `accent`,
+`onAccent`, `accentContainer`, `onAccentContainer`, `selected`, `onSelected`, `tertiary`, `error`,
+`warning`, `success`, `info`, et pour le code `keyword`, `type`, `function`, `string`, `number`,
+`comment`, `constant`, `property`, `parameter`, `variable`, `operator`, `punctuation`,
+`attribute`, `tag`, `namespace`, `struct`, `interface`, `enum`, `typeParameter`, `field`, `event`,
+`extensionMethod`.
+
+Sécurité : un plugin ne lance une commande que quand l'utilisateur déclenche un outil, ou un
+serveur quand un fichier de son extension est ouvert. Un plugin d'une solution (`.nextide/`) ne
+lance rien avant d'avoir été accepté une fois (dialogue qui montre la commande) ; s'il change, la
+question revient (empreinte SHA-256 du manifeste). Un dépôt cloné ne peut donc rien exécuter en
+étant seulement ouvert.
 
 ## Moteur Git partagé avec FalconGit
 
@@ -132,7 +189,25 @@ dans `Cargo.toml`. Ensuite : `cargo build && cargo test`, corriger la colle si b
 Téléchargez `NextIDE-windows-x64.exe` depuis les
 [releases](https://github.com/loicdelaunay/NextIDE/releases), placez-le dans un dossier
 accessible en écriture et lancez-le. Au premier projet ouvert, l'IDE propose de télécharger
-le SDK .NET et le serveur de langage nécessaires.
+le SDK .NET et le serveur de langage nécessaires. Linux : `NextIDE-linux-x64` (`chmod +x`).
+
+macOS (Apple silicon, macOS 11 ou plus) : `NextIDE-macos-arm64.app.zip` (application, ses
+données vont dans `~/Library/Application Support/NextIDE`) ou `NextIDE-macos-arm64` (exécutable
+seul, portable : données à côté de lui comme sous Windows). Ils ne sont pas signés ni notariés :
+après le téléchargement, retirer l'attribut de quarantaine, sinon macOS refuse de les ouvrir
+(« endommagé » ou « développeur non identifié ») :
+
+```bash
+xattr -dr com.apple.quarantine NextIDE.app      # ou : xattr -d com.apple.quarantine NextIDE-macos-arm64
+chmod +x NextIDE-macos-arm64                     # l'exécutable seul
+```
+
+(ou clic droit > Ouvrir, puis « Ouvrir quand même » dans Réglages Système > Confidentialité et
+sécurité). Raccourcis : les préréglages restent ceux de Windows / Linux, avec `Cmd` à la place de
+`Ctrl` (les deux touches marchent, les libellés affichent `Cmd`), sauf là où macOS garde `Cmd`
+pour lui (`Ctrl+Tab`, `Ctrl+Espace`, ``Ctrl+` ``, `Ctrl+H`, `Ctrl+M`, `Ctrl+Q` restent avec
+`Ctrl`). Pas de build Intel (x64) ; netcoredbg n'existe qu'en x64 pour macOS (il tourne sous
+Rosetta mais ne débogue pas les processus .NET arm64).
 
 ## Compiler
 
@@ -216,6 +291,10 @@ src/core/      indépendant de l'interface
   processes.rs processus locaux (attacher le débogueur) et PID de l'hôte de test .NET
   hotreload.rs « Run with hot reload » : dotnet watch dans un pseudo-terminal
   update.rs    mise à jour automatique
+  keybindings.rs raccourcis de l'utilisateur par préréglage (ajouts, retraits, retour au préréglage, JSON des réglages)
+  i18n.rs      langue de l'interface : tr() par le texte anglais, table française (i18n_fr.rs), langue du système, textes non traduits
+  remote.rs    cibles distantes (SSH, WSL, Docker) : config SSH, listes WSL / docker ps, commandes, lister / lire / écrire par le shell de la cible
+  plugins.rs   plugins déclaratifs : manifeste plugin.json, lecture des dossiers, macros et citation pour le shell, outils, serveurs, thèmes, écriture du plugin « user »
   gitbridge.rs Git côté IDE : dépôt de la solution, état pour l'interface, diffs colorés, lignes modifiées, identité, push et force-with-lease (sur le moteur de src/git)
   todo.rs      commentaires TODO / FIXME… : mots, commentaires de chaque langage (tree-sitter, lexers, repli sur les marqueurs), lecture de la solution
   refactor.rs  refactorisations calculées sur l'arbre syntaxique (déplacer un type, renommer le fichier, namespace d'un dossier, déclaration à supprimer), groupes des actions du serveur
@@ -238,7 +317,9 @@ src/ui/        interface (egui) : thème M3, composants, éditeur (editor_carets
                tech.rs état et crochets des technologies .NET
                (resxview.rs grille .resx, efcore.rs, usersecrets.rs, publish.rs, compound.rs configurations
                composées, docker.rs, dbservers.rs serveurs de bases, xamlview.rs, fsharpserver.rs FsAutoComplete,
-               projectkinds.rs moteurs de jeu, appareils MAUI, modèles F# / VB)
+               projectkinds.rs moteurs de jeu, appareils MAUI, modèles F# / VB) ; keymap_editor.rs éditeur de
+               raccourcis, plugins_ui.rs plugins (réglages, outils externes, confiance, serveurs déclarés),
+               language.rs choix de la langue, remote_ui.rs fenêtre Remote
 assets/dictionary/ liste de mots anglaise du correcteur (SCOWL taille 60, anglais + américain, gzip ; licence de Kevin Atkinson : copie, modification et distribution permises)
 assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécutable Windows par build.rs)
 ```
@@ -297,3 +378,18 @@ assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécut
   (pas de Ctrl+C envoyable à l'outil) ; l'enregistrement CPU est un échantillonnage des piles (« thread time »
   de dotnet-trace 10), « CPU time only » écarte les attentes ; pas de dotnet-dump.
 - Terminal : pas de partage d'un terminal en deux ; les caractères absents des polices de l'IDE (idéogrammes, certains symboles) s'affichent en carrés ; le pavé numérique ne se distingue pas du reste du clavier (mode « application keypad »).
+- Langue : la traduction française passe par les composants communs (boutons, puces, onglets,
+  menus, champs, titres, lignes des réglages, états vides, notifications) et une table de textes
+  anglais ; les textes composés à l'exécution (« 3 fichiers modifiés »…), une partie des infobulles
+  et les textes dessinés directement ne sont pas traduits, ni les messages des outils (dotnet, Git,
+  serveurs de langage). Les nouveaux textes restent en anglais tant qu'ils ne sont pas dans
+  `src/core/i18n_fr.rs` (`--dump-untranslated` pour les trouver).
+- Plugins : déclaratifs seulement (pas de code chargé dans l'IDE) ; un serveur de langage de plugin
+  n'est utilisé que pour une extension que NextIDE ne connaît pas ; les thèmes de plugin partent de
+  la palette VS Code du même mode.
+- Développement à distance : pas de serveur de langage, d'index, de recherche ni de débogage sur la
+  cible ; les fichiers distants sont des copies locales (pas de surveillance des changements faits
+  sur la cible) ; SSH demande une authentification par clé ou agent pour lire les fichiers ; WSL n'a
+  été que compilé (Windows), Docker n'a pas été essayé ici (pas de démon).
+- macOS : build Apple silicon fait par la CI (job `build-macos`), jamais lancé sur un Mac pendant
+  le développement ; exécutable non signé ni notarié.

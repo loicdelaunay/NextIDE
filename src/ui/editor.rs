@@ -2259,7 +2259,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 actions.push(EditorAction::Rename { at: doc.sel.head });
             }
             let refactor_icon = egui::RichText::new(icons::AUTO_FIX_HIGH).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
-            ui.menu_button((refactor_icon, egui::RichText::new("Refactor").font(widgets::body())), |ui| {
+            ui.menu_button((refactor_icon, egui::RichText::new(crate::core::i18n::tr("Refactor")).font(widgets::body())), |ui| {
                 ui.set_min_width(240.0);
                 for command in super::analysis::CONTEXT_COMMANDS {
                     if widgets::menu_item(ui, th, command.icon(), command.title(), "", !doc.read_only || !super::analysis::edits(command)) {
@@ -2299,6 +2299,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if widgets::menu_item(ui, th, Command::ToggleBookmark.icon(), "Toggle bookmark", "", doc.media.is_none()) {
                 doc.command(Command::ToggleBookmark);
             }
+            super::plugins_ui::editor_menu_tools(ui, th);
             if doc.language == Language::Http {
                 ui.separator();
                 if widgets::menu_item(ui, th, icons::SEND, "Send request", "Ctrl+Enter", true) {
@@ -2315,7 +2316,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             ui.separator();
             let ai_icon = egui::RichText::new(icons::SMART_TOY).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
-            ui.menu_button((ai_icon, egui::RichText::new("AI chat").font(widgets::body())), |ui| {
+            ui.menu_button((ai_icon, egui::RichText::new(crate::core::i18n::tr("AI chat")).font(widgets::body())), |ui| {
                 ui.set_min_width(230.0);
                 let what = if has_selection { "the selection" } else { "this file" };
                 for (glyph, text, command) in [
