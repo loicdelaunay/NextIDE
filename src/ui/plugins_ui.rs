@@ -727,7 +727,7 @@ impl App {
                 for server in &plugin.manifest.language_servers {
                     let state = plugins::servers(&list).iter().position(|s| s.server == *server && s.plugin_dir == plugin.dir).and_then(|i| self.servers.get(&ServerKind::Plugin(i as u8))).map(|s| match &s.state {
                         LspState::Ready => crate::core::i18n::tr("running").to_string(),
-                        LspState::Off(reason) if !reason.is_empty() => reason.clone(),
+                        LspState::Off(reason) if !reason.is_empty() => crate::core::i18n::tr(reason).to_string(),
                         LspState::Off(_) => crate::core::i18n::tr("stopped").to_string(),
                         _ => crate::core::i18n::tr("starting").to_string(),
                     });

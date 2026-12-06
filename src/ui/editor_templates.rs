@@ -77,7 +77,7 @@ pub fn ranking_bonus(item: &CompletionItem, typed: &str) -> i32 {
 /// What the completion list shows at the right of a template.
 pub fn description(item: &CompletionItem) -> Option<String> {
     template_of(item)?;
-    Some(crate::core::i18n::tr(item.raw.get("description").and_then(|v| v.as_str()).unwrap_or("Live template")).to_string())
+    Some(crate::core::i18n::tr_in("template", item.raw.get("description").and_then(|v| v.as_str()).unwrap_or("Live template")).to_string())
 }
 
 impl Doc {
@@ -310,7 +310,7 @@ impl App {
                 let y = rect.center().y;
                 let abbreviation_width = widgets::paint_text_clipped(ui, egui::pos2(rect.left(), y), 110.0, &template.abbreviation, widgets::mono(13.0), if on { c.primary } else { c.outline });
                 let left = rect.left() + abbreviation_width.max(70.0) + 10.0;
-                let description_width = widgets::paint_text_clipped(ui, egui::pos2(left, y), 230.0, crate::core::i18n::tr(&template.description), widgets::small(), c.on_surface_variant);
+                let description_width = widgets::paint_text_clipped(ui, egui::pos2(left, y), 230.0, crate::core::i18n::tr_in("template", &template.description), widgets::small(), c.on_surface_variant);
                 let preview = livetemplates::expand(&template.body, &Context { indent: String::new(), unit: "    ".into(), class_name: None, test_attribute: String::new() }).text;
                 let first = preview.lines().next().unwrap_or("").to_string();
                 let more = if preview.lines().count() > 1 { " …" } else { "" };

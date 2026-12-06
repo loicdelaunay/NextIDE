@@ -10,6 +10,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("User secrets — outside the repository", "Secrets utilisateur — hors du dépôt"),
     ("{0}\nStored in your user profile, never committed. The app reads it in the Development environment.", "{0}\nStocké dans votre profil utilisateur, jamais commité. L'application le lit dans l'environnement Development."),
     (".NET tools", "Outils .NET"),
+    ("action|Edit", "Modifier"),
     ("Entity Framework Core tools (dotnet-ef)", "Outils Entity Framework Core (dotnet-ef)"),
     ("FsAutoComplete (F# language server)", "FsAutoComplete (serveur de langage F#)"),
     ("Installed on demand from NuGet into {0}", "Installé à la demande depuis NuGet dans {0}"),

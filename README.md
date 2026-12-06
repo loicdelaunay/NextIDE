@@ -107,7 +107,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Fenêtre | Logo Material (icône de l'exécutable Windows, barre des tâches), ouvrir une autre solution ici ou dans une nouvelle fenêtre (choix mémorisable), barre de titre intégrée à la barre du haut, rendu du texte réglable (suit le lissage de Windows, ClearType par défaut), glisser des fichiers de l'explorateur vers d'autres applications ; une erreur interne n'arrête pas l'IDE (message, détails dans `workspace/logs/crash.log`) |
 | Plugins | Dossiers déclaratifs `plugin.json` (voir « Plugins » plus bas) : outils externes avec macros (menu Tools > External tools, menus de l'éditeur et de l'explorateur, « Search everywhere », raccourcis modifiables dans Réglages > Keymap ; dans le terminal intégré ou dans la fenêtre Tools avec une notification à la fin ; `$Prompt$` demande une valeur, « save all » avant), serveurs de langage pour de nouvelles extensions (diagnostics, complétion, survol, aller à la définition par le client LSP de l'IDE), live templates, modèles de fichiers (explorateur > New from template), thèmes de couleurs (Réglages > Appearance) ; Réglages > Plugins : liste, activer / désactiver, recharger, erreurs par plugin, nouveau plugin commenté, formulaire « New external tool » ; un plugin d'une solution (`.nextide/plugins`) demande l'accord de l'utilisateur avant sa première commande |
 | Développement à distance | Fenêtre « Remote » (partiel, sans serveur à installer) : hôtes SSH de `~/.ssh/config` et ajoutés à la main (utilisateur, port), distributions WSL (Windows), conteneurs Docker en marche ; parcourir les dossiers de la cible, ouvrir un fichier dans l'éditeur (copie locale dans `workspace/cache/remote`, onglet « fichier — ssh: hôte »), l'enregistrer le renvoie sur la cible (notification, erreur en clair, la copie locale reste pour réessayer) ; ouvrir un terminal sur la cible dans le dossier (`ssh -t`, `wsl -d … --cd`, `docker exec -it -w`) ; lancer une commande (build, run, tests) dans le dossier, sortie dans le terminal intégré. Tout passe par les programmes `ssh`, `wsl.exe` et `docker` du système, hors du fil de l'interface ; SSH sans terminal (`BatchMode`) : clé ou agent nécessaires pour lire les fichiers. Pas de serveur de langage ni de débogage à distance, pas de cycle de vie des dev containers. Pour les conteneurs, la fenêtre « Docker » gère leur cycle de vie (démarrer, arrêter, logs, shell) ; « Remote » sert à parcourir et modifier les fichiers d'un conteneur en marche et à y lancer une commande dans un dossier |
-| Langue | Interface en anglais ou en français (Réglages > Appearance > Language : System, English, Français), appliquée sans redémarrer ; table française intégrée (menus, réglages, fenêtres d'outils, dialogues, boutons, raccourcis, plugins, Git…), le texte anglais quand une traduction manque ; `--dump-untranslated <fichier>` liste les textes affichés sans traduction |
+| Langue | Interface en anglais ou en français (Réglages > Appearance > Language : System, English, Français), appliquée sans redémarrer ; environ 2 700 textes traduits dans des tables intégrées : menus, barre d'état, réglages, fenêtres d'outils, dialogues, infobulles, notifications et messages composés (« 3 utilisations », « 8 fichiers · 3 symboles ») ; le texte anglais quand une traduction manque ; `--lang fr|en` force la langue au lancement, `--dump-untranslated <fichier>` liste les textes affichés sans traduction |
 | Mise à jour | Vérifie les releases GitHub au démarrage puis toutes les heures ; une nouvelle version affiche un bouton vert dans la barre du haut et une notification en haut à droite (nouveautés, Update now / Later), comme Discord ; télécharge, contrôle le SHA-256, remplace l'exécutable, Restart now |
 
 ## Plugins
@@ -278,7 +278,7 @@ src/core/      indépendant de l'interface
   hotreload.rs « Run with hot reload » : dotnet watch dans un pseudo-terminal
   update.rs    mise à jour automatique
   keybindings.rs raccourcis de l'utilisateur par préréglage (ajouts, retraits, retour au préréglage, JSON des réglages)
-  i18n.rs      langue de l'interface : tr() par le texte anglais, table française (i18n_fr.rs), langue du système, textes non traduits
+  i18n.rs      langue de l'interface : tr() / trf() par le texte anglais, tr_in() pour un texte à deux sens, tables françaises (i18n_fr.rs et ses extensions i18n_fr_a.rs, _b.rs, _c.rs par zone de l'interface), langue du système, textes non traduits
   remote.rs    cibles distantes (SSH, WSL, Docker) : config SSH, listes WSL / docker ps, commandes, lister / lire / écrire par le shell de la cible
   plugins.rs   plugins déclaratifs : manifeste plugin.json, lecture des dossiers, macros et citation pour le shell, outils, serveurs, thèmes, écriture du plugin « user »
   gitbridge.rs Git côté IDE : dépôt de la solution, état pour l'interface, diffs colorés, lignes modifiées, identité, push et force-with-lease (sur le moteur de src/git)
@@ -364,12 +364,19 @@ assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécut
   (pas de Ctrl+C envoyable à l'outil) ; l'enregistrement CPU est un échantillonnage des piles (« thread time »
   de dotnet-trace 10), « CPU time only » écarte les attentes ; pas de dotnet-dump.
 - Terminal : pas de partage d'un terminal en deux ; les caractères absents des polices de l'IDE (idéogrammes, certains symboles) s'affichent en carrés ; le pavé numérique ne se distingue pas du reste du clavier (mode « application keypad »).
-- Langue : la traduction française passe par les composants communs (boutons, puces, onglets,
-  menus, champs, titres, lignes des réglages, états vides, notifications) et une table de textes
-  anglais ; les textes composés à l'exécution (« 3 fichiers modifiés »…), une partie des infobulles
-  et les textes dessinés directement ne sont pas traduits, ni les messages des outils (dotnet, Git,
-  serveurs de langage). Les nouveaux textes restent en anglais tant qu'ils ne sont pas dans
-  `src/core/i18n_fr.rs` (`--dump-untranslated` pour les trouver).
+- Langue : restent en anglais dans l'interface française les sorties des outils et des serveurs
+  (dotnet, Git, Docker, serveurs de langage), les lignes des journaux Run et Tools, les noms des
+  actions et les diagnostics de Roslyn (le serveur n'est pas lancé en français : NextIDE reconnaît
+  certaines actions par leur titre anglais), et les messages composés dans `src/core` (résultats
+  des opérations Git, résumé d'une requête SQL, résumé de la restauration NuGet, titres des
+  ressources à installer, erreurs du profileur et du débogueur, unités de taille). Un nom venant
+  des données qui est aussi un texte de l'interface peut être traduit là où il passe par un
+  composant commun (un projet nommé « Build » dans le menu des configurations). Un nouveau texte
+  reste en anglais tant qu'il n'est pas dans une des tables `src/core/i18n_fr*.rs`
+  (`--dump-untranslated` pour les trouver). Plusieurs fenêtres n'ont pas pu être vues en français
+  dans l'environnement de développement (formulaire EF Core, appareils MAUI, flux de mise à jour,
+  chat avec un vrai fournisseur…) : leurs textes sont traduits mais leur mise en page n'a pas été
+  contrôlée.
 - Plugins : déclaratifs seulement (pas de code chargé dans l'IDE) ; un serveur de langage de plugin
   n'est utilisé que pour une extension que NextIDE ne connaît pas ; les thèmes de plugin partent de
   la palette VS Code du même mode.

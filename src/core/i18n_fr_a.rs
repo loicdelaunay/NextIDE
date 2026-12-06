@@ -196,6 +196,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("using statement", "Instruction using"),
     ("lock statement", "Instruction lock"),
     ("Class", "Classe"),
+    ("template|Record", "Record"),
     ("Interface", "Interface"),
     ("Enum", "Enum"),
     ("Struct", "Struct"),

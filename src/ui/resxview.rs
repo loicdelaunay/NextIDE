@@ -8,7 +8,7 @@ use super::icons;
 use super::tech;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
-use crate::core::i18n::{tr, trf};
+use crate::core::i18n::{tr, tr_in, trf};
 use crate::core::resx::{ResxFile, ResxSet};
 use egui::{Align, CornerRadius, Id, Key, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -713,7 +713,7 @@ fn resx_grid(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, rows: &[String], 
                     let editable = editor.editable(name, col);
                     response.context_menu(|ui| {
                         ui.set_min_width(240.0);
-                        if widgets::menu_item(ui, th, icons::EDIT, "Edit", "Enter", editable) {
+                        if widgets::menu_item(ui, th, icons::EDIT, tr_in("action", "Edit"), "Enter", editable) {
                             start_edit(editor, name, col, None);
                             ui.close();
                         }

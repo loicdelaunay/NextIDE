@@ -130,6 +130,19 @@ pub fn tr(text: &str) -> &str {
     }
 }
 
+/// `tr` for a text that means something else in one place ("Record" is a button and a C# type):
+/// the tables may hold an entry `"context|text"`, which is used there instead of the entry for
+/// `text`.
+pub fn tr_in<'a>(context: &str, text: &'a str) -> &'a str {
+    if current() == Language::English || text.is_empty() {
+        return text;
+    }
+    match french().get(format!("{context}|{text}").as_str()) {
+        Some(translated) => translated,
+        None => tr(text),
+    }
+}
+
 /// A translated template with `{0}`, `{1}`… replaced by the arguments: `trf("Delete {0}?", &[name])`.
 pub fn trf(template: &str, args: &[&str]) -> String {
     let mut text = tr(template).to_string();
@@ -199,6 +212,11 @@ mod tests {
         assert_eq!(tr("Go to definition"), "Atteindre la définition");
         assert_eq!(tr("No such string, really"), "No such string, really");
         assert_eq!(trf("Delete {0}?", &["a.cs"]), "Supprimer a.cs ?");
+        // The same English text with another meaning in one place.
+        assert_eq!(tr("Record"), "Enregistrer");
+        assert_eq!(tr_in("template", "Record"), "Record");
+        assert_eq!(tr_in("action", "Edit"), "Modifier");
+        assert_eq!(tr_in("nowhere", "File"), "Fichier");
         record_untranslated(true);
         tr("Some new label nobody translated");
         tr("/home/me/file.cs");
