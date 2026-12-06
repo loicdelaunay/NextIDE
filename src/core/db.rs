@@ -369,6 +369,12 @@ pub mod keys {
     pub const RECENT_FILES_PREFIX: &str = "recent.files:";
     /// The bookmarks of a solution (JSON, `core::bookmarks`), by its path.
     pub const BOOKMARKS_PREFIX: &str = "bookmarks:";
+    /// The folded regions of a solution's files (JSON, `core::folding::SavedFolds`), by its path.
+    pub const FOLDS_PREFIX: &str = "folds:";
+    /// Soft word wrap: "off", "on" or "prose" (Markdown and text files); fold chevrons in the
+    /// gutter: "hover" or "always".
+    pub const EDITOR_WORD_WRAP: &str = "editor.wordWrap";
+    pub const EDITOR_FOLD_CHEVRONS: &str = "editor.foldChevrons";
     /// Breakpoints, watches and exception filters of a solution (JSON), by its path.
     pub const DEBUG_STATE_PREFIX: &str = "debug.state:";
     /// Values of the locals shown after the lines while debugging (Rider's inline values).

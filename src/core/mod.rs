@@ -5,6 +5,7 @@ pub mod ai;
 pub mod audit;
 pub mod bookmarks;
 pub mod buffer;
+pub mod carets;
 pub mod build;
 pub mod chat;
 pub mod cleanup;
@@ -23,6 +24,7 @@ pub mod docs;
 pub mod doccomment;
 pub mod dotnetdocs;
 pub mod editorconfig;
+pub mod folding;
 pub mod fonts;
 pub mod generate;
 pub mod gitbridge;
@@ -61,6 +63,7 @@ pub mod todo;
 pub mod terminal;
 pub mod toolchain;
 pub mod unittest;
+pub mod visual_rows;
 pub mod update;
 
 /// Errors are reported to the user as text; a plain string keeps every layer simple.

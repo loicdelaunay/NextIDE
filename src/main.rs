@@ -40,6 +40,7 @@ fn parse_arguments() -> Startup {
             "--keymap" => startup.keymap = Some(value()),
             "--screenshot" => startup.screenshot = Some(PathBuf::from(value())),
             "--wait" => startup.wait = value().parse().unwrap_or(1.0),
+            "--bench-scroll" => nextide::ui::editor_folding::start_bench(value().parse().unwrap_or(300)),
             "--version" => {
                 println!("NextIDE {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);

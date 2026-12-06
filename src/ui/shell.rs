@@ -586,6 +586,19 @@ impl App {
             ui.separator();
             entry(ui, has_doc, "Extend selection", Command::ExtendSelection);
             entry(ui, has_doc, "Shrink selection", Command::ShrinkSelection);
+            entry(ui, has_doc, "Add caret above", Command::AddCaretAbove);
+            entry(ui, has_doc, "Add caret below", Command::AddCaretBelow);
+            entry(ui, has_doc, "Add next occurrence", Command::AddNextOccurrence);
+            entry(ui, has_doc, "Select all occurrences", Command::SelectAllOccurrences);
+            let column_mode = self.docs.get(self.active).is_some_and(|d| d.column_mode);
+            entry(ui, has_doc, if column_mode { "Column selection mode (on)" } else { "Column selection mode" }, Command::ColumnSelectionMode);
+            ui.separator();
+            entry(ui, has_doc, "Fold", Command::FoldAtCaret);
+            entry(ui, has_doc, "Unfold", Command::UnfoldAtCaret);
+            entry(ui, has_doc, "Fold all (to definitions)", Command::FoldAll);
+            entry(ui, has_doc, "Unfold all", Command::UnfoldAll);
+            let wrapping = self.docs.get(self.active).is_some_and(|d| d.wrap_enabled());
+            entry(ui, has_doc, if wrapping { "Word wrap (on)" } else { "Word wrap" }, Command::ToggleWordWrap);
             ui.separator();
             entry(ui, has_doc, "Find in file", Command::Find);
             entry(ui, has_doc, "Replace in file", Command::Replace);
@@ -871,7 +884,12 @@ impl App {
                     let color = if doc.config.files.is_empty() { c.on_surface_variant } else { c.primary };
                     widgets::text(ui, indent, widgets::small(), color).on_hover_text(source);
                     let selected = doc.sel.range().len();
-                    let position = if selected > 0 { format!("Ln {}, Col {} ({selected} selected)", line + 1, column + 1) } else { format!("Ln {}, Col {}", line + 1, column + 1) };
+                    let mut position = if selected > 0 { format!("Ln {}, Col {} ({selected} selected)", line + 1, column + 1) } else { format!("Ln {}, Col {}", line + 1, column + 1) };
+                    // Multiple carets: how many, and what they select together.
+                    if doc.caret_count() > 1 {
+                        let selected: usize = doc.all_carets().0.iter().map(|s| s.range().len()).sum();
+                        position = if selected > 0 { format!("{} carets ({selected} selected)", doc.caret_count()) } else { format!("{} carets", doc.caret_count()) };
+                    }
                     widgets::text(ui, position, widgets::small(), c.on_surface_variant);
                 }
                 if let Some(stats) = &self.index_stats {

@@ -258,8 +258,8 @@ pub struct Inlay {
 
 /// An inlay hint of a line being drawn: its column in the line.
 #[derive(Debug, Clone, PartialEq)]
-struct LineHint {
-    column: usize,
+pub(super) struct LineHint {
+    pub(super) column: usize,
     text: String,
     caret_after: bool,
     pad_left: bool,
@@ -270,7 +270,7 @@ struct LineHint {
 impl LineHint {
     /// Characters it takes in the line as drawn: the gaps around the chip, the chip's own
     /// margins, and the label.
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.text.chars().count() + 2 + usize::from(self.pad_left) + usize::from(self.pad_right)
     }
 }
@@ -323,6 +323,27 @@ pub struct Doc {
     pub media: Option<crate::core::media::MediaKind>,
     pub buffer: Buffer,
     pub sel: Selection,
+    /// The other carets (multiple carets), sorted and apart from `sel`, with the column each
+    /// keeps through vertical moves; see `editor_carets`.
+    pub extra: Vec<Selection>,
+    pub(super) extra_columns: Vec<Option<usize>>,
+    /// The primary caret and buffer version the other carets were made for: a caret moved or
+    /// a text changed elsewhere (a click, a jump, a single-caret command) leaves one caret.
+    pub(super) carets_key: (Selection, u64),
+    /// Running a command for one caret after the other: `edit` adds to the open undo step.
+    pub(super) multi_edit: bool,
+    /// Add next occurrence: whole words (started from a caret), for the carets of `carets_key`.
+    pub(super) occurrence_word: Option<(bool, (Selection, u64))>,
+    /// The carets before each one added (Ctrl+U / Alt+Shift+J removes the last added).
+    pub(super) caret_history: Vec<((Selection, Vec<Selection>), (Selection, u64))>,
+    /// Column selection: its corners (line, screen column) while the carets are that box.
+    pub(super) box_corners: Option<((usize, usize), (usize, usize), (Selection, u64))>,
+    /// Column selection mode (Edit menu, Alt+Shift+Insert): a plain drag makes a box.
+    pub column_mode: bool,
+    /// Folded regions, word wrap and the visual-row layout; see `editor_folding`.
+    pub view: super::editor_folding::View,
+    /// The pointer is dragging a column selection.
+    pub(super) box_drag: bool,
     pub language: Language,
     pub read_only: bool,
     syntax: Option<Syntax>,
@@ -331,12 +352,12 @@ pub struct Doc {
     /// The same for the lines the minimap shows.
     minimap_cache: Option<(u64, usize, usize, Arc<Vec<(Range<usize>, Token)>>)>,
     /// Where the minimap asked the view to scroll to (pixels from the top), next frame.
-    scroll_to_y: Option<f32>,
+    pub(super) scroll_to_y: Option<f32>,
     widest: (u64, usize),
     symbols: (u64, Arc<Vec<Symbol>>),
     /// Parameters and types of the symbols, for the structure view.
     symbol_details: (u64, Arc<Vec<String>>),
-    desired_column: Option<usize>,
+    pub(super) desired_column: Option<usize>,
     /// Scroll the caret into view on the next frame.
     pub reveal: bool,
     pub request_focus: bool,
@@ -482,6 +503,16 @@ impl Doc {
             name: path.file_name().and_then(|n| n.to_str()).unwrap_or("untitled").to_string(),
             buffer,
             sel: Selection::default(),
+            extra: Vec::new(),
+            extra_columns: Vec::new(),
+            carets_key: (Selection::default(), 0),
+            multi_edit: false,
+            occurrence_word: None,
+            caret_history: Vec::new(),
+            box_corners: None,
+            column_mode: false,
+            view: Default::default(),
+            box_drag: false,
             language,
             read_only: false,
             syntax: Syntax::new(language),
@@ -652,7 +683,7 @@ impl Doc {
         self.request_focus = true;
     }
 
-    fn after_caret_move(&mut self) {
+    pub(super) fn after_caret_move(&mut self) {
         self.reveal = true;
         self.desired_column = None;
         self.hover = None;
@@ -665,7 +696,7 @@ impl Doc {
         (self.syntax.as_ref().and_then(|s| s.tree()), &self.buffer)
     }
 
-    fn ensure_syntax(&mut self) {
+    pub(super) fn ensure_syntax(&mut self) {
         if self.syntax_version == self.buffer.version {
             return;
         }
@@ -674,6 +705,9 @@ impl Doc {
             for edit in &edits {
                 crate::core::bookmarks::follow_edit(&mut self.bookmarks, edit);
             }
+        }
+        for edit in &edits {
+            self.follow_view_edit(edit);
         }
         if !self.semantic_tokens.is_empty() && !edits.is_empty() {
             let tokens = Arc::make_mut(&mut self.semantic_tokens);
@@ -922,6 +956,13 @@ impl Doc {
         if self.read_only {
             return;
         }
+        // One caret of several: the edit joins the step `each_caret` opened.
+        if self.multi_edit {
+            let after = change(&mut self.buffer, self.sel);
+            self.sel = after;
+            self.after_caret_move();
+            return;
+        }
         let before = self.sel;
         self.buffer.begin(before);
         let after = change(&mut self.buffer, before);
@@ -939,7 +980,7 @@ impl Doc {
         });
     }
 
-    fn type_char(&mut self, text: &str) {
+    pub(super) fn type_char(&mut self, text: &str) {
         self.type_char_raw(text);
         if !self.read_only && self.sel.is_empty() {
             if let Some(c) = text.chars().next().filter(|_| text.chars().count() == 1) {
@@ -1017,7 +1058,7 @@ impl Doc {
         }
     }
 
-    fn newline(&mut self) {
+    pub(super) fn newline(&mut self) {
         let (line, column) = self.buffer.line_col(self.sel.range().start);
         let indent = self.buffer.indent_of(line);
         let unit = self.indent.clone();
@@ -1073,7 +1114,7 @@ impl Doc {
         });
     }
 
-    fn backspace(&mut self, word: bool) {
+    pub(super) fn backspace(&mut self, word: bool) {
         let width = if self.indent == "\t" { 1 } else { self.indent.len().max(1) };
         self.edit(!word, |buffer, sel| {
             let range = if !sel.is_empty() {
@@ -1102,7 +1143,7 @@ impl Doc {
         });
     }
 
-    fn delete_forward(&mut self, word: bool) {
+    pub(super) fn delete_forward(&mut self, word: bool) {
         self.edit(false, |buffer, sel| {
             let range = if !sel.is_empty() {
                 sel.range()
@@ -1116,7 +1157,7 @@ impl Doc {
         });
     }
 
-    fn selected_lines(&self) -> (usize, usize) {
+    pub(super) fn selected_lines(&self) -> (usize, usize) {
         let range = self.sel.range();
         let first = self.buffer.line_col(range.start).0;
         let (mut last, last_col) = self.buffer.line_col(range.end);
@@ -1126,7 +1167,7 @@ impl Doc {
         (first, last)
     }
 
-    fn indent_lines(&mut self, outdent: bool) {
+    pub(super) fn indent_lines(&mut self, outdent: bool) {
         let (first, last) = self.selected_lines();
         let unit = self.indent.clone();
         let width = unit.chars().count();
@@ -1155,7 +1196,7 @@ impl Doc {
         });
     }
 
-    fn toggle_comment(&mut self) {
+    pub(super) fn toggle_comment(&mut self) {
         let Some(marker) = self.language.line_comment() else { return };
         let (first, last) = self.selected_lines();
         let lines: Vec<String> = (first..=last).map(|l| self.buffer.line(l)).collect();
@@ -1190,7 +1231,7 @@ impl Doc {
         });
     }
 
-    fn duplicate_line(&mut self) {
+    pub(super) fn duplicate_line(&mut self) {
         let (first, last) = self.selected_lines();
         self.edit(false, |buffer, sel| {
             let start = buffer.line_start(first);
@@ -1202,7 +1243,7 @@ impl Doc {
         });
     }
 
-    fn delete_line(&mut self) {
+    pub(super) fn delete_line(&mut self) {
         let (first, last) = self.selected_lines();
         self.edit(false, |buffer, _| {
             let start = buffer.line_start(first);
@@ -1213,7 +1254,7 @@ impl Doc {
         });
     }
 
-    fn move_lines(&mut self, down: bool) {
+    pub(super) fn move_lines(&mut self, down: bool) {
         let (first, last) = self.selected_lines();
         if (!down && first == 0) || (down && last + 1 >= self.buffer.line_count()) {
             return;
@@ -1240,15 +1281,15 @@ impl Doc {
     }
 
     pub fn undo(&mut self) {
-        if let Some(selection) = self.buffer.undo() {
-            self.sel = selection;
+        if let Some((selection, extra)) = self.buffer.undo_multi() {
+            self.restore_carets(selection, extra);
             self.after_caret_move();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(selection) = self.buffer.redo() {
-            self.sel = selection;
+        if let Some((selection, extra)) = self.buffer.redo_multi() {
+            self.restore_carets(selection, extra);
             self.after_caret_move();
         }
     }
@@ -1256,21 +1297,43 @@ impl Doc {
     /// Runs an editor command coming from the keymap or a menu. Commands that need the
     /// language server or the debugger are returned as actions for the application.
     pub fn command(&mut self, command: Command) -> Option<EditorAction> {
+        use super::editor_carets::BlockFollow;
+        self.sync_carets();
         let head = self.sel.head;
         match command {
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
-            Command::SelectAll => self.sel = Selection { anchor: 0, head: self.buffer.len_chars() },
+            Command::SelectAll => {
+                self.collapse_carets();
+                self.sel = Selection { anchor: 0, head: self.buffer.len_chars() };
+            }
             Command::ExtendSelection => self.extend_selection(),
             Command::ShrinkSelection => self.shrink_selection(),
-            Command::DuplicateLine => self.duplicate_line(),
-            Command::DeleteLine => self.delete_line(),
-            Command::ToggleComment => self.toggle_comment(),
+            Command::AddCaretAbove => self.add_caret_vertical(false),
+            Command::AddCaretBelow => self.add_caret_vertical(true),
+            Command::AddNextOccurrence => self.add_next_occurrence(),
+            Command::SkipOccurrence => self.skip_occurrence(),
+            Command::RemoveLastCaret => self.remove_last_caret(),
+            Command::SelectAllOccurrences => self.select_all_occurrences(),
+            Command::ColumnSelectUp => self.column_select(-1, 0),
+            Command::ColumnSelectDown => self.column_select(1, 0),
+            Command::ColumnSelectLeft => self.column_select(0, -1),
+            Command::ColumnSelectRight => self.column_select(0, 1),
+            Command::ColumnSelectionMode => self.column_mode = !self.column_mode,
+            Command::FoldAtCaret => self.fold_at_caret(),
+            Command::UnfoldAtCaret => self.unfold_at_caret(),
+            Command::ToggleFold => self.toggle_fold_at_caret(),
+            Command::FoldAll => self.fold_all(),
+            Command::UnfoldAll => self.unfold_all(),
+            Command::ToggleWordWrap => self.toggle_wrap(),
+            Command::DuplicateLine => self.each_line_block(BlockFollow::Selection, |doc| doc.duplicate_line()),
+            Command::DeleteLine => self.each_line_block(BlockFollow::Collapse, |doc| doc.delete_line()),
+            Command::ToggleComment => self.each_line_block(BlockFollow::Edits, |doc| doc.toggle_comment()),
             // Alt+Up / Alt+Down go through the overloads while the completion list is open.
             Command::MoveLineUp if self.completion.is_some() => return self.step_completion_overload(false),
             Command::MoveLineDown if self.completion.is_some() => return self.step_completion_overload(true),
-            Command::MoveLineUp => self.move_lines(false),
-            Command::MoveLineDown => self.move_lines(true),
+            Command::MoveLineUp => self.each_line_block(BlockFollow::Selection, |doc| doc.move_lines(false)),
+            Command::MoveLineDown => self.each_line_block(BlockFollow::Selection, |doc| doc.move_lines(true)),
             Command::Find => super::editor_replace::open(self, false),
             Command::Replace => super::editor_replace::open(self, true),
             Command::FindNext => find_step(self, true),
@@ -1300,7 +1363,7 @@ impl Doc {
         None
     }
 
-    fn move_to(&mut self, at: usize, select: bool, keep_column: bool) {
+    pub(super) fn move_to(&mut self, at: usize, select: bool, keep_column: bool) {
         let at = at.min(self.buffer.len_chars());
         let column = self.desired_column;
         self.sel = if select { Selection { anchor: self.sel.anchor, head: at } } else { Selection::caret(at) };
@@ -1310,15 +1373,36 @@ impl Doc {
         }
     }
 
-    fn move_vertical(&mut self, delta: isize, select: bool) {
+    /// Up / Down by visual rows: folded lines are skipped, a wrapped line is gone through
+    /// row by row. The screen column is kept (`desired_column`, from the row's start).
+    pub(super) fn move_vertical(&mut self, delta: isize, select: bool) {
+        use crate::core::carets::{column_at_visual, visual_column};
+        let rows = self.current_rows();
         let (line, column) = self.buffer.line_col(self.sel.head);
-        let column = *self.desired_column.get_or_insert(column);
-        let target = (line as isize + delta).clamp(0, self.buffer.line_count() as isize - 1) as usize;
-        let at = self.buffer.char_at(target, column);
+        let text = self.buffer.line(line);
+        let wrapped = self.wrapped(line);
+        let row = wrapped.row_of(column);
+        let row_start = wrapped.row_range(row, text.chars().count()).start;
+        let screen = visual_column(&text, column) - visual_column(&text, row_start) + if row > 0 { wrapped.indent } else { 0 };
+        let desired = *self.desired_column.get_or_insert(screen);
+        let target = (rows.rows_before(line) as isize + row as isize + delta).clamp(0, rows.total_rows().max(1) as isize - 1) as usize;
+        let (target_line, target_row) = rows.line_of_row(target);
+        let target_text = self.buffer.line(target_line);
+        let target_wrapped = self.wrapped(target_line);
+        let length = target_text.chars().count();
+        let range = target_wrapped.row_range(target_row, length);
+        let in_row = desired.saturating_sub(if target_row > 0 { target_wrapped.indent } else { 0 });
+        let part: String = target_text.chars().skip(range.start).take(range.len()).collect();
+        let mut column = range.start + column_at_visual(&part, in_row);
+        // The end of a row that is not the line's last stays on that row.
+        if range.end < length && column >= range.end && range.end > range.start {
+            column = range.end - 1;
+        }
+        let at = self.buffer.char_at(target_line, column);
         self.move_to(at, select, true);
     }
 
-    fn selected_text(&self) -> String {
+    pub(super) fn selected_text(&self) -> String {
         self.buffer.slice(self.sel.range())
     }
 
@@ -1470,6 +1554,7 @@ impl Doc {
         // A live template: expanded, its placeholders to fill.
         if let Some(abbreviation) = super::editor_templates::template_of(&item) {
             if let Some(template) = super::editor_templates::templates_for(self.language).into_iter().find(|t| t.abbreviation == abbreviation) {
+                self.collapse_carets();
                 self.expand_template(start..end, &template);
                 self.accepted = Some(item.label.clone());
                 return;
@@ -1487,20 +1572,37 @@ impl Doc {
         let signature = resolved.as_ref().map(|r| r.signature.clone()).filter(|s| !s.is_empty() && !s.contains("(+ ")).unwrap_or_else(|| item.detail.clone());
         let context = crate::core::completion::Context { language: self.language, kind: item.kind, inserted: &item.insert_text, detail: &signature, before: &before, after: &after, indent: &indent, unit: &self.indent };
         let suffix = crate::core::completion::suffix(&context, options);
-        let opens_call = suffix.as_ref().is_some_and(|s| s.text == "()" && s.caret == 1).then(|| start + item.insert_text.chars().count());
-        self.edit(false, |buffer, _| {
-            let inserted = item.insert_text.chars().count();
-            match &suffix {
-                Some(suffix) => {
-                    buffer.replace(start..end, &format!("{}{}", item.insert_text, suffix.text));
-                    Selection::caret(start + inserted + suffix.caret)
+        let opens_call = suffix.as_ref().is_some_and(|s| s.text == "()" && s.caret == 1).then(|| start + item.insert_text.chars().count()).filter(|_| self.extra.is_empty());
+        if self.extra.is_empty() {
+            self.edit(false, |buffer, _| {
+                let inserted = item.insert_text.chars().count();
+                match &suffix {
+                    Some(suffix) => {
+                        buffer.replace(start..end, &format!("{}{}", item.insert_text, suffix.text));
+                        Selection::caret(start + inserted + suffix.caret)
+                    }
+                    None => {
+                        buffer.replace(start..end, &item.insert_text);
+                        Selection::caret(start + inserted)
+                    }
                 }
-                None => {
-                    buffer.replace(start..end, &item.insert_text);
-                    Selection::caret(start + inserted)
-                }
-            }
-        });
+            });
+        } else {
+            // Several carets: the item at each, over the same typed prefix where it is there.
+            let typed = self.buffer.slice(start.min(caret)..caret);
+            let prefix = typed.chars().count();
+            let text = format!("{}{}", item.insert_text, suffix.as_ref().map(|s| s.text.as_str()).unwrap_or(""));
+            let caret_in = item.insert_text.chars().count() + suffix.as_ref().map(|s| s.caret).unwrap_or(0);
+            self.each_caret(false, |doc| {
+                let at = doc.sel.head;
+                let from = if at >= prefix && doc.buffer.slice(at - prefix..at) == typed { at - prefix } else { at };
+                let to = doc.buffer.word_range(at).end.max(at);
+                doc.edit(false, |buffer, _| {
+                    buffer.replace(from..to, &text);
+                    Selection::caret(from + caret_in)
+                });
+            });
+        }
         // A `using` (or another edit elsewhere) that comes with the item.
         match resolved {
             Some(resolved) if !resolved.additional_edits.is_empty() => self.apply_other_edits(&resolved.additional_edits),
@@ -1664,31 +1766,33 @@ struct Metrics {
     /// 0-based lines with Code Vision hints, sorted: each gets a band of `lens_height` above.
     lens_lines: Vec<usize>,
     lens_height: f32,
+    /// Lines ↔ visual rows (folds, word wrap, the bands).
+    rows: Arc<crate::core::visual_rows::VisualRows>,
 }
 
 impl Metrics {
-    /// Top of the text of `line`, below its Code Vision band.
+    /// Top of the text of `line` (its first row), below its Code Vision band.
     fn line_top(&self, line: usize) -> f32 {
         self.origin.y + self.line_offset(line)
     }
     fn line_offset(&self, line: usize) -> f32 {
-        line as f32 * self.row_height + self.lens_lines.partition_point(|&l| l <= line) as f32 * self.lens_height
+        self.rows.y_of(line, self.row_height, self.lens_height)
     }
-    /// The line at `y` pixels below the top of the content (a band belongs to the line under it).
-    fn line_at(&self, y: f32, line_count: usize) -> usize {
-        let (mut low, mut high) = (0usize, line_count.max(1));
-        while low + 1 < high {
-            let middle = (low + high) / 2;
-            if self.line_offset(middle) - self.lens_height_of(middle) <= y {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        low
+    /// The visible line at `y` pixels below the top of the content (a band belongs to the line
+    /// under it).
+    fn line_at(&self, y: f32, _line_count: usize) -> usize {
+        self.rows.line_at_y(y, self.row_height, self.lens_height).0
+    }
+    /// The visible line and its visual row at `y` pixels below the top of the content.
+    fn row_at(&self, y: f32) -> (usize, usize) {
+        self.rows.line_at_y(y, self.row_height, self.lens_height)
+    }
+    /// Height of all the rows of `line`.
+    fn line_height(&self, line: usize) -> f32 {
+        self.rows.rows(line).max(1) as f32 * self.row_height
     }
     fn lens_height_of(&self, line: usize) -> f32 {
-        if self.lens_lines.binary_search(&line).is_ok() { self.lens_height } else { 0.0 }
+        if self.rows.has_band(line) { self.lens_height } else { 0.0 }
     }
     fn text_left(&self) -> f32 {
         self.origin.x + self.gutter
@@ -1700,7 +1804,7 @@ fn column_x(galley: &egui::Galley, column: usize) -> f32 {
 }
 
 /// The inlay hints of a line, while they match the text.
-fn line_hints(doc: &Doc, line_start: usize, line_len: usize) -> Vec<LineHint> {
+pub(super) fn line_hints(doc: &Doc, line_start: usize, line_len: usize) -> Vec<LineHint> {
     if doc.inlay_version != Some(doc.buffer.version) || doc.inlay_hints.is_empty() || INLAY_HINTS.load(std::sync::atomic::Ordering::Relaxed) & 1 == 0 {
         return Vec::new();
     }
@@ -1840,11 +1944,22 @@ fn chip_at(galley: &egui::Galley, hints: &[LineHint], x: f32) -> Option<(usize, 
     })
 }
 
-/// The galley of a line as drawn (for hit tests), and its hints.
-fn display_galley(ui: &Ui, doc: &Doc, line: usize, font: &FontId, th: &Theme) -> (Arc<egui::Galley>, Vec<LineHint>) {
-    let text = doc.buffer.line(line);
+/// The inlay hints of a visual row (`columns` of its line; `last`: the line's last row, which
+/// also takes a hint at its end).
+fn row_hints(doc: &Doc, line_start: usize, columns: &Range<usize>, last: bool) -> Vec<LineHint> {
+    let mut hints = line_hints(doc, line_start + columns.start, columns.len());
+    if !last {
+        hints.retain(|h| h.column < columns.len());
+    }
+    hints
+}
+
+/// The galley of a visual row of a line as drawn (for hit tests), and its hints.
+fn display_galley(ui: &Ui, doc: &Doc, line: usize, columns: Range<usize>, last: bool, font: &FontId, th: &Theme) -> (Arc<egui::Galley>, Vec<LineHint>) {
+    let full = doc.buffer.line(line);
+    let text: String = full.chars().skip(columns.start).take(columns.len()).collect();
     let line_start = doc.buffer.rope.line_to_char(line);
-    let hints = line_hints(doc, line_start, text.chars().count());
+    let hints = row_hints(doc, line_start, &columns, last);
     let base = TextFormat { font_id: font.clone(), color: Color32::WHITE, ..Default::default() };
     let galley = ui.painter().layout_job(line_job(&text, &hints, &[], &base, &hint_format(font, th)));
     (galley, hints)
@@ -1859,9 +1974,18 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     if doc.find.is_some() {
         find_bar(ui, th, doc);
     }
+    // Other carets of another place or text are gone; sessions follow one caret only.
+    doc.sync_carets();
+    if !doc.extra.is_empty() {
+        doc.template = None;
+        doc.arguments = None;
+    }
+    // A jump (go to line, a search hit, a debugger stop…) into a folded region unfolds it.
+    doc.reveal_folded();
 
     let font = widgets::mono(th.editor_font_size);
     let (row_height, char_width) = ui.ctx().fonts_mut(|f| (f.row_height(&font).ceil() + widgets::code_line_gap(), f.glyph_width(&font, 'm')));
+    let bench = super::editor_folding::bench_begin(ui, doc, row_height);
     let line_count = doc.buffer.line_count();
     let digits = line_count.max(1).ilog10() as usize + 1;
     // Room for the run icons when the file has tests.
@@ -1869,7 +1993,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     let test_column = if doc.test_marks.is_empty() && run_marks.is_empty() { 0.0 } else { 20.0 };
     // Room for the bookmarks, between the run icons and the line numbers.
     let bookmark_column = if doc.bookmarks.is_empty() { 0.0 } else { 16.0 };
-    let gutter = (digits.max(3) as f32) * char_width + 36.0 + test_column + bookmark_column;
+    let gutter = (digits.max(3) as f32) * char_width + 36.0 + test_column + bookmark_column + FOLD_COLUMN;
     let editor_id = editor_id(&doc.path);
     let widest = doc.widest_line();
 
@@ -1891,19 +2015,25 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     } else {
         Vec::new()
     };
-    let map_lens_lines = lens_lines.clone();
     let mut area = egui::ScrollArea::both().id_salt(editor_id).auto_shrink([false, false]);
     if let Some(y) = doc.scroll_to_y.take() {
         area = area.vertical_scroll_offset(y);
     }
+    let wrap = doc.wrap_enabled();
     let scroll = ui.scope_builder(egui::UiBuilder::new().max_rect(editor_rect), |ui| area.show_viewport(ui, |ui, viewport| {
+        // Word wrap: lines break at the width of the code, left of the minimap and the scroll
+        // bar; nothing scrolls horizontally then.
+        let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_outer_margin;
+        let room = viewport.width() - gutter - bar - char_width - if minimap { MINIMAP_WIDTH } else { 0.0 };
+        let wrap_columns = if wrap { (room / char_width).floor().max(16.0) as usize } else { 0 };
+        let rows = doc.visual_rows(wrap_columns, &lens_lines);
         let content = vec2(
-            (gutter + widest as f32 * char_width + 120.0).max(viewport.width()),
-            (line_count as f32 * row_height + lens_lines.len() as f32 * lens_height + viewport.height() * 0.5).max(viewport.height()),
+            if wrap { viewport.width() } else { (gutter + widest as f32 * char_width + 120.0).max(viewport.width()) },
+            (rows.total_height(row_height, lens_height) + viewport.height() * 0.5).max(viewport.height()),
         );
         let (rect, _) = ui.allocate_exact_size(content, Sense::hover());
         let mut response = ui.interact(rect, editor_id, Sense::click_and_drag());
-        let m = Metrics { font: font.clone(), row_height, gutter, origin: rect.min, lens_lines, lens_height };
+        let m = Metrics { font: font.clone(), row_height, gutter, origin: rect.min, lens_lines, lens_height, rows };
         let clip = ui.clip_rect();
         let painter = ui.painter().clone();
 
@@ -1926,11 +2056,29 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         }
 
         // ---------------------------------------------------------- pointer
+        // The visual row under the pointer: its line, columns, left edge and whether it is the
+        // line's last row.
+        let row_at = |doc: &Doc, pos: Pos2| -> (usize, Range<usize>, f32, bool) {
+            let (line, row) = m.row_at(pos.y - m.origin.y);
+            let wrapped = doc.wrapped(line);
+            let columns = wrapped.row_range(row, doc.buffer.line_len(line));
+            let x0 = m.text_left() + if row > 0 { wrapped.indent as f32 * char_width } else { 0.0 };
+            (line, columns, x0, row + 1 >= wrapped.rows())
+        };
         let hit = |doc: &Doc, pos: Pos2| -> usize {
-            let line = m.line_at(pos.y - m.origin.y, doc.buffer.line_count()).min(doc.buffer.line_count().saturating_sub(1));
-            let (galley, hints) = display_galley(ui, doc, line, &m.font, th);
-            let column = from_display(galley.cursor_from_pos(vec2(pos.x - m.text_left(), 0.0)).index.0, &hints);
+            let (line, columns, x0, last) = row_at(doc, pos);
+            let (galley, hints) = display_galley(ui, doc, line, columns.clone(), last, &m.font, th);
+            let mut column = columns.start + from_display(galley.cursor_from_pos(vec2(pos.x - x0, 0.0)).index.0, &hints);
+            // Past the end of a row that is not the line's last: its last char.
+            if !last && column >= columns.end && columns.end > columns.start {
+                column = columns.end - 1;
+            }
             doc.buffer.char_at(line, column)
+        };
+        // A corner of a column selection: (line, screen column) under the pointer.
+        let box_place = |doc: &Doc, pos: Pos2| -> (usize, usize) {
+            let line = m.line_at(pos.y - m.origin.y, doc.buffer.line_count()).min(doc.buffer.line_count().saturating_sub(1));
+            (line, ((pos.x - m.text_left()) / char_width).round().max(0.0) as usize)
         };
         // A Code Vision band is above the text of its line: no word under the pointer there.
         let in_lens = |doc: &Doc, pos: Pos2| -> bool {
@@ -1946,9 +2094,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             None
         } else {
             response.hover_pos().filter(|p| p.x >= m.text_left() && !in_lens(doc, *p)).and_then(|pos| {
-                let line = m.line_at(pos.y - m.origin.y, doc.buffer.line_count()).min(doc.buffer.line_count().saturating_sub(1));
-                let (galley, hints) = display_galley(ui, doc, line, &m.font, th);
-                chip_at(&galley, &hints, pos.x - m.text_left()).map(|(index, target)| (line, index, target, hints[index].text.trim_start_matches(':').trim().to_string()))
+                let (line, columns, x0, last) = row_at(doc, pos);
+                let (galley, hints) = display_galley(ui, doc, line, columns, last, &m.font, th);
+                chip_at(&galley, &hints, pos.x - x0).map(|(index, target)| (line, index, target, hints[index].text.trim_start_matches(':').trim().to_string()))
             })
         };
         if let Some((_, _, _, name)) = &chip_hover {
@@ -1975,10 +2123,14 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let at = hit(doc, pos);
             // The gutter stays put when the text scrolls horizontally.
             if pos.x < clip.left() + gutter - 8.0 {
-                // The right edge of the gutter belongs to the Git marks.
+                // The right edge of the gutter belongs to the Git marks, the column left of it
+                // to the fold chevrons.
                 let line = doc.buffer.line_col(at).0;
-                let on_git_mark = pos.x > clip.left() + gutter - 20.0 && doc.git_marks.iter().any(|m| line >= m.line && line < m.line + m.count.max(1));
-                if response.clicked() && !on_git_mark {
+                let on_git_mark = pos.x > clip.left() + gutter - 17.0 && doc.git_marks.iter().any(|m| line >= m.line && line < m.line + m.count.max(1));
+                let on_chevron = pos.x > clip.left() + gutter - 8.0 - FOLD_COLUMN - 9.0 && pos.x <= clip.left() + gutter - 17.0 && (doc.folded_at(line).is_some() || doc.region_at(line).is_some());
+                if response.clicked() && on_chevron {
+                    doc.toggle_fold(line);
+                } else if response.clicked() && !on_git_mark {
                     actions.push(EditorAction::ToggleBreakpoint { line: doc.buffer.line_col(at).0 + 1 });
                 }
             } else if response.triple_clicked() {
@@ -1993,6 +2145,21 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             } else if response.clicked() && modifiers.command {
                 doc.sel = Selection::caret(at);
                 actions.push(EditorAction::GotoDefinition { at });
+            } else if response.clicked() && modifiers.alt {
+                // Alt+click (Alt+Shift+click in Rider): a caret added there, or removed.
+                doc.toggle_caret_at(at);
+                doc.completion = None;
+            } else if response.drag_started() && (modifiers.alt || doc.column_mode || response.drag_started_by(egui::PointerButton::Middle)) {
+                // Alt+drag, a middle-button drag or column selection mode: a box.
+                let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                let anchor = box_place(doc, origin);
+                doc.box_drag = true;
+                doc.set_box(anchor, box_place(doc, pos));
+                doc.completion = None;
+            } else if response.dragged() && doc.box_drag {
+                if let Some((anchor, _, _)) = doc.box_corners.filter(|(_, _, key)| *key == doc.carets_key) {
+                    doc.set_box(anchor, box_place(doc, pos));
+                }
             } else if response.drag_started() || response.clicked() {
                 doc.sel = if modifiers.shift { Selection { anchor: doc.sel.anchor, head: at } } else { Selection::caret(at) };
                 doc.completion = None;
@@ -2006,6 +2173,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             doc.hover_suppressed = Some(doc.buffer.word_range(at));
             doc.hover_probe = None;
             doc.caret_moved_at = now;
+        }
+        if !response.dragged() {
+            doc.box_drag = false;
         }
 
         // Right click on the breakpoint column: the breakpoint popup, not the editor's menu.
@@ -2199,9 +2369,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let word = doc.buffer.word_range(at);
             let on_text = pos.x >= m.text_left() && !word.is_empty() && !in_lens(doc, pos) && {
                 // The pointer must be on the word itself, not in the blank after a line's end.
-                let line = doc.buffer.rope.char_to_line(word.start.min(doc.buffer.rope.len_chars()));
-                let (galley, _) = display_galley(ui, doc, line, &m.font, th);
-                pos.x <= m.text_left() + galley.size().x + 2.0
+                let (line, columns, x0, last) = row_at(doc, pos);
+                let (galley, _) = display_galley(ui, doc, line, columns, last, &m.font, th);
+                pos.x <= x0 + galley.size().x + 2.0
             };
             if doc.hover_suppressed.as_ref().is_some_and(|w| *w != word || !on_text) {
                 doc.hover_suppressed = None;
@@ -2217,12 +2387,13 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 if moved {
                     let same_word = doc.hover_probe.as_ref().map(|p| p.word == word).unwrap_or(false);
                     let requested = same_word && doc.hover_probe.as_ref().map(|p| p.requested).unwrap_or(false);
-                    let line = doc.buffer.rope.char_to_line(word.start.min(doc.buffer.rope.len_chars()));
-                    let line_start = doc.buffer.rope.line_to_char(line);
-                    let (galley, hints) = display_galley(ui, doc, line, &m.font, th);
-                    let left = m.text_left() + column_x(&galley, to_display(word.start - line_start, &hints));
-                    let right = m.text_left() + column_x(&galley, to_display(word.end - line_start, &hints));
-                    let word_rect = Rect::from_min_max(pos2(left, m.line_top(line)), pos2(right, m.line_top(line) + m.row_height));
+                    let (line, columns, x0, last) = row_at(doc, pos);
+                    let line_start = doc.buffer.rope.line_to_char(line) + columns.start;
+                    let (galley, hints) = display_galley(ui, doc, line, columns, last, &m.font, th);
+                    let left = x0 + column_x(&galley, to_display(word.start.saturating_sub(line_start), &hints));
+                    let right = x0 + column_x(&galley, to_display(word.end.saturating_sub(line_start), &hints));
+                    let top = m.origin.y + ((pos.y - m.origin.y - m.line_offset(line)) / m.row_height).floor().max(0.0) * m.row_height + m.line_offset(line);
+                    let word_rect = Rect::from_min_max(pos2(left, top), pos2(right, top + m.row_height));
                     doc.hover_probe = Some(HoverProbe { word: word.clone(), since: now, pos, requested, word_rect });
                 }
                 let probe = doc.hover_probe.clone().expect("set above");
@@ -2325,10 +2496,21 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         }
 
         // ------------------------------------------------------------ paint
+        doc.sync_carets();
         let (caret_line, caret_column) = doc.buffer.line_col(doc.sel.head);
         let selection = doc.sel.range();
+        // Every caret (multiple carets), sorted; the lines with a caret but no selection.
+        let (all_carets, primary_caret) = doc.all_carets();
+        let multi = all_carets.len() > 1;
+        let caret_lines: BTreeSet<usize> = if multi { all_carets.iter().filter(|s| s.is_empty()).map(|s| doc.buffer.line_col(s.head).0).filter(|l| (first..=last).contains(l)).collect() } else { BTreeSet::new() };
+        let mut extra_carets: Vec<Rect> = Vec::new();
         let spans = doc.styled_highlights(first, last);
         let mut span_index = 0;
+        // Fold chevrons: on every region while the pointer is over the gutter (or always, as
+        // the setting says), on folded regions always.
+        let gutter_hovered = response.hover_pos().is_some_and(|p| p.x < clip.left() + gutter - 8.0);
+        let all_chevrons = gutter_hovered || super::editor_folding::FOLD_CHEVRONS.load(std::sync::atomic::Ordering::Relaxed) == 1;
+        let regions = if all_chevrons { doc.fold_regions() } else { Arc::new(Vec::new()) };
         let rope = &doc.buffer.rope;
         let find_matches: &[Range<usize>] = doc.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
         // The placeholders of a live template being filled.
@@ -2337,21 +2519,37 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         let usage_marks: &[(Range<usize>, bool)] = doc.usage_marks.as_ref().filter(|m| selection.is_empty() && m.visible_for(doc.buffer.version, doc.sel.head)).map(|m| m.ranges.as_slice()).unwrap_or(&[]);
         let base_format = TextFormat { font_id: font.clone(), color: c.on_surface, ..Default::default() };
         let inlay_format = hint_format(&font, th);
-        let show_ghost = doc.ghost_visible() && doc.completion.is_none();
+        let show_ghost = doc.ghost_visible() && doc.completion.is_none() && !multi;
         let ghost_text = if show_ghost { doc.ghost.as_ref().map(|g| g.text.clone()).unwrap_or_default() } else { String::new() };
         let mut caret_rect = None;
+        // The folded headers' chips: clicked to unfold.
+        let mut unfold_clicked: Option<usize> = None;
+        let visible_lines = m.rows.visible_lines(first, last);
+        let (view_top, view_bottom) = (rect.min.y + viewport.min.y, rect.min.y + viewport.max.y);
 
-        for line in first..=last {
-            let top = m.line_top(line);
-            let text = doc.buffer.line(line);
-            let line_start_char = rope.line_to_char(line);
+        for &line in &visible_lines {
+          let full_text = doc.buffer.line(line);
+          let full_len = full_text.chars().count();
+          let wrapped = doc.wrapped(line);
+          for row in 0..wrapped.rows() {
+            let last_row = row + 1 == wrapped.rows();
+            let top = m.line_top(line) + row as f32 * row_height;
+            if top + row_height < view_top || top > view_bottom {
+                continue;
+            }
+            // The row's part of the line (all of it when not wrapping).
+            let columns = wrapped.row_range(row, full_len);
+            let byte_start = full_text.char_indices().nth(columns.start).map(|(b, _)| b).unwrap_or(full_text.len());
+            let text: String = full_text.chars().skip(columns.start).take(columns.len()).collect();
+            let line_start_char = rope.line_to_char(line) + columns.start;
             let line_len = text.chars().count();
-            let line_start_byte = rope.line_to_byte(line);
+            let line_start_byte = rope.line_to_byte(line) + byte_start;
             let line_end_byte = line_start_byte + text.len();
+            let caret_here = line == caret_line && caret_column >= columns.start && (caret_column < columns.end || last_row);
 
             if doc.execution_line == Some(line + 1) {
                 painter.rect_filled(Rect::from_min_size(pos2(clip.left(), top), vec2(clip.width(), row_height)), 0.0, Theme::alpha(c.warning, 0.22));
-            } else if line == caret_line && selection.is_empty() {
+            } else if (line == caret_line && selection.is_empty() && !multi) || caret_lines.contains(&line) {
                 painter.rect_filled(Rect::from_min_size(pos2(clip.left(), top), vec2(clip.width(), row_height)), 0.0, Theme::alpha(c.on_surface, 0.045));
             }
 
@@ -2366,10 +2564,10 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 colored.push((range.start.max(line_start_byte) - line_start_byte..range.end.min(line_end_byte) - line_start_byte, th.syntax(*token), *italic));
                 index += 1;
             }
-            let hints = line_hints(doc, line_start_char, line_len);
+            let hints = row_hints(doc, rope.line_to_char(line), &columns, last_row);
             let job = line_job(&text, &hints, &colored, &base_format, &inlay_format);
             let galley = painter.layout_job(job);
-            let x0 = m.text_left();
+            let x0 = m.text_left() + if row > 0 { wrapped.indent as f32 * char_width } else { 0.0 };
             let text_y = top + (row_height - galley.size().y.max(1.0)) / 2.0;
             let chip_line_hover = chip_hover.as_ref().filter(|h| h.0 == line).map(|h| h.1);
 
@@ -2383,7 +2581,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 }
                 let left = x0 + column_x(&galley, to_display(start - line_range.start, &hints));
                 let mut right = x0 + column_x(&galley, to_display(end - line_range.start, &hints));
-                if extend && range.end > line_range.end {
+                if extend && last_row && range.end > line_range.end {
                     right += char_width * 0.6; // the line break is part of the selection
                 }
                 if right > left {
@@ -2400,15 +2598,18 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             for (usage, write) in usage_marks[first_usage..].iter().take_while(|(r, _)| r.start <= line_range.end) {
                 paint_range(usage, if *write { Theme::alpha(c.error, 0.17) } else { Theme::alpha(c.primary, if th.dark { 0.20 } else { 0.14 }) }, false);
             }
-            if !selection.is_empty() {
-                paint_range(&selection, Theme::alpha(c.primary, if th.dark { 0.34 } else { 0.26 }), true);
+            // The selections of the carets on this line (sorted by start).
+            let first_caret = all_carets.partition_point(|s| s.range().end < line_range.start);
+            let line_carets = &all_carets[first_caret..all_carets.partition_point(|s| s.range().start <= line_range.end).max(first_caret)];
+            for caret_selection in line_carets.iter().filter(|s| !s.is_empty()) {
+                paint_range(&caret_selection.range(), Theme::alpha(c.primary, if th.dark { 0.34 } else { 0.26 }), true);
             }
 
             // Ghost suggestion: its first line is drawn at the caret and pushes the rest of
             // the line to the right; further lines are drawn in a box under the caret line.
-            let ghost_first = (line == caret_line && show_ghost).then(|| ghost_text.split('\n').next().unwrap_or("").to_string()).filter(|g| !g.is_empty());
+            let ghost_first = (caret_here && show_ghost).then(|| ghost_text.split('\n').next().unwrap_or("").to_string()).filter(|g| !g.is_empty());
             if let Some(first) = ghost_first {
-                let caret_x = x0 + column_x(&galley, to_display(caret_column.min(line_len), &hints));
+                let caret_x = x0 + column_x(&galley, to_display((caret_column - columns.start).min(line_len), &hints));
                 let mut ghost_job = LayoutJob::default();
                 ghost_job.append(&first, 0.0, TextFormat { font_id: font.clone(), color: Theme::alpha(c.on_surface_variant, 0.75), italics: true, ..Default::default() });
                 let ghost_galley = painter.layout_job(ghost_job);
@@ -2434,7 +2635,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
 
             // Squiggles under diagnostics.
-            for diagnostic in doc.diagnostics.iter().filter(|d| d.range.start <= line_range.end && d.range.end >= line_range.start) {
+            for diagnostic in doc.diagnostics.iter().filter(|d| (d.range.start < line_range.end || (last_row && d.range.start == line_range.end)) && d.range.end >= line_range.start) {
                 let start = diagnostic.range.start.max(line_range.start) - line_range.start;
                 let end = (diagnostic.range.end.min(line_range.end) - line_range.start).max(start);
                 let left = x0 + column_x(&galley, to_display(start, &hints));
@@ -2448,19 +2649,52 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 super::analysis::paint_mark(&painter, th, mark.kind, Rect::from_min_max(pos2(left, top), pos2(right, top + row_height)));
             }
 
-            if line == caret_line {
-                let x = x0 + column_x(&galley, to_display(caret_column.min(line_len), &hints));
+            if caret_here {
+                let x = x0 + column_x(&galley, to_display((caret_column - columns.start).min(line_len), &hints));
                 caret_rect = Some(Rect::from_min_size(pos2(x - 1.0, top + 1.0), vec2(2.0, row_height - 2.0)));
             }
-            if !doc.inline_values.is_empty() {
-                super::debug_editor::paint_inline_values(&painter, th, &font, pos2(x0 + galley.size().x, top), row_height, line + 1, &doc.inline_values);
+            for (index, other) in line_carets.iter().enumerate() {
+                if first_caret + index == primary_caret || other.head < line_range.start || other.head > line_range.end || (!last_row && other.head == line_range.end) {
+                    continue;
+                }
+                let x = x0 + column_x(&galley, to_display(other.head - line_range.start, &hints));
+                extra_carets.push(Rect::from_min_size(pos2(x - 1.0, top + 1.0), vec2(2.0, row_height - 2.0)));
             }
+            if !last_row {
+                continue;
+            }
+            // A folded region: a chip after its first line (a click unfolds, hovering shows the
+            // hidden lines).
+            let mut after_x = x0 + galley.size().x;
+            if let Some((start, end)) = doc.folded_at(line) {
+                let label = doc.fold_chip(start, end);
+                let chip_galley = painter.layout_no_wrap(label, font.clone(), c.on_surface_variant);
+                let chip = Rect::from_min_size(pos2(after_x + char_width * 0.6, top + 2.0), vec2(chip_galley.size().x + char_width, row_height - 4.0));
+                let chip_hit = ui.interact(chip, editor_id.with(("fold-chip", line)), Sense::click());
+                painter.rect_filled(chip, CornerRadius::same(4), Theme::alpha(c.primary, if chip_hit.hovered() { 0.28 } else { 0.14 }));
+                painter.galley(pos2(chip.left() + char_width * 0.5, chip.center().y - chip_galley.size().y / 2.0), chip_galley, c.on_surface_variant);
+                if chip_hit.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let preview = doc.fold_preview(start, end, 20);
+                let chip_hit = chip_hit.on_hover_ui(|ui| {
+                    ui.label(egui::RichText::new(preview).font(widgets::mono((th.editor_font_size - 1.0).max(10.0))).color(c.on_surface));
+                });
+                if chip_hit.clicked() {
+                    unfold_clicked = Some(line);
+                }
+                after_x = chip.right();
+            }
+            if !doc.inline_values.is_empty() {
+                super::debug_editor::paint_inline_values(&painter, th, &font, pos2(after_x, top), row_height, line + 1, &doc.inline_values);
+            }
+          }
         }
 
         // Remaining lines of a multi-line ghost suggestion.
         let ghost_rest: Vec<&str> = if show_ghost { ghost_text.split('\n').skip(1).collect() } else { Vec::new() };
         if !ghost_rest.is_empty() {
-            let top = m.line_top(caret_line + 1);
+            let top = m.line_top(caret_line) + m.line_height(caret_line);
             let format = TextFormat { font_id: font.clone(), color: Theme::alpha(c.on_surface_variant, 0.75), italics: true, ..Default::default() };
             let galleys: Vec<_> = ghost_rest
                 .iter()
@@ -2486,6 +2720,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 let blink = ((now - doc.caret_moved_at) % 1.1) < 0.6;
                 if blink {
                     painter.rect_filled(caret, 1.0, c.primary);
+                    for other in &extra_carets {
+                        painter.rect_filled(*other, 1.0, c.primary);
+                    }
                 }
                 ui.ctx().request_repaint_after_secs(0.55);
                 ui.ctx().output_mut(|o| {
@@ -2499,7 +2736,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         // Code Vision: usages, implementations… in a band above each declaration.
         if !m.lens_lines.is_empty() {
             let lens_font = FontId::new((th.editor_font_size * 0.8).max(10.5), egui::FontFamily::Proportional);
-            for lens in doc.lenses.iter().filter(|l| (first..=last + 1).contains(&l.line.saturating_sub(1))) {
+            for lens in doc.lenses.iter().filter(|l| (first..=last + 1).contains(&l.line.saturating_sub(1)) && !m.rows.is_hidden(l.line.saturating_sub(1))) {
                 let line = lens.line - 1;
                 let band = Rect::from_min_size(pos2(m.text_left(), m.line_top(line) - lens_height), vec2(clip.right() - m.text_left(), lens_height));
                 let mut x = m.text_left() + lens.column as f32 * char_width;
@@ -2530,10 +2767,21 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         // Gutter, painted last so it stays put while scrolling horizontally.
         let gutter_rect = Rect::from_min_max(pos2(clip.left(), clip.top()), pos2(clip.left() + gutter - 8.0, clip.bottom()));
         painter.rect_filled(gutter_rect, 0.0, c.surface);
-        for line in first..=last {
+        let chevron_x = gutter_rect.right() - 17.0;
+        for &line in &visible_lines {
             let top = m.line_top(line);
             let color = if line == caret_line { c.on_surface } else { Theme::alpha(c.on_surface_variant, 0.6) };
-            painter.text(pos2(gutter_rect.right() - 10.0, top + row_height / 2.0), Align2::RIGHT_CENTER, (line + 1).to_string(), font.clone(), color);
+            painter.text(pos2(gutter_rect.right() - 10.0 - FOLD_COLUMN, top + row_height / 2.0), Align2::RIGHT_CENTER, (line + 1).to_string(), font.clone(), color);
+            let folded = doc.folded_at(line).is_some();
+            let region = all_chevrons && regions.get(regions.partition_point(|r| r.start < line)).is_some_and(|r| r.start == line);
+            if folded || region {
+                let hovered = response.hover_pos().is_some_and(|p| (p.x - chevron_x).abs() <= 8.0 && p.y >= top && p.y < top + row_height);
+                let color = if hovered { c.primary } else if folded { c.on_surface_variant } else { Theme::alpha(c.on_surface_variant, 0.7) };
+                paint_chevron(&painter, pos2(chevron_x, top + row_height / 2.0), folded, color);
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
             let line_start = rope.line_to_char(line);
             let line_end = line_start + doc.buffer.line_len(line);
             let marker = pos2(gutter_rect.left() + 10.0, top + row_height / 2.0);
@@ -2560,7 +2808,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 LineChangeKind::Deleted => c.error,
             };
             let rect = if mark.kind == LineChangeKind::Deleted {
-                if mark.line < first || mark.line > last + 1 {
+                if mark.line < first || mark.line > last + 1 || m.rows.is_hidden(mark.line) {
                     continue;
                 }
                 let y = m.line_top(mark.line);
@@ -2572,10 +2820,11 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                     continue;
                 }
                 // Line by line, so the Code Vision bands between them stay clear.
-                for line in start..end {
-                    painter.rect_filled(Rect::from_min_max(pos2(x, m.line_top(line) + 1.0), pos2(x + 3.0, m.line_top(line) + row_height - 1.0)), 1.0, color);
+                for line in m.rows.visible_lines(start, end - 1) {
+                    painter.rect_filled(Rect::from_min_max(pos2(x, m.line_top(line) + 1.0), pos2(x + 3.0, m.line_top(line) + m.line_height(line) - 1.0)), 1.0, color);
                 }
-                Rect::from_min_max(pos2(x, m.line_top(start)), pos2(x + 3.0, m.line_top(end - 1) + row_height))
+                let last_shown = m.rows.shown_line(end - 1);
+                Rect::from_min_max(pos2(x, m.line_top(start)), pos2(x + 3.0, m.line_top(last_shown) + m.line_height(last_shown)))
             };
             if response.hover_pos().is_some_and(|p| rect.expand2(vec2(4.0, 0.0)).contains(p)) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2592,7 +2841,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 doc.test_marks.iter().any(|mark| mark.line == line) || run_marks.iter().any(|mark| mark.line + 1 == line)
             };
             let line = m.line_at(pos.y - m.origin.y, line_count);
-            if !on_test_mark && (first..=last).contains(&line) {
+            let on_chevron = (pos.x - chevron_x).abs() <= 8.0;
+            if !on_test_mark && !on_chevron && (first..=last).contains(&line) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 let marker = pos2(gutter_rect.left() + 10.0, m.line_top(line) + row_height / 2.0);
                 if doc.breakpoints.contains(&(line + 1)) {
@@ -2608,7 +2858,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         // Run icons of the tests, between the breakpoints and the line numbers.
         if test_column > 0.0 {
             let mut run: Option<Vec<String>> = None;
-            for mark in doc.test_marks.iter().filter(|m| m.line >= first + 1 && m.line <= last + 1) {
+            for mark in doc.test_marks.iter().filter(|mark| mark.line >= first + 1 && mark.line <= last + 1 && !m.rows.is_hidden(mark.line - 1)) {
                 let center = pos2(gutter_rect.left() + 28.0, m.line_top(mark.line - 1) + row_height / 2.0);
                 let rect = Rect::from_center_size(center, vec2(18.0, row_height.min(20.0)));
                 let hit = ui.interact(rect, editor_id.with(("test-mark", mark.line)), Sense::click());
@@ -2635,7 +2885,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 actions.push(EditorAction::RunTests { ids });
             }
             // An .http file's requests, a .proto file's rpcs.
-            for mark in run_marks.iter().filter(|m| (first..=last).contains(&m.line)) {
+            for mark in run_marks.iter().filter(|mark| (first..=last).contains(&mark.line) && !m.rows.is_hidden(mark.line)) {
                 let center = pos2(gutter_rect.left() + 28.0, m.line_top(mark.line) + row_height / 2.0);
                 let rect = Rect::from_center_size(center, vec2(18.0, row_height.min(20.0)));
                 let hit = ui.interact(rect, editor_id.with(("run-mark", mark.line)), Sense::click());
@@ -2694,7 +2944,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 }
                 painter.galley(pos2(m.text_left(), y + (row_height - galley.size().y.max(1.0)) / 2.0), galley, c.on_surface);
                 painter.rect_filled(Rect::from_min_max(row_rect.min, pos2(clip.left() + gutter - 8.0, row_rect.bottom())), 0.0, c.surface_container_low);
-                painter.text(pos2(clip.left() + gutter - 18.0, y + row_height / 2.0), Align2::RIGHT_CENTER, (row + 1).to_string(), font.clone(), Theme::alpha(c.on_surface_variant, 0.6));
+                painter.text(pos2(clip.left() + gutter - 18.0 - FOLD_COLUMN, y + row_height / 2.0), Align2::RIGHT_CENTER, (row + 1).to_string(), font.clone(), Theme::alpha(c.on_surface_variant, 0.6));
                 if hit.clicked() {
                     let indent = text.chars().take_while(|c| c.is_whitespace()).count();
                     doc.goto(row + 1, indent, 0);
@@ -2705,10 +2955,16 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             painter.rect_filled(Rect::from_min_size(pos2(clip.left(), area.bottom() + 1.0), vec2(clip.width(), 3.0)), 0.0, Theme::alpha(egui::Color32::BLACK, if th.dark { 0.25 } else { 0.06 }));
         }
 
+        if let Some(line) = unfold_clicked {
+            doc.unfold(line);
+            doc.request_focus = true;
+        }
+
         // Keep the caret in view after it moved.
         if doc.reveal {
-            let top = m.line_top(caret_line);
-            let x = m.text_left() + caret_column as f32 * char_width;
+            let caret_row = doc.wrapped(caret_line).row_of(caret_column);
+            let top = m.line_top(caret_line) + caret_row as f32 * row_height;
+            let x = if wrap { m.text_left() } else { m.text_left() + caret_column as f32 * char_width };
             let target = Rect::from_min_max(pos2(x - gutter - char_width * 4.0, top - row_height * 2.0), pos2(x + char_width * 8.0, top + row_height * 3.0));
             let visible = Rect::from_min_size(rect.min + viewport.min.to_vec2(), viewport.size());
             if !visible.contains_rect(Rect::from_min_max(pos2(x - gutter, top), pos2(x + char_width * 2.0, top + row_height))) {
@@ -2722,7 +2978,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_outer_margin;
         let right = available.right() - bar;
         let map = Rect::from_min_max(pos2(right - MINIMAP_WIDTH, available.top()), pos2(right, available.bottom()));
-        minimap_view(ui, th, doc, map, &scroll, row_height, &map_lens_lines, lens_height, editor_id);
+        let rows = doc.current_rows();
+        minimap_view(ui, th, doc, map, &scroll, row_height, &rows, lens_height, editor_id);
     }
 
     actions.extend(popups(ui, th, doc, row_height));
@@ -2740,6 +2997,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             actions.push(EditorAction::ResolveAccepted { item });
         }
     }
+    super::editor_folding::bench_end(ui, bench);
     actions
 }
 
@@ -2799,26 +3057,30 @@ fn context_actions(doc: &Doc) -> Vec<crate::core::lsp::CodeAction> {
 
 const MINIMAP_WIDTH: f32 = 100.0;
 
+/// Width of the gutter's fold chevrons column, between the line numbers and the Git marks.
+const FOLD_COLUMN: f32 = 16.0;
+
+/// A fold chevron of the gutter: pointing down (a region that can be folded) or right (folded).
+fn paint_chevron(painter: &egui::Painter, center: Pos2, folded: bool, color: Color32) {
+    let s = 3.5;
+    let points = if folded { vec![center + vec2(-s * 0.5, -s), center + vec2(s * 0.5, 0.0), center + vec2(-s * 0.5, s)] } else { vec![center + vec2(-s, -s * 0.5), center + vec2(0.0, s * 0.5), center + vec2(s, -s * 0.5)] };
+    painter.add(egui::Shape::line(points, Stroke::new(1.4, color)));
+}
+
 /// The minimap: the whole file in small (2 px a line, a pixel a character), the part on screen
 /// framed, the problems marked at its edge. A click or a drag scrolls the code there. Files
 /// taller than it scroll with the view. It lies over the code, as opaque as the setting says.
 #[allow(clippy::too_many_arguments)]
-fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui::scroll_area::ScrollAreaOutput<()>, row_height: f32, lens_lines: &[usize], lens_height: f32, editor_id: Id) {
+fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui::scroll_area::ScrollAreaOutput<()>, row_height: f32, rows: &crate::core::visual_rows::VisualRows, lens_height: f32, editor_id: Id) {
     let c = th.c;
     let line_count = doc.buffer.line_count().max(1);
     let line_h = 2.0_f32;
     let offset = scroll.state.clamped_offset().y;
     let view_h = scroll.inner_rect.height();
     let total = (scroll.content_size.y - view_h).max(1.0);
-    let line_offset = |line: usize| line as f32 * row_height + lens_lines.partition_point(|&l| l <= line) as f32 * lens_height;
-    let line_at = |y: f32| {
-        let (mut low, mut high) = (0usize, line_count);
-        while low + 1 < high {
-            let middle = (low + high) / 2;
-            if line_offset(middle) <= y { low = middle } else { high = middle }
-        }
-        low
-    };
+    // The map shows every line; the view's offsets follow its folds and wrapped rows.
+    let line_offset = |line: usize| rows.y_of(line, row_height, lens_height);
+    let line_at = |y: f32| rows.line_at_y(y, row_height, lens_height).0;
     let capacity = ((map.height() - 8.0) / line_h).max(1.0) as usize;
     let first_shown = line_at(offset);
     let last_shown = line_at(offset + view_h).max(first_shown);
@@ -2877,6 +3139,15 @@ fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui
     let frame_top = top + (first_shown as f32 - map_first as f32) * line_h;
     let frame = Rect::from_min_max(pos2(map.left() + 1.0, frame_top), pos2(map.right(), frame_top + ((last_shown - first_shown + 1) as f32 * line_h).max(6.0)));
     painter.rect_filled(frame, 0.0, Theme::alpha(c.on_surface, if response.hovered() || response.dragged() { 0.13 } else { 0.07 }));
+
+    // Folded lines, dimmed.
+    for hidden in rows.hidden_in(map_first..map_last) {
+        let (from, to) = (hidden.start.max(map_first), hidden.end.min(map_last));
+        if to > from {
+            let rect = Rect::from_min_max(pos2(map.left() + 1.0, top + (from - map_first) as f32 * line_h), pos2(map.right(), top + (to - map_first) as f32 * line_h));
+            painter.rect_filled(rect, 0.0, Theme::alpha(c.surface, 0.6 * opacity.max(0.5)));
+        }
+    }
 
     // Problems and the caret line at the right edge.
     let caret_line = doc.buffer.line_col(doc.sel.head).0;
@@ -2941,7 +3212,10 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                 }
                 // Typing what the ghost suggests keeps the rest of the suggestion.
                 let follows_ghost = doc.ghost_visible() && doc.ghost.as_ref().map(|g| g.text.starts_with(text.as_str())).unwrap_or(false);
-                if follows_ghost {
+                if !doc.extra.is_empty() {
+                    doc.ghost = None;
+                    doc.each_caret(true, |doc| doc.type_char(&text));
+                } else if follows_ghost {
                     doc.insert(&text, true);
                     if let Some(ghost) = &mut doc.ghost {
                         ghost.text = ghost.text[text.len()..].to_string();
@@ -2986,21 +3260,15 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                 }
             }
             Event::Copy => {
-                let text = if doc.sel.is_empty() { format!("{}\n", doc.buffer.line(doc.caret_line_col().0)) } else { doc.selected_text() };
-                ui.ctx().copy_text(text);
+                ui.ctx().copy_text(doc.copy_text());
             }
             Event::Cut => {
-                if doc.sel.is_empty() {
-                    ui.ctx().copy_text(format!("{}\n", doc.buffer.line(doc.caret_line_col().0)));
-                    doc.delete_line();
-                } else {
-                    ui.ctx().copy_text(doc.selected_text());
-                    doc.insert("", false);
-                }
+                let text = doc.cut();
+                ui.ctx().copy_text(text);
             }
             Event::Paste(text) => {
                 doc.completion = None;
-                doc.insert(&text, false);
+                doc.paste(&text);
             }
             Event::Key { key, pressed: true, modifiers, .. } => {
                 let (ctrl, shift, alt) = (modifiers.command, modifiers.shift, modifiers.alt);
@@ -3106,7 +3374,7 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                     }
                     continue;
                 }
-                if key == Key::Tab && !ctrl && !alt && doc.arguments.is_some() && !doc.ghost_visible() && doc.tab_argument(shift) {
+                if key == Key::Tab && !ctrl && !alt && doc.extra.is_empty() && doc.arguments.is_some() && !doc.ghost_visible() && doc.tab_argument(shift) {
                     if doc.arguments.is_some() {
                         actions.push(EditorAction::SignatureHelp);
                     }
@@ -3114,80 +3382,63 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                 }
                 // Live templates: Tab / Shift+Tab between the placeholders, Enter or Escape ends;
                 // Tab after an abbreviation expands it.
-                if matches!(key, Key::Tab | Key::Enter | Key::Escape) && !ctrl && !alt && doc.template.is_some() && doc.template_key(key, shift) {
+                if matches!(key, Key::Tab | Key::Enter | Key::Escape) && !ctrl && !alt && doc.extra.is_empty() && doc.template.is_some() && doc.template_key(key, shift) {
                     continue;
                 }
-                if key == Key::Tab && !shift && !ctrl && !alt && !doc.ghost_visible() && doc.expand_template_at_caret() {
+                if key == Key::Tab && !shift && !ctrl && !alt && doc.extra.is_empty() && !doc.ghost_visible() && doc.expand_template_at_caret() {
                     continue;
                 }
 
-                let head = doc.sel.head;
-                let (line, column) = doc.buffer.line_col(head);
                 match key {
-                    Key::ArrowLeft if alt => {}
-                    Key::ArrowLeft => {
-                        let target = if ctrl {
-                            doc.buffer.word_left(head)
-                        } else if !shift && !doc.sel.is_empty() {
-                            doc.sel.range().start
-                        } else {
-                            head.saturating_sub(1)
+                    Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if alt => {}
+                    // Column selection mode: Shift+arrows make a box.
+                    Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if doc.column_mode && shift && !ctrl => {
+                        let (lines, columns) = match key {
+                            Key::ArrowUp => (-1, 0),
+                            Key::ArrowDown => (1, 0),
+                            Key::ArrowLeft => (0, -1),
+                            _ => (0, 1),
                         };
-                        doc.move_to(target, shift, false);
+                        doc.column_select(lines, columns);
                     }
-                    Key::ArrowRight if alt => {}
-                    Key::ArrowRight => {
-                        let target = if ctrl {
-                            doc.buffer.word_right(head)
-                        } else if !shift && !doc.sel.is_empty() {
-                            doc.sel.range().end
-                        } else {
-                            head + 1
-                        };
-                        doc.move_to(target, shift, false);
+                    Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown | Key::Home | Key::End => {
+                        doc.each_caret(false, |doc| move_key(doc, key, ctrl, shift, page));
                     }
-                    Key::ArrowUp | Key::ArrowDown if alt => {}
-                    Key::ArrowUp => doc.move_vertical(-1, shift),
-                    Key::ArrowDown => doc.move_vertical(1, shift),
-                    Key::PageUp => doc.move_vertical(-page.max(1), shift),
-                    Key::PageDown => doc.move_vertical(page.max(1), shift),
-                    Key::Home if ctrl => doc.move_to(0, shift, false),
-                    Key::End if ctrl => doc.move_to(doc.buffer.len_chars(), shift, false),
-                    Key::Home => {
-                        // Smart home: first non-blank character, then column 0.
-                        let indent = doc.buffer.indent_of(line).chars().count();
-                        let target = if column == indent { 0 } else { indent };
-                        doc.move_to(doc.buffer.line_start(line) + target, shift, false);
-                    }
-                    Key::End => doc.move_to(doc.buffer.line_start(line) + doc.buffer.line_len(line), shift, false),
                     Key::Enter => {
-                        doc.newline();
+                        doc.each_caret(false, |doc| doc.newline());
                         doc.signature = None;
                     }
-                    Key::Tab if !shift && doc.ghost_visible() => {
+                    Key::Tab if !shift && doc.ghost_visible() && doc.extra.is_empty() => {
                         doc.accept_ghost();
                     }
                     Key::Tab => {
-                        let multi_line = doc.selected_lines().0 != doc.selected_lines().1;
-                        if shift {
-                            doc.indent_lines(true);
-                        } else if multi_line {
-                            doc.indent_lines(false);
+                        use super::editor_carets::BlockFollow;
+                        let (carets, _) = doc.all_carets();
+                        let multi_line = carets.iter().any(|s| {
+                            let (first, (last, column)) = (doc.buffer.line_col(s.range().start).0, doc.buffer.line_col(s.range().end));
+                            last > first && !(last == first + 1 && column == 0)
+                        });
+                        if shift || multi_line {
+                            doc.each_line_block(BlockFollow::Edits, |doc| doc.indent_lines(shift));
                         } else {
-                            if doc.indent == "\t" {
-                                doc.insert("\t", false);
-                            } else {
-                                let width = doc.indent.len().max(1);
-                                let spaces = width - (column % width);
-                                doc.insert(&" ".repeat(spaces), false);
-                            }
+                            doc.each_caret(false, |doc| {
+                                if doc.indent == "\t" {
+                                    doc.insert("\t", false);
+                                } else {
+                                    let column = doc.buffer.line_col(doc.sel.head).1;
+                                    let width = doc.indent.len().max(1);
+                                    let spaces = width - (column % width);
+                                    doc.insert(&" ".repeat(spaces), false);
+                                }
+                            });
                         }
                     }
                     Key::Backspace => {
-                        doc.backspace(ctrl);
+                        doc.each_caret(!ctrl, |doc| doc.backspace(ctrl));
                         doc.update_completion_filter();
                     }
-                    Key::Delete => doc.delete_forward(ctrl),
+                    Key::Delete => doc.each_caret(false, |doc| doc.delete_forward(ctrl)),
+                    Key::Escape if doc.caret_count() > 1 => doc.collapse_carets(),
                     Key::Escape if doc.ghost_visible() => {
                         doc.ghost = None;
                     }
@@ -3198,7 +3449,7 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         if doc.find.is_some() {
                             doc.find = None;
                         } else if !doc.sel.is_empty() {
-                            doc.sel = Selection::caret(head);
+                            doc.sel = Selection::caret(doc.sel.head);
                         }
                     }
                     _ => {}
@@ -3206,6 +3457,61 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
             }
             _ => {}
         }
+    }
+}
+
+/// A caret move from the keyboard (arrows, Page Up / Down, Home, End; `shift` selects).
+fn move_key(doc: &mut Doc, key: Key, ctrl: bool, shift: bool, page: isize) {
+    let head = doc.sel.head;
+    let (line, column) = doc.buffer.line_col(head);
+    match key {
+        Key::ArrowLeft => {
+            let target = if ctrl {
+                doc.buffer.word_left(head)
+            } else if !shift && !doc.sel.is_empty() {
+                doc.sel.range().start
+            } else {
+                head.saturating_sub(1)
+            };
+            let target = doc.skip_folded(target, false);
+            doc.move_to(target, shift, false);
+        }
+        Key::ArrowRight => {
+            let target = if ctrl {
+                doc.buffer.word_right(head)
+            } else if !shift && !doc.sel.is_empty() {
+                doc.sel.range().end
+            } else {
+                head + 1
+            };
+            let target = doc.skip_folded(target.min(doc.buffer.len_chars()), true);
+            doc.move_to(target, shift, false);
+        }
+        Key::ArrowUp => doc.move_vertical(-1, shift),
+        Key::ArrowDown => doc.move_vertical(1, shift),
+        Key::PageUp => doc.move_vertical(-page.max(1), shift),
+        Key::PageDown => doc.move_vertical(page.max(1), shift),
+        Key::Home if ctrl => doc.move_to(0, shift, false),
+        Key::End if ctrl => doc.move_to(doc.buffer.len_chars(), shift, false),
+        Key::Home => {
+            // Smart home: first non-blank character, then column 0. On a wrapped row, its
+            // start first (as VS Code).
+            let wrapped = doc.wrapped(line);
+            let row = wrapped.row_of(column);
+            let row_start = wrapped.row_range(row, doc.buffer.line_len(line)).start;
+            let indent = doc.buffer.indent_of(line).chars().count();
+            let target = if row > 0 && column != row_start { row_start } else if column == indent { 0 } else { indent };
+            doc.move_to(doc.buffer.line_start(line) + target, shift, false);
+        }
+        Key::End => {
+            // On a wrapped row, its end first, then the line's.
+            let length = doc.buffer.line_len(line);
+            let wrapped = doc.wrapped(line);
+            let range = wrapped.row_range(wrapped.row_of(column), length);
+            let target = if range.end < length && column + 1 != range.end { range.end - 1 } else { length };
+            doc.move_to(doc.buffer.line_start(line) + target, shift, false);
+        }
+        _ => {}
     }
 }
 

@@ -37,6 +37,9 @@ struct EditGroup {
     edits: Vec<Edit>,
     before: Selection,
     after: Selection,
+    /// The other carets (multiple carets) before and after the step.
+    extra_before: Vec<Selection>,
+    extra_after: Vec<Selection>,
     /// Single-character typing merges into one undo step.
     typing: bool,
     time: Instant,
@@ -208,9 +211,26 @@ impl Buffer {
 
     /// Starts an undo step. Every `replace` until `commit` belongs to it.
     pub fn begin(&mut self, before: Selection) {
+        self.begin_multi(before, &[]);
+    }
+
+    /// Starts an undo step made with several carets (`extra`: the carets other than `before`).
+    pub fn begin_multi(&mut self, before: Selection, extra: &[Selection]) {
         if self.open_group.is_none() {
-            self.open_group = Some(EditGroup { edits: vec![], before, after: before, typing: false, time: Instant::now() });
+            self.open_group = Some(EditGroup { edits: vec![], before, after: before, extra_before: extra.to_vec(), extra_after: vec![], typing: false, time: Instant::now() });
         }
+    }
+
+    /// How many edits the open undo step holds (to read the ones a command adds next).
+    pub fn open_edit_count(&self) -> usize {
+        self.open_group.as_ref().map(|g| g.edits.len()).unwrap_or(0)
+    }
+
+    /// The edits of the open step from index `from`, in order: (char index, chars removed,
+    /// chars inserted).
+    pub fn open_edits_since(&self, from: usize) -> Vec<(usize, usize, usize)> {
+        let Some(group) = &self.open_group else { return vec![] };
+        group.edits.iter().skip(from).map(|e| (e.at, e.removed.chars().count(), e.inserted.chars().count())).collect()
     }
 
     /// Replaces `range` (char indices) with `text` inside the current undo step.
@@ -234,20 +254,27 @@ impl Buffer {
 
     /// Ends the undo step. `typing` lets consecutive keystrokes merge into one step.
     pub fn commit(&mut self, after: Selection, typing: bool) {
+        self.commit_multi(after, &[], typing);
+    }
+
+    /// Ends an undo step made with several carets (`extra`: the carets other than `after`).
+    pub fn commit_multi(&mut self, after: Selection, extra: &[Selection], typing: bool) {
         let Some(mut group) = self.open_group.take() else { return };
         if group.edits.is_empty() {
             return;
         }
         group.after = after;
+        group.extra_after = extra.to_vec();
         group.typing = typing;
         self.redo.clear();
         if typing {
             if let Some(last) = self.undo.last_mut() {
-                let contiguous = last.typing && last.after == group.before && last.time.elapsed().as_millis() < 1200;
+                let contiguous = last.typing && last.after == group.before && last.extra_after == group.extra_before && last.time.elapsed().as_millis() < 1200;
                 let breaks_word = group.edits.iter().any(|e| e.inserted.contains(['\n', ' ']));
                 if contiguous && !breaks_word {
                     last.edits.append(&mut group.edits);
                     last.after = after;
+                    last.extra_after = group.extra_after;
                     last.time = Instant::now();
                     return;
                 }
@@ -268,23 +295,33 @@ impl Buffer {
     }
 
     pub fn undo(&mut self) -> Option<Selection> {
+        self.undo_multi().map(|(selection, _)| selection)
+    }
+
+    pub fn redo(&mut self) -> Option<Selection> {
+        self.redo_multi().map(|(selection, _)| selection)
+    }
+
+    /// Undoes the last step; returns the carets it started with (primary, others).
+    pub fn undo_multi(&mut self) -> Option<(Selection, Vec<Selection>)> {
         let group = self.undo.pop()?;
         for edit in group.edits.iter().rev() {
             self.apply(edit.at, edit.inserted.chars().count(), &edit.removed);
         }
-        let selection = group.before;
+        let carets = (group.before, group.extra_before.clone());
         self.redo.push(group);
-        Some(selection)
+        Some(carets)
     }
 
-    pub fn redo(&mut self) -> Option<Selection> {
+    /// Redoes the last undone step; returns the carets it ended with (primary, others).
+    pub fn redo_multi(&mut self) -> Option<(Selection, Vec<Selection>)> {
         let group = self.redo.pop()?;
         for edit in &group.edits {
             self.apply(edit.at, edit.removed.chars().count(), &edit.inserted);
         }
-        let selection = group.after;
+        let carets = (group.after, group.extra_after.clone());
         self.undo.push(group);
-        Some(selection)
+        Some(carets)
     }
 
     /// Edits since the last call, in order, for `Syntax::edit`.
@@ -439,6 +476,22 @@ mod tests {
         buffer.replace(0..3, "ONE");
         assert!(!buffer.can_redo());
         assert_eq!(buffer.text(), "ONE\ntwo\nthree");
+    }
+
+    #[test]
+    fn multi_caret_steps_restore_every_caret() {
+        let mut buffer = Buffer::from_text("a\nb");
+        let (first, second) = (Selection::caret(1), Selection::caret(3));
+        buffer.begin_multi(second, &[first]);
+        buffer.replace(3..3, "!");
+        assert_eq!(buffer.open_edits_since(0), vec![(3, 0, 1)]);
+        buffer.replace(1..1, "!");
+        assert_eq!(buffer.open_edit_count(), 2);
+        buffer.commit_multi(Selection::caret(5), &[Selection::caret(2)], true);
+        assert_eq!(buffer.text(), "a!\nb!");
+        assert_eq!(buffer.undo_multi(), Some((second, vec![first])));
+        assert_eq!(buffer.text(), "a\nb");
+        assert_eq!(buffer.redo_multi(), Some((Selection::caret(5), vec![Selection::caret(2)])));
     }
 
     #[test]

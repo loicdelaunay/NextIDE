@@ -931,6 +931,8 @@ impl App {
             }
         }
 
+        super::editor_folding::settings_rows(ui, th, &self.db, &mut |ui, title, detail, add| setting_row(ui, title, detail, add));
+
         let mut usages = super::usage_highlight::HIGHLIGHT_USAGES.load(std::sync::atomic::Ordering::Relaxed);
         let before = usages;
         setting_row(ui, "Highlight usages", "When the caret rests on a name, every place of the file that uses it gets a light background (writes in red), as in Rider; marked in the minimap too.", &mut |ui| {

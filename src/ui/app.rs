@@ -521,6 +521,7 @@ impl App {
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
         super::editor::MINIMAP.store(db.setting_bool(keys::EDITOR_MINIMAP, true), std::sync::atomic::Ordering::Relaxed);
+        super::editor_folding::load_settings(&db);
         super::usage_highlight::HIGHLIGHT_USAGES.store(db.setting_bool(keys::EDITOR_HIGHLIGHT_USAGES, true), std::sync::atomic::Ordering::Relaxed);
         super::editor_templates::load(&db);
         super::semantic_tokens::SEMANTIC_COLORING.store(db.setting_bool(keys::EDITOR_SEMANTIC_COLORS, true), std::sync::atomic::Ordering::Relaxed);
@@ -1015,6 +1016,7 @@ impl App {
             .map(|(i, d)| SavedTab { path: d.path.to_string_lossy().to_string(), caret: d.sel.head, active: i == self.active })
             .collect();
         self.db.save_tabs(&solution.path.to_string_lossy(), &tabs);
+        self.save_folds();
     }
 
     pub(super) fn reload_solution(&mut self) {
@@ -1103,6 +1105,7 @@ impl App {
             Ok(mut doc) => {
                 super::debug_breakpoints::apply_marks(&self.breakpoints, &mut doc);
                 doc.bookmarks = self.bookmarks_of(path);
+                self.restore_folds(&mut doc);
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
                 self.ensure_language_servers();

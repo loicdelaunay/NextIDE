@@ -49,6 +49,26 @@ pub enum Command {
     SelectAll,
     ExtendSelection,
     ShrinkSelection,
+    /// Multiple carets: above / below, next occurrence (skip it, remove the last added), all
+    /// occurrences; column selection by a line or a column, and its mode.
+    AddCaretAbove,
+    AddCaretBelow,
+    AddNextOccurrence,
+    SkipOccurrence,
+    RemoveLastCaret,
+    SelectAllOccurrences,
+    ColumnSelectUp,
+    ColumnSelectDown,
+    ColumnSelectLeft,
+    ColumnSelectRight,
+    ColumnSelectionMode,
+    /// Code folding at the caret, everywhere; soft word wrap of the editor.
+    FoldAtCaret,
+    UnfoldAtCaret,
+    ToggleFold,
+    FoldAll,
+    UnfoldAll,
+    ToggleWordWrap,
     DuplicateLine,
     DeleteLine,
     ToggleComment,
@@ -78,10 +98,13 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 62] = [
+    pub const ALL: [Command; 79] = [
         Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::RecentFiles, Command::FindInFiles, Command::ReplaceInFiles, Command::GoToLine, Command::Build, Command::Run,
         Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NavigateBack, Command::NavigateForward, Command::NextBookmark, Command::PreviousBookmark, Command::ShowBookmarks, Command::NewProject, Command::OpenFolder, Command::Settings,
-        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::Evaluate, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::ShowTodo, Command::CodeCleanup, Command::Undo, Command::Redo, Command::SelectAll, Command::ExtendSelection, Command::ShrinkSelection, Command::DuplicateLine,
+        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::Evaluate, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::ShowTodo, Command::CodeCleanup, Command::Undo, Command::Redo, Command::SelectAll, Command::ExtendSelection, Command::ShrinkSelection,
+        Command::AddCaretAbove, Command::AddCaretBelow, Command::AddNextOccurrence, Command::SkipOccurrence, Command::RemoveLastCaret, Command::SelectAllOccurrences,
+        Command::ColumnSelectUp, Command::ColumnSelectDown, Command::ColumnSelectLeft, Command::ColumnSelectRight, Command::ColumnSelectionMode,
+        Command::FoldAtCaret, Command::UnfoldAtCaret, Command::ToggleFold, Command::FoldAll, Command::UnfoldAll, Command::ToggleWordWrap, Command::DuplicateLine,
         Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::Replace, Command::FindNext,
         Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
         Command::Rename, Command::ToggleBreakpoint, Command::RunToCursor, Command::ToggleBookmark, Command::ShowActions,
@@ -136,6 +159,20 @@ impl Command {
             Command::SelectAll => SELECT_ALL,
             Command::ExtendSelection => UNFOLD_MORE,
             Command::ShrinkSelection => UNFOLD_LESS,
+            Command::AddCaretAbove => ARROW_UPWARD,
+            Command::AddCaretBelow => ARROW_DOWNWARD,
+            Command::AddNextOccurrence | Command::SelectAllOccurrences => SELECT_ALL,
+            Command::SkipOccurrence => KEYBOARD_ARROW_RIGHT,
+            Command::RemoveLastCaret => UNDO,
+            Command::ColumnSelectUp => KEYBOARD_ARROW_UP,
+            Command::ColumnSelectDown => KEYBOARD_ARROW_DOWN,
+            Command::ColumnSelectLeft => KEYBOARD_ARROW_LEFT,
+            Command::ColumnSelectRight => KEYBOARD_ARROW_RIGHT,
+            Command::ColumnSelectionMode => TABLE,
+            Command::FoldAtCaret | Command::FoldAll => UNFOLD_LESS,
+            Command::UnfoldAtCaret | Command::UnfoldAll => UNFOLD_MORE,
+            Command::ToggleFold => CHEVRON_RIGHT,
+            Command::ToggleWordWrap => WRAP_TEXT,
             Command::DuplicateLine => CONTENT_COPY,
             Command::DeleteLine => DELETE,
             Command::ToggleComment => COMMENT,
@@ -204,6 +241,23 @@ impl Command {
             Command::SelectAll => "Select all",
             Command::ExtendSelection => "Extend selection",
             Command::ShrinkSelection => "Shrink selection",
+            Command::AddCaretAbove => "Add caret above",
+            Command::AddCaretBelow => "Add caret below",
+            Command::AddNextOccurrence => "Add next occurrence",
+            Command::SkipOccurrence => "Skip occurrence (move the last caret to the next one)",
+            Command::RemoveLastCaret => "Remove the last caret added",
+            Command::SelectAllOccurrences => "Select all occurrences",
+            Command::ColumnSelectUp => "Column selection: line up",
+            Command::ColumnSelectDown => "Column selection: line down",
+            Command::ColumnSelectLeft => "Column selection: column left",
+            Command::ColumnSelectRight => "Column selection: column right",
+            Command::ColumnSelectionMode => "Column selection mode",
+            Command::FoldAtCaret => "Fold",
+            Command::UnfoldAtCaret => "Unfold",
+            Command::ToggleFold => "Toggle fold",
+            Command::FoldAll => "Fold all (to definitions)",
+            Command::UnfoldAll => "Unfold all",
+            Command::ToggleWordWrap => "Word wrap",
             Command::DuplicateLine => "Duplicate line",
             Command::DeleteLine => "Delete line",
             Command::ToggleComment => "Toggle line comment",
@@ -281,6 +335,10 @@ impl Preset {
                 ("Ctrl+Shift+R", RefactorThis), ("Alt+Insert", Generate), ("Ctrl+K Ctrl+E", CodeCleanup), ("Ctrl+Alt+H", TypeHierarchy), ("Shift+Alt+H", CallHierarchy),
                 ("Ctrl+Shift+Alt+T", ShowTodo),
                 ("Ctrl+K Ctrl+K", ToggleBookmark), ("Ctrl+K Ctrl+N", NextBookmark), ("Ctrl+K Ctrl+P", PreviousBookmark), ("Ctrl+K Ctrl+W", ShowBookmarks),
+                ("Ctrl+Alt+Up", AddCaretAbove), ("Ctrl+Alt+Down", AddCaretBelow), ("Ctrl+D", AddNextOccurrence), ("Ctrl+K Ctrl+D", SkipOccurrence), ("Ctrl+U", RemoveLastCaret),
+                ("Ctrl+Shift+L", SelectAllOccurrences), ("Ctrl+Shift+Alt+Up", ColumnSelectUp), ("Ctrl+Shift+Alt+Down", ColumnSelectDown), ("Ctrl+Shift+Alt+Left", ColumnSelectLeft),
+                ("Ctrl+Shift+Alt+Right", ColumnSelectRight), ("Shift+Alt+Insert", ColumnSelectionMode),
+                ("Ctrl+Shift+[", FoldAtCaret), ("Ctrl+Shift+]", UnfoldAtCaret), ("Ctrl+K Ctrl+L", ToggleFold), ("Ctrl+K Ctrl+0", FoldAll), ("Ctrl+K Ctrl+J", UnfoldAll), ("Alt+Z", ToggleWordWrap),
             ],
             Preset::VisualStudio => &[
                 ("Ctrl+S", Save), ("Ctrl+Shift+S", SaveAll), ("Ctrl+T", SearchEverywhere), ("Ctrl+,", SearchEverywhere), ("Ctrl+E", RecentFiles),
@@ -299,6 +357,10 @@ impl Preset {
                 ("Ctrl+Shift+R", RefactorThis), ("Alt+Insert", Generate), ("Ctrl+K Ctrl+E", CodeCleanup), ("Ctrl+Alt+H", TypeHierarchy), ("Ctrl+K Ctrl+T", CallHierarchy),
                 ("Ctrl+Alt+K", ShowTodo),
                 ("Ctrl+K Ctrl+K", ToggleBookmark), ("Ctrl+K Ctrl+N", NextBookmark), ("Ctrl+K Ctrl+P", PreviousBookmark), ("Ctrl+K Ctrl+W", ShowBookmarks),
+                ("Ctrl+Alt+Up", AddCaretAbove), ("Ctrl+Alt+Down", AddCaretBelow), ("Shift+Alt+.", AddNextOccurrence), ("Shift+Alt+/", SkipOccurrence), ("Shift+Alt+,", RemoveLastCaret),
+                ("Shift+Alt+;", SelectAllOccurrences), ("Shift+Alt+Up", ColumnSelectUp), ("Shift+Alt+Down", ColumnSelectDown), ("Ctrl+Shift+Alt+Up", ColumnSelectUp), ("Ctrl+Shift+Alt+Down", ColumnSelectDown),
+                ("Ctrl+Shift+Alt+Left", ColumnSelectLeft), ("Ctrl+Shift+Alt+Right", ColumnSelectRight), ("Shift+Alt+Insert", ColumnSelectionMode),
+                ("Ctrl+M Ctrl+M", ToggleFold), ("Ctrl+M Ctrl+O", FoldAll), ("Ctrl+M Ctrl+L", UnfoldAll), ("Ctrl+Shift+[", FoldAtCaret), ("Ctrl+Shift+]", UnfoldAtCaret), ("Alt+Z", ToggleWordWrap),
             ],
             Preset::Rider => &[
                 ("Ctrl+S", SaveAll), ("Ctrl+Alt+Shift+S", Save), ("Shift Shift", SearchEverywhere), ("Ctrl+N", SearchEverywhere),
@@ -316,6 +378,11 @@ impl Preset {
                 ("F2", Rename), ("Alt+Enter", ShowActions),
                 ("Ctrl+Alt+Shift+T", RefactorThis), ("Alt+Insert", Generate), ("Ctrl+Alt+F", CodeCleanup), ("Ctrl+H", TypeHierarchy), ("Ctrl+Alt+H", CallHierarchy),
                 ("F11", ToggleBookmark), ("Shift+F11", ShowBookmarks), ("Alt+F11", NextBookmark), ("Alt+Shift+F11", PreviousBookmark),
+                ("Ctrl+Alt+Up", AddCaretAbove), ("Ctrl+Alt+Down", AddCaretBelow), ("Alt+J", AddNextOccurrence), ("Alt+Shift+K", SkipOccurrence), ("Alt+Shift+J", RemoveLastCaret),
+                ("Ctrl+Alt+Shift+J", SelectAllOccurrences), ("Ctrl+Shift+Alt+Up", ColumnSelectUp), ("Ctrl+Shift+Alt+Down", ColumnSelectDown), ("Ctrl+Shift+Alt+Left", ColumnSelectLeft),
+                ("Ctrl+Shift+Alt+Right", ColumnSelectRight), ("Alt+Shift+Insert", ColumnSelectionMode),
+                ("Ctrl+Alt+-", FoldAtCaret), ("Ctrl+Shift+[", FoldAtCaret), ("Ctrl+=", UnfoldAtCaret), ("Ctrl+Shift+]", UnfoldAtCaret), ("Ctrl+.", ToggleFold),
+                ("Ctrl+Shift+Alt+-", FoldAll), ("Ctrl+Shift+=", UnfoldAll), ("Alt+Z", ToggleWordWrap),
             ],
         }
     }
@@ -349,6 +416,15 @@ pub struct Stroke {
 
 impl Stroke {
     fn from_event(key: Key, modifiers: Modifiers) -> Self {
+        // Shift turns some keys into another character (`[` into `{`): the key pressed counts.
+        let key = match key {
+            Key::OpenCurlyBracket if modifiers.shift => Key::OpenBracket,
+            Key::CloseCurlyBracket if modifiers.shift => Key::CloseBracket,
+            Key::Colon if modifiers.shift => Key::Semicolon,
+            Key::Plus if modifiers.shift => Key::Equals,
+            Key::Questionmark if modifiers.shift => Key::Slash,
+            key => key,
+        };
         Self { ctrl: modifiers.command || modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, key }
     }
 
@@ -380,6 +456,11 @@ impl Stroke {
             Key::Comma => ",".to_string(),
             Key::Backtick => "`".to_string(),
             Key::Minus => "-".to_string(),
+            Key::Equals => "=".to_string(),
+            Key::Period => ".".to_string(),
+            Key::Semicolon => ";".to_string(),
+            Key::OpenBracket => "[".to_string(),
+            Key::CloseBracket => "]".to_string(),
             Key::ArrowUp => "Up".to_string(),
             Key::ArrowDown => "Down".to_string(),
             Key::ArrowLeft => "Left".to_string(),
@@ -677,6 +758,23 @@ mod tests {
         assert_eq!(code.command_for(Key::K, Modifiers::CTRL), None);
         assert_eq!(Preset::from_id("rider"), Preset::Rider);
         assert_eq!(Preset::from_id("unknown"), Preset::VsCode);
+    }
+
+    #[test]
+    fn caret_folding_and_wrap_shortcuts_follow_their_editors() {
+        let (code, vs, rider) = (Keymap::new(Preset::VsCode), Keymap::new(Preset::VisualStudio), Keymap::new(Preset::Rider));
+        assert_eq!((code.label(Command::AddNextOccurrence), vs.label(Command::AddNextOccurrence), rider.label(Command::AddNextOccurrence)), ("Ctrl+D".into(), "Shift+Alt+.".into(), "Alt+J".into()));
+        assert_eq!((code.label(Command::SelectAllOccurrences), vs.label(Command::SelectAllOccurrences), rider.label(Command::SelectAllOccurrences)), ("Ctrl+Shift+L".into(), "Shift+Alt+;".into(), "Ctrl+Shift+Alt+J".into()));
+        assert_eq!((code.label(Command::FoldAll), vs.label(Command::FoldAll), vs.label(Command::ToggleFold)), ("Ctrl+K Ctrl+0".into(), "Ctrl+M Ctrl+O".into(), "Ctrl+M Ctrl+M".into()));
+        assert_eq!((vs.label(Command::DuplicateLine), rider.label(Command::DuplicateLine), vs.label(Command::DeleteLine)), ("Ctrl+D".into(), "Ctrl+D".into(), "Ctrl+Shift+L".into()));
+        // Shift turns `[` into `{` and `=` into `+`: the key pressed still matches.
+        let mut code = code;
+        let shifted = Stroke::from_event(Key::OpenCurlyBracket, Modifiers { ctrl: true, shift: true, command: true, ..Default::default() });
+        assert_eq!(code.resolve(&[shifted], 0.0, true).0, [Command::FoldAtCaret]);
+        let mut rider = rider;
+        let plus = Stroke::from_event(Key::Plus, Modifiers { ctrl: true, shift: true, command: true, ..Default::default() });
+        assert_eq!(rider.resolve(&[plus], 0.0, true).0, [Command::UnfoldAll]);
+        assert_eq!(rider.resolve(&[stroke("Alt+J")], 0.0, true).0, [Command::AddNextOccurrence]);
     }
 
     #[test]

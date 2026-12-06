@@ -16,6 +16,8 @@ pub mod debug_tools;
 pub mod hotreload;
 pub mod dialogs;
 pub mod editor;
+pub mod editor_carets;
+pub mod editor_folding;
 pub mod editor_replace;
 pub mod editor_selection;
 pub mod editor_templates;
