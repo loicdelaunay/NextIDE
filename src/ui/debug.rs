@@ -13,6 +13,7 @@ use crate::core::breakpoints::{DebugState as SavedDebug, PendingLog};
 use crate::core::build::{self, BuildAction, OutputKind, Severity};
 use crate::core::dap::{self, Capabilities, DapClient, DapEvent, ExceptionInfo, Frame, Scope, Thread, Variable};
 use crate::core::debugadapter::{self, AdapterKind, DebugAdapter, LaunchSpec, Missing, Target};
+use crate::core::i18n::{tr, trf};
 use crate::core::process::CancelToken;
 use crate::core::sdk::{self, MissingResource, ResourceKind};
 use crate::core::toolchain::Toolchain;
@@ -216,7 +217,7 @@ impl App {
         // A compound: the first project is debugged, the others run.
         let Some(config) = self.debug_target(config) else { return };
         let Some(project) = solution.projects.iter().find(|x| x.path == config.project).cloned() else {
-            self.toast(format!("The project of the run configuration \"{}\" is not in the solution.", config.name), None);
+            self.toast(trf("The project of the run configuration \"{0}\" is not in the solution.", &[&config.name]), None);
             return;
         };
         if let Some(toolchain) = project.toolchain() {
@@ -274,8 +275,8 @@ impl App {
         let resource = MissingResource {
             kind: ResourceKind::Debugger,
             id: "netcoredbg".into(),
-            title: ".NET debugger (netcoredbg)".into(),
-            reason: "Needed for breakpoints, stepping and inspecting variables. Open-source, downloaded from GitHub into workspace/tools.".into(),
+            title: tr(".NET debugger (netcoredbg)").into(),
+            reason: tr("Needed for breakpoints, stepping and inspecting variables. Open-source, downloaded from GitHub into workspace/tools.").into(),
         };
         self.dialog = Some(super::dialogs::Dialog::resources(&[resource]));
         false
@@ -285,7 +286,7 @@ impl App {
     /// background, then start the session.
     fn start_native_debugging(&mut self, project: crate::core::project::Project, toolchain: Toolchain, launch: crate::core::runconfig::Launch, config_name: String) {
         let Some(kind) = AdapterKind::for_toolchain(Some(toolchain)) else {
-            self.toast(format!("Step-by-step debugging is not available for {} yet: the project is started with Run.", toolchain.short()), None);
+            self.toast(trf("Step-by-step debugging is not available for {0} yet: the project is started with Run.", &[toolchain.short()]), None);
             self.run();
             return;
         };
@@ -469,7 +470,7 @@ impl App {
                     }
                     Err(error) => {
                         self.run_log.push((error.clone(), OutputKind::Error));
-                        self.error(format!("The debugger could not be installed: {error}"));
+                        self.error(trf("The debugger could not be installed: {0}", &[&error]));
                     }
                 }
             }
@@ -715,8 +716,9 @@ impl App {
             Pending::Initialize | Pending::Start if !success => {
                 let what = if command == "attach" { "attach to the process" } else { "start the program" };
                 let error = format!("The debugger ({}) could not {what}: {message}", session.adapter.kind.label());
-                self.run_log.push((error.clone(), OutputKind::Error));
-                self.error(error);
+                self.run_log.push((error, OutputKind::Error));
+                let template = if command == "attach" { "The debugger ({0}) could not attach to the process: {1}" } else { "The debugger ({0}) could not start the program: {1}" };
+                self.error(trf(template, &[session.adapter.kind.label(), &message]));
                 return true;
             }
             Pending::Breakpoints(path) => {
@@ -755,7 +757,7 @@ impl App {
                     self.show_tool(Tool::Debug);
                     self.debugger.tab = DebugTab::Session;
                     if session.stop_reason.starts_with("exception") && session.exception.is_none() && !session.caps.exception_info {
-                        self.toast(format!("Exception — {}", session.stop_reason), Some(Severity::Error));
+                        self.toast(trf("Exception — {0}", &[&session.stop_reason]), Some(Severity::Error));
                     }
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
@@ -804,7 +806,7 @@ impl App {
                     session.refresh_watches(&self.debugger.saved.watches);
                     self.inline_values_for(session);
                 } else if let Some(edit) = session.editing.as_mut().filter(|e| e.container == container && e.name == name) {
-                    edit.error = Some(if message.is_empty() { "The value could not be set.".into() } else { message });
+                    edit.error = Some(if message.is_empty() { tr("The value could not be set.").into() } else { message });
                 }
             }
             Pending::GotoTargets => match dap::parse_goto_targets(&body).first() {
@@ -812,7 +814,7 @@ impl App {
                     let id = session.client.goto(session.thread, target.id);
                     session.pending.insert(id, Pending::Ignore);
                 }
-                _ => self.toast(format!("The execution point cannot move there{}", if message.is_empty() { ".".to_string() } else { format!(": {message}") }), None),
+                _ => self.toast(if message.is_empty() { tr("The execution point cannot move there.").to_string() } else { trf("The execution point cannot move there: {0}", &[&message]) }, None),
             },
             Pending::Log { id, index } => {
                 if let Some(log) = session.logs.get_mut(&id) {
@@ -902,7 +904,7 @@ impl App {
             DebugState::Running => "Debugging",
             DebugState::Paused => "Paused",
         };
-        widgets::badge(ui, label, if paused { c.tertiary_container } else { c.surface_container_highest }, if paused { c.on_tertiary_container } else { c.on_surface_variant });
+        widgets::badge(ui, tr(label), if paused { c.tertiary_container } else { c.surface_container_highest }, if paused { c.on_tertiary_container } else { c.on_surface_variant });
     }
 
     /// Ctrl+R-like actions of the editor and the menus that need the debugger.
@@ -1002,7 +1004,7 @@ impl App {
         let Some(session) = self.debug.as_mut().filter(|s| s.paused()) else { return };
         if !session.caps.goto_targets {
             let label = session.adapter.kind.label();
-            self.toast(format!("{label} cannot move the execution point."), None);
+            self.toast(trf("{0} cannot move the execution point.", &[label]), None);
             return;
         }
         let id = session.client.goto_targets(path, line);

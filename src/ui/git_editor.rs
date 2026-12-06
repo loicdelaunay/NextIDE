@@ -8,6 +8,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::gitbridge::{self, LineChange, LineChangeKind};
+use crate::core::i18n::{tr, trf};
 use egui::{CornerRadius, Id, Pos2, Ui, vec2};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -104,9 +105,9 @@ impl App {
             widgets::popup_frame(th).show(ui, |ui| {
                 ui.set_max_width(560.0);
                 let title = match change.kind {
-                    LineChangeKind::Added => format!("{} line(s) added", change.count),
-                    LineChangeKind::Modified => format!("{} line(s) changed", change.count),
-                    LineChangeKind::Deleted => format!("{} line(s) deleted", change.old_lines.len()),
+                    LineChangeKind::Added => trf("{0} line(s) added", &[&change.count.to_string()]),
+                    LineChangeKind::Modified => trf("{0} line(s) changed", &[&change.count.to_string()]),
+                    LineChangeKind::Deleted => trf("{0} line(s) deleted", &[&change.old_lines.len().to_string()]),
                 };
                 widgets::text(ui, title, widgets::label(), c.on_surface);
                 if !change.old_lines.is_empty() {
@@ -114,14 +115,14 @@ impl App {
                     let shown: Vec<&String> = change.old_lines.iter().take(20).collect();
                     let mut text = shown.iter().map(|l| l.replace('\t', "    ")).collect::<Vec<_>>().join("\n");
                     if change.old_lines.len() > 20 {
-                        text.push_str(&format!("\n… {} more line(s)", change.old_lines.len() - 20));
+                        text.push_str(&format!("\n{}", trf("… {0} more line(s)", &[&(change.old_lines.len() - 20).to_string()])));
                     }
                     egui::Frame::NONE.fill(Theme::alpha(c.error, 0.12)).corner_radius(CornerRadius::same(widgets::RADIUS_XS)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::mono(th.editor_font_size - 1.0)).color(c.on_surface)).extend());
                     });
                 }
                 ui.horizontal(|ui| {
-                    if widgets::button(ui, th, Btn::Tonal, Some(icons::UNDO), "Revert").on_hover_text("Put the lines back as they are in the last commit (Ctrl+Z undoes it)").clicked() {
+                    if widgets::button(ui, th, Btn::Tonal, Some(icons::UNDO), "Revert").on_hover_text(tr("Put the lines back as they are in the last commit (Ctrl+Z undoes it)")).clicked() {
                         revert = true;
                     }
                     if widgets::button(ui, th, Btn::Text, Some(icons::DIFFERENCE), "Show diff").clicked() {

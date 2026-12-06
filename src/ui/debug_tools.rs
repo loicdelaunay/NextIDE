@@ -9,6 +9,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::dap::Variable;
+use crate::core::i18n::trf;
 use crate::core::debugadapter::{self, AdapterKind, DebugAdapter, Target};
 use crate::core::process::CancelToken;
 use crate::core::processes::{self, ProcessInfo};
@@ -406,7 +407,7 @@ impl App {
                     }
                     let chosen = list.iter().find(|p| Some(p.pid) == dialog.selected).cloned();
                     if let Some(process) = &chosen {
-                        widgets::text(ui, format!("Debugger: {}", adapter_for_process(process).label()), widgets::small(), c.on_surface_variant);
+                        widgets::text(ui, trf("Debugger: {0}", &[adapter_for_process(process).label()]), widgets::small(), c.on_surface_variant);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(chosen.is_some(), |ui| {

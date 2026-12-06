@@ -11,6 +11,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::breakpoints::{Breakpoint, DebugState, Kind, Verification};
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use egui::{Align2, Pos2, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -35,17 +36,17 @@ pub fn mark_of(path: &Path, breakpoint: &Breakpoint) -> Mark {
         Kind::Disabled => "Disabled breakpoint",
         _ => "Breakpoint",
     };
-    let mut tooltip = format!("{what} — {name}:{}", breakpoint.line);
+    let mut tooltip = format!("{} — {name}:{}", tr(what), breakpoint.line);
     let details = breakpoint.describe();
     if !details.is_empty() {
         tooltip.push_str(&format!("\n{details}"));
     }
     match &breakpoint.status {
-        Verification::Unverified(message) => tooltip.push_str(&format!("\nNot verified: {message}")),
-        Verification::Verified => tooltip.push_str("\nVerified by the debugger"),
+        Verification::Unverified(message) => tooltip.push_str(&format!("\n{}", trf("Not verified: {0}", &[message]))),
+        Verification::Verified => tooltip.push_str(&format!("\n{}", tr("Verified by the debugger"))),
         Verification::Unknown => {}
     }
-    tooltip.push_str("\nRight click to edit");
+    tooltip.push_str(&format!("\n{}", tr("Right click to edit")));
     Mark { kind, diamond: breakpoint.is_logpoint(), tooltip }
 }
 
@@ -143,18 +144,18 @@ impl App {
                     widgets::text(ui, format!("{name}:{}", popup.draft.line), widgets::title(), c.on_surface);
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut popup.draft.enabled, "Enabled");
+                    ui.checkbox(&mut popup.draft.enabled, tr("Enabled"));
                     ui.add_space(12.0);
-                    ui.checkbox(&mut popup.draft.suspend, "Suspend").on_hover_text("Stop the program when the breakpoint is reached. Unchecked: it only logs (a logpoint).");
+                    ui.checkbox(&mut popup.draft.suspend, tr("Suspend")).on_hover_text(tr("Stop the program when the breakpoint is reached. Unchecked: it only logs (a logpoint)."));
                 });
                 let unsupported = |supported: Option<bool>| supported == Some(false);
                 let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str, supported: Option<bool>, help: &str| -> egui::Response {
                     widgets::text(ui, label, widgets::label_small(), c.on_surface_variant);
                     let response = ui.add_enabled_ui(!unsupported(supported), |ui| widgets::text_field(ui, th, text, hint, None, 0.0, false)).inner;
                     if unsupported(supported) {
-                        response.clone().on_disabled_hover_text(format!("{adapter} does not support this."));
+                        response.clone().on_disabled_hover_text(trf("{0} does not support this.", &[adapter]));
                     } else {
-                        response.clone().on_hover_text(help);
+                        response.clone().on_hover_text(tr(help));
                     }
                     response
                 };
@@ -166,10 +167,10 @@ impl App {
                 }
                 let enter = [condition, hits, log].iter().any(|r| r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if !popup.draft.suspend && popup.draft.log_message.trim().is_empty() {
-                    widgets::text(ui, format!("Logs \"Breakpoint reached: {name}:{}\" without stopping.", popup.draft.line), widgets::small(), c.outline);
+                    widgets::text(ui, trf("Logs \"Breakpoint reached: {0}\" without stopping.", &[&format!("{name}:{}", popup.draft.line)]), widgets::small(), c.outline);
                 }
                 if let Verification::Unverified(message) = &popup.draft.status {
-                    widgets::text(ui, format!("Not verified: {message}"), widgets::small(), c.warning);
+                    widgets::text(ui, trf("Not verified: {0}", &[message]), widgets::small(), c.warning);
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -227,7 +228,7 @@ impl App {
                 }
             });
             let enabled = all.iter().filter(|(_, b)| b.enabled).count();
-            widgets::text(ui, format!("{} breakpoint(s), {enabled} enabled", all.len()), widgets::small(), c.outline);
+            widgets::text(ui, trf("{0} breakpoint(s), {1} enabled", &[&all.len().to_string(), &enabled.to_string()]), widgets::small(), c.outline);
         });
 
         // Exception breakpoints: the filters of the debugger.
@@ -269,7 +270,7 @@ impl App {
                 let check = egui::Rect::from_center_size(pos2(rect.left() + 18.0, y), vec2(20.0, 20.0));
                 let check_hit = ui.interact(check, ui.scope_id().with(("bp-check", path, breakpoint.line)), Sense::click());
                 ui.painter().text(check.center(), Align2::CENTER_CENTER, if breakpoint.enabled { icons::CHECK_BOX } else { icons::CHECK_BOX_OUTLINE_BLANK }, widgets::icon_font(18.0), if breakpoint.enabled { c.primary } else { c.outline });
-                if check_hit.on_hover_text(if breakpoint.enabled { "Disable" } else { "Enable" }).clicked() {
+                if check_hit.on_hover_text(tr(if breakpoint.enabled { "Disable" } else { "Enable" })).clicked() {
                     toggle = Some((path.clone(), breakpoint.line));
                 }
                 super::debug_editor::paint_breakpoint(ui.painter(), pos2(rect.left() + 40.0, y), th, Some(&mark_of(path, breakpoint)));
@@ -280,7 +281,8 @@ impl App {
                 let folder = path.parent().map(|p| root.as_ref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().to_string()).unwrap_or_default();
                 let mut details = breakpoint.describe();
                 if let Verification::Unverified(message) = &breakpoint.status {
-                    details = if details.is_empty() { format!("not verified: {message}") } else { format!("{details} · not verified: {message}") };
+                    let unverified = trf("not verified: {0}", &[message]);
+                    details = if details.is_empty() { unverified } else { format!("{details} · {unverified}") };
                 }
                 let details_color = if matches!(breakpoint.status, Verification::Unverified(_)) { c.warning } else { c.on_surface_variant };
                 let right = rect.right() - 34.0;
@@ -291,7 +293,7 @@ impl App {
                 if response.hovered() || delete_hit.hovered() {
                     ui.painter().text(delete.center(), Align2::CENTER_CENTER, icons::CLOSE, widgets::icon_font(16.0), if delete_hit.hovered() { c.error } else { c.on_surface_variant });
                 }
-                if delete_hit.on_hover_text("Remove").clicked() {
+                if delete_hit.on_hover_text(tr("Remove")).clicked() {
                     remove = Some((path.clone(), breakpoint.line));
                 } else if response.clicked() {
                     open = Some((path.clone(), breakpoint.line));

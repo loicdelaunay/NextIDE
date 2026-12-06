@@ -15,6 +15,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::gitbridge::{self, DiffData, Done, Snapshot};
+use crate::core::i18n::{tr, trf};
 use crate::core::syntax::Token;
 use crate::git::diff::{DiffSource, PatchMode};
 use crate::git::{FileChange, FileDiff, Hunk, LineKind};
@@ -139,7 +140,7 @@ impl App {
             anchor: None,
             gone: false,
         };
-        self.git_open_tab(path.clone(), format!("{} (changes)", name_of(&file.path)), GitTab::Diff(Box::new(tab)));
+        self.git_open_tab(path.clone(), trf("{0} (changes)", &[name_of(&file.path)]), GitTab::Diff(Box::new(tab)));
         self.git_load_diff(&path);
     }
 
@@ -170,7 +171,7 @@ impl App {
 
     pub(super) fn git_open_log_tab(&mut self) {
         let Some(root) = self.git.root.clone() else { return };
-        self.git_open_tab(tab_path(&root, "log", "Git Log"), "Git Log".into(), GitTab::Log);
+        self.git_open_tab(tab_path(&root, "log", "Git Log"), tr("Git Log").into(), GitTab::Log);
         self.git_graph_if_needed(false);
     }
 
@@ -275,7 +276,7 @@ impl App {
                 let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                 super::fileicons::paint(ui.painter(), rect.center(), 13.0, &file_on_disk, false);
                 let title = match &tab.old_path {
-                    Some(old) if old != &tab.path => format!("{} (renamed from {old})", tab.path),
+                    Some(old) if old != &tab.path => trf("{0} (renamed from {1})", &[&tab.path, old]),
                     _ => tab.path.clone(),
                 };
                 widgets::text(ui, title, widgets::label(), c.on_surface);
@@ -292,7 +293,7 @@ impl App {
                         let split = tab.split;
                         acts.push(Box::new(move |app: &mut App| app.db.set_setting_bool(KEY_SPLIT, split)));
                     }
-                    if widgets::chip(ui, th, Some(icons::UNFOLD_MORE), "Whole file", tab.whole_file).on_hover_text("Show the whole file around the changes").clicked() {
+                    if widgets::chip(ui, th, Some(icons::UNFOLD_MORE), "Whole file", tab.whole_file).on_hover_text(tr("Show the whole file around the changes")).clicked() {
                         tab.whole_file = !tab.whole_file;
                         let key = key.clone();
                         acts.push(Box::new(move |app: &mut App| app.git_load_diff(&key)));
@@ -339,7 +340,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.set_height(widgets::dense(28.0));
                     let n = tab.selected.len();
-                    widgets::text(ui, format!("{n} line(s) selected"), widgets::small(), c.on_surface_variant);
+                    widgets::text(ui, trf("{0} line(s) selected", &[&n.to_string()]), widgets::small(), c.on_surface_variant);
                     ui.add_enabled_ui(!busy, |ui| {
                         if tab.staged() {
                             if widgets::chip(ui, th, Some(icons::REMOVE), "Unstage lines", false).clicked() {
@@ -420,7 +421,7 @@ fn lines_act(tab: &mut DiffTab, mode: PatchMode) -> Act {
         let mut groups: Vec<usize> = selected.iter().map(|(h, _)| *h).collect();
         groups.sort_unstable();
         groups.dedup();
-        app.git_op(mode_label(mode, true), move |repo, _| {
+        app.git_op(tr(mode_label(mode, true)), move |repo, _| {
             for h in groups.into_iter().rev() {
                 let lines: HashSet<usize> = selected.iter().filter(|(x, _)| *x == h).map(|(_, l)| *l).collect();
                 if let Some(hunk) = hunks.get(h) {
@@ -441,7 +442,7 @@ fn hunk_act(tab: &DiffTab, hunk: usize, mode: PatchMode) -> Act {
     let Some(hunk) = tab.data.as_ref().and_then(|d| d.file.hunks.get(hunk)).cloned() else { return Box::new(|_: &mut App| {}) };
     let path = tab.path.clone();
     let apply = move |app: &mut App| {
-        app.git_op(mode_label(mode, false), move |repo, _| {
+        app.git_op(tr(mode_label(mode, false)), move |repo, _| {
             crate::git::diff::apply_partial(repo, &path, &hunk, None, mode)?;
             Ok(Done::silent())
         });
@@ -586,14 +587,15 @@ fn hunk_header(ui: &mut Ui, ctx: &RowCtx, rect: Rect, tab: &DiffTab, h: usize, b
     // Buttons at the right edge of what is visible (the diff scrolls horizontally).
     let mut x = visible.right() - 8.0;
     let mut button = |ui: &mut Ui, text: &str, tip: &str, act: Act, acts: &mut Vec<Act>| {
-        let width = widgets::text_width(ui, text, &widgets::label_small()) + 16.0;
+        let label = tr(text);
+        let width = widgets::text_width(ui, label, &widgets::label_small()) + 16.0;
         let r = Rect::from_min_max(pos2(x - width, rect.top() + 2.0), pos2(x, rect.bottom() - 2.0));
         x -= width + 6.0;
         let response = ui.interact(r, ui.scope_id().with(("hunk-button", h, text)), Sense::click());
         let fill = if response.hovered() { c.secondary_container } else { c.surface_container_highest };
         ui.painter().rect_filled(r, CornerRadius::same(widgets::RADIUS_S), fill);
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, text, widgets::label_small(), c.on_secondary_container);
-        if response.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, widgets::label_small(), c.on_secondary_container);
+        if response.on_hover_text(tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             acts.push(act);
         }
     };

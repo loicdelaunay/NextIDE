@@ -7,6 +7,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use egui::{Align2, Frame as UiFrame, Sense, Ui, pos2, vec2};
 
 /// A line of the Evaluate / Watches / Variables tree.
@@ -93,7 +94,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(6.0);
-            let title = self.debug.as_ref().map(|s| format!("Debugger — {}", s.title)).unwrap_or_else(|| "Debugger".into());
+            let title = self.debug.as_ref().map(|s| trf("Debugger — {0}", &[&s.title])).unwrap_or_else(|| "Debugger".into());
             if widgets::tab(ui, &th, Some(icons::BUG_REPORT), &title, None, self.debugger.tab == DebugTab::Session).clicked() {
                 self.debugger.tab = DebugTab::Session;
             }
@@ -168,10 +169,9 @@ impl App {
             }
         }
         let Some(state) = self.debug.as_ref().map(|s| s.state) else {
-            let hint = format!(
-                "Click the gutter (or press {}) to set a breakpoint, then start debugging with {}. Run › Attach to process… debugs a running program.",
-                self.keymap.label(super::keymap::Command::ToggleBreakpoint),
-                self.keymap.label(super::keymap::Command::Debug)
+            let hint = trf(
+                "Click the gutter (or press {0}) to set a breakpoint, then start debugging with {1}. Run › Attach to process… debugs a running program.",
+                &[&self.keymap.label(super::keymap::Command::ToggleBreakpoint), &self.keymap.label(super::keymap::Command::Debug)],
             );
             Self::placeholder(ui, th, icons::BUG_REPORT, "No debug session", &hint);
             return;
@@ -204,7 +204,7 @@ impl App {
             ui.set_clip_rect(ui.max_rect());
             ui.spacing_mut().item_spacing.y = 0.0;
             if session.threads.len() > 1 {
-                widgets::section(ui, th, &format!("Threads ({})", session.threads.len()));
+                widgets::section(ui, th, &trf("Threads ({0})", &[&session.threads.len().to_string()]));
                 let height = (session.threads.len().min(5) as f32) * widgets::dense(24.0) + 2.0;
                 egui::ScrollArea::vertical().id_salt("threads").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
                     for thread in &session.threads {
@@ -216,14 +216,14 @@ impl App {
                         }
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 26.0, rect.center().y), rect.width() - 80.0, &thread.name, widgets::body(), fg);
                         ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, format!("#{}", thread.id), widgets::small(), Theme::alpha(fg, 0.6));
-                        if response.on_hover_text(if thread.id == session.stopped_thread { "Stopped here — click to show its stack" } else { "Click to show its stack (stepping applies to it)" }).clicked() {
+                        if response.on_hover_text(tr(if thread.id == session.stopped_thread { "Stopped here — click to show its stack" } else { "Click to show its stack (stepping applies to it)" })).clicked() {
                             select_thread = Some(thread.id);
                         }
                     }
                 });
             }
             let reason: String = session.stop_reason.chars().take(48).collect();
-            widgets::section(ui, th, &format!("Call stack — {reason}"));
+            widgets::section(ui, th, &trf("Call stack — {0}", &[&reason]));
             egui::ScrollArea::vertical().id_salt("frames").auto_shrink([false, false]).show(ui, |ui| {
                 for (index, frame) in session.frames.iter().enumerate() {
                     let selected = index == session.selected_frame;
@@ -346,7 +346,7 @@ impl App {
                 let index = range.start + offset;
                 if row.kind == RowKind::Header {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::dense(24.0)), Sense::hover());
-                    ui.painter().text(pos2(rect.left() + 12.0 + row.depth as f32 * 14.0, rect.center().y), Align2::LEFT_CENTER, row.name.to_uppercase(), widgets::label_small(), c.on_surface_variant);
+                    ui.painter().text(pos2(rect.left() + 12.0 + row.depth as f32 * 14.0, rect.center().y), Align2::LEFT_CENTER, tr(&row.name).to_uppercase(), widgets::label_small(), c.on_surface_variant);
                     continue;
                 }
                 let is_selected = matches!(row.kind, RowKind::Variable(container) if selected.as_ref().is_some_and(|(c, n)| *c == container && *n == row.name));
@@ -357,7 +357,7 @@ impl App {
                 if row.kind == RowKind::NewWatch {
                     let field = egui::Rect::from_min_max(pos2(x + 18.0, rect.top() + 1.0), pos2(rect.right() - 10.0, rect.bottom() - 1.0));
                     ui.painter().text(pos2(x + 7.0, y), Align2::CENTER_CENTER, icons::ADD, widgets::icon_font(16.0), c.primary);
-                    let edit = ui.put(field, egui::TextEdit::singleline(&mut new_watch).hint_text("Add a watch (Enter)").frame(UiFrame::NONE).font(widgets::mono(12.0)));
+                    let edit = ui.put(field, egui::TextEdit::singleline(&mut new_watch).hint_text(tr("Add a watch (Enter)")).frame(UiFrame::NONE).font(widgets::mono(12.0)));
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !new_watch.trim().is_empty() {
                         actions.push(Action::AddWatch(std::mem::take(&mut new_watch)));
                     }
@@ -432,7 +432,7 @@ impl App {
                         ui.painter().rect_filled(delete, 4.0, c.surface_container_high);
                         ui.painter().text(delete.center(), Align2::CENTER_CENTER, icons::CLOSE, widgets::icon_font(15.0), if hit.hovered() { c.error } else { c.on_surface_variant });
                     }
-                    if hit.on_hover_text("Remove the watch").clicked() {
+                    if hit.on_hover_text(tr("Remove the watch")).clicked() {
                         actions.push(Action::RemoveWatch(watch));
                         continue;
                     }
@@ -465,7 +465,7 @@ impl App {
                             actions.push(Action::StartEdit(container, row.name.clone(), row.value.clone()));
                         }
                         if !can_set {
-                            response.on_disabled_hover_text("The debugger of this session cannot change values.");
+                            response.on_disabled_hover_text(tr("The debugger of this session cannot change values."));
                         }
                     }
                     if let RowKind::Watch(watch) = row.kind {

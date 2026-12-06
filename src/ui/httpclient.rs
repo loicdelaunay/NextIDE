@@ -10,6 +10,7 @@ use super::theme::Theme;
 use super::widgets;
 use crate::core::httpfile::{self, HttpFile, HttpResponse, ResolvedRequest};
 use crate::core::httphistory::{self, Filter, Record};
+use crate::core::i18n::{tr, trf};
 use crate::core::httprun::{self, CookieJar, Exchange, ExchangeInput, Named};
 use crate::core::httpscript::ScriptOutput;
 use crate::core::process::CancelToken;
@@ -160,7 +161,7 @@ fn method_color(th: &Theme, method: &str) -> Color32 {
 }
 
 pub(super) fn format_size(bytes: usize) -> String {
-    if bytes < 1024 { format!("{bytes} B") } else if bytes < 1024 * 1024 { format!("{:.1} KB", bytes as f64 / 1024.0) } else { format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0) }
+    if bytes < 1024 { trf("{0} B", &[&bytes.to_string()]) } else if bytes < 1024 * 1024 { trf("{0} KB", &[&format!("{:.1}", bytes as f64 / 1024.0)]) } else { trf("{0} MB", &[&format!("{:.1}", bytes as f64 / 1024.0 / 1024.0)]) }
 }
 
 fn now_ms() -> i64 {
@@ -266,7 +267,7 @@ impl App {
             kind: ResourceKind::Grpcurl,
             id: "grpcurl".into(),
             title: "grpcurl".into(),
-            reason: "Sends the gRPC requests of .http files. Open-source (MIT), downloaded from GitHub into workspace/tools.".into(),
+            reason: tr("Sends the gRPC requests of .http files. Open-source (MIT), downloaded from GitHub into workspace/tools.").into(),
         };
         self.dialog = Some(super::dialogs::Dialog::resources(&[resource]));
         true
@@ -421,7 +422,7 @@ impl App {
         entry.summary = Some(summary);
         entry.details = Some(Arc::new(Details { request: exchange.request, result: exchange.result, script: exchange.script, saved: exchange.saved.clone(), cut: false }));
         if let Some(saved) = exchange.saved {
-            self.toast(format!("Response saved to {}", saved.display()), None);
+            self.toast(trf("Response saved to {0}", &[&saved.display().to_string()]), None);
             self.explorer.refresh();
         }
         // Persisted off the UI thread.
@@ -441,7 +442,7 @@ impl App {
         let Some(run) = self.http.run.take_if(|r| r.id == run_id) else { return };
         let summary = RunSummary { file: run.file, total: run.total, sent, passed: run.passed, seconds: run.started.elapsed().as_secs_f32(), stopped };
         let failed = summary.sent - summary.passed;
-        let text = format!("Run all: {} of {} request(s) sent, {} passed, {failed} failed.", summary.sent, summary.total, summary.passed);
+        let text = trf("Run all: {0} of {1} request(s) sent, {2} passed, {3} failed.", &[&summary.sent.to_string(), &summary.total.to_string(), &summary.passed.to_string(), &failed.to_string()]);
         self.toast(text, if failed > 0 { Some(crate::core::build::Severity::Warning) } else { None });
         self.http.last_run = Some(summary);
     }
@@ -507,7 +508,7 @@ impl App {
                         }
                         Details { request: Some(record.request()), result: record.response(), script: record.script(), saved: None, cut: record.cut }
                     }
-                    None => Details { request: None, result: Err("This entry of the history could not be read.".into()), script: ScriptOutput::default(), saved: None, cut: false },
+                    None => Details { request: None, result: Err(tr("This entry of the history could not be read.").into()), script: ScriptOutput::default(), saved: None, cut: false },
                 }));
             });
         });
@@ -562,7 +563,7 @@ impl App {
         let path = (1..1000).map(|n| dir.join(if n == 1 { format!("{name}.http") } else { format!("{name}-{n}.http") })).find(|p| !p.exists())?;
         let text = format!("### {title}\n{}\n", request.summary().trim_end());
         if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, text)) {
-            self.error(format!("{} could not be written: {error}", path.display()));
+            self.error(trf("{0} could not be written: {1}", &[&path.display().to_string(), &error.to_string()]));
             return None;
         }
         Some(path)
@@ -600,7 +601,7 @@ impl App {
         let block = format!("### {service}.{method}\nGRPC {address}/{full_service}/{method}\n\n{body}\n");
         let request_line = format!("GRPC {address}/{full_service}/{method}");
         if self.append_to_http_file(&target, &block, &request_line) {
-            self.toast(format!("gRPC request for {service}.{method} added to {}. Send it with its run icon or Ctrl+Enter.", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), None);
+            self.toast(trf("gRPC request for {0} added to {1}. Send it with its run icon or Ctrl+Enter.", &[&format!("{service}.{method}"), &target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]), None);
         }
     }
 
@@ -624,7 +625,7 @@ impl App {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 if let Err(error) = std::fs::write(target, format!("{existing}{separator}{block}")) {
-                    self.error(format!("{} could not be written: {error}", target.display()));
+                    self.error(trf("{0} could not be written: {1}", &[&target.display().to_string(), &error.to_string()]));
                     return false;
                 }
                 self.explorer.refresh();
@@ -647,7 +648,7 @@ impl App {
         if !path.exists() {
             let sample = "@host = http://localhost:5000\n\n### A GET request, with tests\nGET {{host}}/\nAccept: application/json\n\n> {%\n    client.test(\"Request executed successfully\", function () {\n        client.assert(response.status === 200, \"Response status is not 200\");\n    });\n%}\n\n### A POST request with a JSON body\nPOST {{host}}/items\nContent-Type: application/json\n\n{\n  \"id\": \"{{$uuid}}\",\n  \"name\": \"Example\"\n}\n\n### A gRPC request (package.Service/Method)\nGRPC localhost:5000/greet.Greeter/SayHello\n\n{\n  \"name\": \"World\"\n}\n";
             if let Err(error) = std::fs::write(&path, sample) {
-                self.error(format!("{} could not be written: {error}", path.display()));
+                self.error(trf("{0} could not be written: {1}", &[&path.display().to_string(), &error.to_string()]));
                 return;
             }
             self.explorer.refresh();
@@ -673,10 +674,10 @@ impl App {
         });
         let running = self.http.run.as_ref().is_some_and(|r| crate::core::paths::same_path(&r.file, path));
         if running {
-            if widgets::chip(ui, th, Some(icons::STOP), "Stop", true).on_hover_text("Stop running the requests of the file").clicked() {
+            if widgets::chip(ui, th, Some(icons::STOP), "Stop", true).on_hover_text(tr("Stop running the requests of the file")).clicked() {
                 self.stop_http_run();
             }
-        } else if widgets::chip(ui, th, Some(icons::PLAYLIST_PLAY), "Run all", false).on_hover_text("Send every request of the file, one after another").clicked() {
+        } else if widgets::chip(ui, th, Some(icons::PLAYLIST_PLAY), "Run all", false).on_hover_text(tr("Send every request of the file, one after another")).clicked() {
             self.run_all_http_requests(path);
         }
     }
@@ -732,11 +733,11 @@ impl App {
                     let request = ResolvedRequest { method: "GET".into(), url: source.clone(), headers: vec![("Accept".into(), "application/json, application/yaml, */*".into())], ..Default::default() };
                     let response = httpfile::send(&request)?;
                     if !response.status.starts_with('2') {
-                        return Err(format!("{source} answered {}.", response.status));
+                        return Err(trf("{0} answered {1}.", &[&source, &response.status]));
                     }
                     response.body
                 } else {
-                    std::fs::read_to_string(&source).map_err(|e| format!("{source} could not be read: {e}"))?
+                    std::fs::read_to_string(&source).map_err(|e| trf("{0} could not be read: {1}", &[&source, &e.to_string()]))?
                 };
                 let document = crate::core::openapi::read_document(&text)?;
                 let http = crate::core::openapi::to_http(&document, is_url.then_some(source.as_str()))?;
@@ -748,9 +749,9 @@ impl App {
                     let path = Path::new(&source);
                     (path.parent().unwrap_or(Path::new(".")).to_path_buf(), path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "api".into()))
                 };
-                let target = (1..1000).map(|n| dir.join(if n == 1 { format!("{stem}.http") } else { format!("{stem}-{n}.http") })).find(|p| !p.exists()).ok_or("No free file name.")?;
+                let target = (1..1000).map(|n| dir.join(if n == 1 { format!("{stem}.http") } else { format!("{stem}-{n}.http") })).find(|p| !p.exists()).ok_or(tr("No free file name."))?;
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                std::fs::write(&target, http).map_err(|e| format!("{} could not be written: {e}", target.display()))?;
+                std::fs::write(&target, http).map_err(|e| trf("{0} could not be written: {1}", &[&target.display().to_string(), &e.to_string()]))?;
                 Ok(target)
             })();
             send(tx, ctx, move |app| match result {
@@ -759,7 +760,7 @@ impl App {
                     app.explorer.refresh();
                     app.open_file(&target);
                     let count = app.current_text(&target).map(|t| httpfile::parse(&t).requests.len()).unwrap_or(0);
-                    app.toast(format!("{count} request(s) written to {}. Choose the values of the @variables at the top.", target.display()), None);
+                    app.toast(trf("{0} request(s) written to {1}. Choose the values of the @variables at the top.", &[&count.to_string(), &target.display().to_string()]), None);
                 }
                 Err(error) => {
                     if let Some(HttpDialog::OpenApi { error: slot, busy, .. }) = &mut app.http.dialog {
@@ -790,7 +791,7 @@ impl App {
                         widgets::icon(ui, icons::CONTENT_PASTE, 22.0, c.primary);
                         widgets::text(ui, "Paste cURL", widgets::title(), c.on_surface);
                     });
-                    widgets::text(ui, format!("The command becomes a request at the end of {}.", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), widgets::small(), c.on_surface_variant);
+                    widgets::text(ui, trf("The command becomes a request at the end of {0}.", &[&target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]), widgets::small(), c.on_surface_variant);
                     egui::ScrollArea::vertical().id_salt("curl-text").max_height(160.0).show(ui, |ui| {
                         ui.add(egui::TextEdit::multiline(text).font(widgets::mono(12.0)).desired_rows(6).desired_width(f32::INFINITY).hint_text("curl 'https://api.example.com/items' -H 'accept: application/json'"));
                     });
@@ -832,7 +833,7 @@ impl App {
                             import = Some(source.clone());
                         }
                         if widgets::button(ui, &th, widgets::Btn::Tonal, Some(icons::FOLDER_OPEN), "Browse…").clicked() {
-                            if let Some(file) = rfd::FileDialog::new().set_title("OpenAPI document").add_filter("OpenAPI / Swagger", &["json", "yaml", "yml"]).add_filter("All files", &["*"]).pick_file() {
+                            if let Some(file) = rfd::FileDialog::new().set_title(tr("OpenAPI document")).add_filter("OpenAPI / Swagger", &["json", "yaml", "yml"]).add_filter(tr("All files"), &["*"]).pick_file() {
                                 *source = file.display().to_string();
                             }
                         }
@@ -1047,7 +1048,7 @@ impl App {
             });
             // client.global variables.
             let globals = self.http.globals.len();
-            let response = widgets::icon_button_colored(ui, th, icons::DATA_OBJECT, &format!("client.global variables ({globals})"), if globals > 0 { c.tertiary } else { c.on_surface_variant }, 26.0);
+            let response = widgets::icon_button_colored(ui, th, icons::DATA_OBJECT, &trf("client.global variables ({0})", &[&globals.to_string()]), if globals > 0 { c.tertiary } else { c.on_surface_variant }, 26.0);
             egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 ui.set_min_width(260.0);
                 widgets::section(ui, th, "Variables set by client.global.set");
@@ -1071,7 +1072,7 @@ impl App {
             // Cookie jars.
             let jars = self.http.jars.lock().unwrap_or_else(|p| p.into_inner()).clone();
             let cookies: usize = jars.values().map(|j| j.cookies.len()).sum();
-            let response = widgets::icon_button_colored(ui, th, icons::TOKEN, &format!("Cookies ({cookies})"), if cookies > 0 { c.tertiary } else { c.on_surface_variant }, 26.0);
+            let response = widgets::icon_button_colored(ui, th, icons::TOKEN, &trf("Cookies ({0})", &[&cookies.to_string()]), if cookies > 0 { c.tertiary } else { c.on_surface_variant }, 26.0);
             egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 ui.set_min_width(260.0);
                 widgets::section(ui, th, "Cookie jars (one per environment)");
@@ -1111,7 +1112,7 @@ impl App {
                 let cap = self.http_cap_mb();
                 ui.horizontal_wrapped(|ui| {
                     for mb in [20, 50, 200, 1000] {
-                        let label = if mb >= 1000 { "1 GB".to_string() } else { format!("{mb} MB") };
+                        let label = if mb >= 1000 { tr("1 GB").to_string() } else { trf("{0} MB", &[&mb.to_string()]) };
                         if widgets::chip(ui, th, None, &label, cap == mb).clicked() {
                             *action = Some(ListAction::SetCap(mb));
                         }
@@ -1123,7 +1124,7 @@ impl App {
         if let Some(run) = &self.http.run {
             ui.horizontal(|ui| {
                 ui.spinner();
-                widgets::text(ui, format!("Running {} / {}…", (run.done + 1).min(run.total), run.total), widgets::small(), c.primary);
+                widgets::text(ui, trf("Running {0} / {1}…", &[&(run.done + 1).min(run.total).to_string(), &run.total.to_string()]), widgets::small(), c.primary);
                 if widgets::icon_button_colored(ui, th, icons::STOP, "Stop", c.error, 24.0).clicked() {
                     *action = Some(ListAction::StopRun);
                 }
@@ -1134,10 +1135,11 @@ impl App {
             ui.horizontal(|ui| {
                 widgets::icon(ui, if failed > 0 { icons::CANCEL } else { icons::CHECK_CIRCLE }, 15.0, color);
                 let name = summary.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let mut text = format!("{name}: {} passed, {failed} failed", summary.passed);
-                if summary.stopped || summary.sent < summary.total {
-                    text.push_str(&format!(", {} not sent", summary.total - summary.sent));
-                }
+                let mut text = if summary.stopped || summary.sent < summary.total {
+                    trf("{0}: {1} passed, {2} failed, {3} not sent", &[&name, &summary.passed.to_string(), &failed.to_string(), &(summary.total - summary.sent).to_string()])
+                } else {
+                    trf("{0}: {1} passed, {2} failed", &[&name, &summary.passed.to_string(), &failed.to_string()])
+                };
                 text.push_str(&format!("  ·  {:.1} s", summary.seconds));
                 widgets::text(ui, text, widgets::small(), color);
             });
@@ -1145,7 +1147,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mut stop = self.http.stop_on_failure;
-            if ui.checkbox(&mut stop, egui::RichText::new("Run all stops at the first failure").font(widgets::small()).color(c.on_surface_variant)).changed() {
+            if ui.checkbox(&mut stop, egui::RichText::new(tr("Run all stops at the first failure")).font(widgets::small()).color(c.on_surface_variant)).changed() {
                 self.http.stop_on_failure = stop;
             }
         });
@@ -1188,12 +1190,12 @@ impl App {
                 ui.painter().text(pos2(rect.right() - 6.0, top), Align2::RIGHT_CENTER, &time, widgets::small(), c.outline);
                 widgets::paint_text_clipped(ui, pos2(rect.left() + 50.0, top), rect.width() - 62.0 - time_width, &entry.title, widgets::label(), fg);
                 let (status, color) = match (&entry.started, &entry.summary) {
-                    (Some(started), _) => (format!("Sending… {:.1}s", started.elapsed().as_secs_f32()), c.on_surface_variant),
+                    (Some(started), _) => (trf("Sending… {0}s", &[&format!("{:.1}", started.elapsed().as_secs_f32())]), c.on_surface_variant),
                     (None, Some(summary)) => {
-                        let mut text = if summary.status == "Failed" { "Failed".to_string() } else { format!("{}  ·  {} ms  ·  {}", summary.status, summary.millis, format_size(summary.size)) };
+                        let mut text = if summary.status == "Failed" { tr("Failed").to_string() } else { format!("{}  ·  {} ms  ·  {}", summary.status, summary.millis, format_size(summary.size)) };
                         let (passed, total) = summary.tests;
                         if total > 0 {
-                            text.push_str(&format!("  ·  tests {passed}/{total}"));
+                            text.push_str(&format!("  ·  {}", trf("tests {0}/{1}", &[&passed.to_string(), &total.to_string()])));
                         }
                         (text, if summary.passed { c.success } else { c.error })
                     }
@@ -1292,9 +1294,9 @@ impl App {
         let script = details.as_ref().map(|d| d.script.clone()).unwrap_or_default();
         let failed_tests = script.failed_tests();
         ui.horizontal(|ui| {
-            let tests_label = if script.tests.is_empty() { "Tests".to_string() } else { format!("Tests {}/{}", script.tests.len() - failed_tests, script.tests.len()) };
-            let log_label = if script.logs.is_empty() { "Log".to_string() } else { format!("Log ({})", script.logs.len()) };
-            for (tab, label) in [(HttpTab::Body, "Body".to_string()), (HttpTab::Headers, format!("Headers ({headers})")), (HttpTab::Tests, tests_label), (HttpTab::Log, log_label), (HttpTab::Request, "Request".to_string())] {
+            let tests_label = if script.tests.is_empty() { "Tests".to_string() } else { trf("Tests {0}/{1}", &[&(script.tests.len() - failed_tests).to_string(), &script.tests.len().to_string()]) };
+            let log_label = if script.logs.is_empty() { "Log".to_string() } else { trf("Log ({0})", &[&script.logs.len().to_string()]) };
+            for (tab, label) in [(HttpTab::Body, "Body".to_string()), (HttpTab::Headers, trf("Headers ({0})", &[&headers.to_string()])), (HttpTab::Tests, tests_label), (HttpTab::Log, log_label), (HttpTab::Request, "Request".to_string())] {
                 let glyph = match tab {
                     HttpTab::Tests if failed_tests > 0 || script.error.is_some() => Some(icons::CANCEL),
                     HttpTab::Tests if !script.tests.is_empty() => Some(icons::CHECK_CIRCLE),
@@ -1306,7 +1308,7 @@ impl App {
             }
             if let Some(saved) = details.as_ref().and_then(|d| d.saved.clone()) {
                 ui.add_space(8.0);
-                if ui.link(egui::RichText::new(format!("Saved to {}", saved.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).font(widgets::small())).clicked() {
+                if ui.link(egui::RichText::new(trf("Saved to {0}", &[&saved.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()])).font(widgets::small())).clicked() {
                     *action = Some(ListAction::GoTo(saved, 0));
                 }
             }
@@ -1363,15 +1365,15 @@ impl App {
                 (_, Ok(response)) => {
                     if script.error.is_some() || failed_tests > 0 {
                         let text = match &script.error {
-                            Some(error) => format!("Response handler: {error}"),
-                            None => format!("{failed_tests} test(s) failed: see Tests."),
+                            Some(error) => trf("Response handler: {0}", &[error]),
+                            None => trf("{0} test(s) failed: see Tests.", &[&failed_tests.to_string()]),
                         };
                         ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.error)).wrap());
                         ui.add_space(4.0);
                     }
                     let body = response.pretty_body();
                     if response.binary.is_some() {
-                        widgets::text(ui, format!("Binary body ({}). Save it with >> file after the request.", format_size(response.size)), widgets::small(), c.outline);
+                        widgets::text(ui, trf("Binary body ({0}). Save it with >> file after the request.", &[&format_size(response.size)]), widgets::small(), c.outline);
                     } else if body.is_empty() {
                         widgets::text(ui, "Empty body.", widgets::small(), c.outline);
                     } else {
@@ -1382,11 +1384,11 @@ impl App {
                         let mut text = if cut { &body[..end] } else { body.as_str() };
                         ui.add(egui::TextEdit::multiline(&mut text).font(mono).desired_width(f32::INFINITY).frame(egui::Frame::NONE));
                         if cut {
-                            widgets::text(ui, format!("Showing the first {} of {}. Copy the body to get all of it.", format_size(SHOWN), format_size(body.len())), widgets::small(), c.outline);
+                            widgets::text(ui, trf("Showing the first {0} of {1}. Copy the body to get all of it.", &[&format_size(SHOWN), &format_size(body.len())]), widgets::small(), c.outline);
                         }
                     }
                     if details.cut {
-                        widgets::text(ui, format!("The history keeps the first {} of a body.", format_size(httphistory::MAX_BODY)), widgets::small(), c.outline);
+                        widgets::text(ui, trf("The history keeps the first {0} of a body.", &[&format_size(httphistory::MAX_BODY)]), widgets::small(), c.outline);
                     }
                 }
             }

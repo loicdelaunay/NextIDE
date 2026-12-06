@@ -12,6 +12,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::gitbridge::{self, Done, Snapshot};
+use crate::core::i18n::{tr, trf};
 use crate::git::BranchInfo;
 use egui::{Align2, Ui, pos2};
 use std::sync::Arc;
@@ -159,7 +160,7 @@ impl App {
                     Kind::Section(title, count) => {
                         let key = format!("section:{title}");
                         chevron(ui, x, &key);
-                        ui.painter().text(pos2(x + 18.0, mid), Align2::LEFT_CENTER, format!("{}  {count}", title.to_uppercase()), widgets::label_small(), c.on_surface_variant);
+                        ui.painter().text(pos2(x + 18.0, mid), Align2::LEFT_CENTER, format!("{}  {count}", tr(title).to_uppercase()), widgets::label_small(), c.on_surface_variant);
                         if response.clicked() {
                             acts.push(toggle(key));
                         }
@@ -186,11 +187,11 @@ impl App {
                         let (name, url) = (name.clone(), url.clone());
                         response.context_menu(|ui| {
                             ui.set_min_width(220.0);
-                            if widgets::menu_item(ui, th, icons::CLOUD_DOWNLOAD, &format!("Fetch {name}"), "", !busy) {
+                            if widgets::menu_item(ui, th, icons::CLOUD_DOWNLOAD, &trf("Fetch {0}", &[&name]), "", !busy) {
                                 let (name, cfg) = (name.clone(), self.git_net());
-                                acts.push(Box::new(move |app: &mut App| app.git_op(format!("Fetch {name}"), move |repo, progress| {
+                                acts.push(Box::new(move |app: &mut App| app.git_op(trf("Fetch {0}", &[&name]), move |repo, progress| {
                                     crate::git::remote::fetch_remote(repo, &name, &cfg, true, progress)?;
-                                    Ok(Done::msg(format!("Fetched {name}")))
+                                    Ok(Done::msg(trf("Fetched {0}", &[&name])))
                                 })));
                             }
                             if widgets::menu_item(ui, th, icons::CONTENT_COPY, "Copy URL", "", true) {
@@ -204,7 +205,7 @@ impl App {
                         ui.painter().text(pos2(x + 8.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), if branch.is_head { c.primary } else { c.on_surface_variant });
                         x += 22.0;
                         if branch.upstream_gone {
-                            right -= widgets::paint_badge(ui, pos2(right, mid), "gone", c.error_container, c.on_error_container) + 6.0;
+                            right -= widgets::paint_badge(ui, pos2(right, mid), tr("gone"), c.error_container, c.on_error_container) + 6.0;
                         } else {
                             right -= paint_tracking(ui, right, mid, branch.ahead, branch.behind, c.primary) + 4.0;
                         }
@@ -217,8 +218,8 @@ impl App {
                             }
                         }
                         let tip = match &branch.upstream {
-                            Some(up) => format!("{} tracks {up}\n{} to push, {} to pull\nDouble click to check out", branch.name, branch.ahead, branch.behind),
-                            None => format!("{} (no upstream)\nDouble click to check out", branch.name),
+                            Some(up) => trf("{0} tracks {1}\n{2} to push, {3} to pull\nDouble click to check out", &[&branch.name, up, &branch.ahead.to_string(), &branch.behind.to_string()]),
+                            None => trf("{0} (no upstream)\nDouble click to check out", &[&branch.name]),
                         };
                         let response = response.on_hover_text(tip);
                         if response.double_clicked() && !branch.is_head && !busy {
@@ -238,7 +239,7 @@ impl App {
                         let label = branch.remote.as_ref().and_then(|r| branch.name.strip_prefix(&format!("{r}/"))).unwrap_or(&branch.name);
                         let tracked = snap.info.local.iter().any(|l| l.upstream.as_deref() == Some(branch.name.as_str()));
                         widgets::paint_text_clipped(ui, pos2(x, mid), right - x, label, widgets::body(), if tracked { c.on_surface } else { c.on_surface_variant });
-                        let response = response.on_hover_text(format!("{}\nDouble click to check out as a local branch", branch.name));
+                        let response = response.on_hover_text(trf("{0}\nDouble click to check out as a local branch", &[&branch.name]));
                         if response.double_clicked() && !busy {
                             let name = branch.name.clone();
                             acts.push(Box::new(move |app: &mut App| app.git_checkout_remote(name)));
@@ -257,8 +258,8 @@ impl App {
                         right -= widgets::paint_badge(ui, pos2(right, mid), &short, c.surface_container_highest, c.on_surface_variant) + 6.0;
                         widgets::paint_text_clipped(ui, pos2(x, mid), right - x, &tag.name, widgets::body(), c.on_surface);
                         let tip = match &tag.message {
-                            Some(m) => format!("{} (annotated) on {short}\n{}", tag.name, m.trim()),
-                            None => format!("{} on {short}", tag.name),
+                            Some(m) => trf("{0} (annotated) on {1}\n{2}", &[&tag.name, &short, m.trim()]),
+                            None => trf("{0} on {1}", &[&tag.name, &short]),
                         };
                         let response = response.on_hover_text(tip);
                         if response.double_clicked() && !busy {
@@ -291,7 +292,7 @@ impl App {
                         }
                         let message = stash.message.strip_prefix("On ").and_then(|m| m.split_once(": ")).map(|(_, m)| m).unwrap_or(&stash.message);
                         widgets::paint_text_clipped(ui, pos2(x, mid), right - x, message, widgets::body(), c.on_surface);
-                        let response = response.on_hover_text(format!("stash@{{{index}}}: {}\nClick to see its files", stash.message));
+                        let response = response.on_hover_text(trf("{0}: {1}\nClick to see its files", &[&format!("stash@{{{index}}}"), &stash.message]));
                         if response.clicked() {
                             let oid = stash.oid;
                             acts.push(Box::new(move |app: &mut App| {
@@ -313,10 +314,10 @@ impl App {
                             if widgets::menu_item(ui, th, icons::DELETE, "Drop…", "", !busy) {
                                 let message = stash.message.clone();
                                 acts.push(Box::new(move |app: &mut App| {
-                                    app.git.dialog = Some(GitDialog::confirm("Drop the stash?", &format!("\"{message}\" is deleted with its changes."), "Drop", move |app: &mut App| {
-                                        app.git_op("Drop stash", move |repo, _| {
+                                    app.git.dialog = Some(GitDialog::confirm("Drop the stash?", &trf("\"{0}\" is deleted with its changes.", &[&message]), "Drop", move |app: &mut App| {
+                                        app.git_op(tr("Drop stash"), move |repo, _| {
                                             crate::git::ops::stash_drop(repo, index)?;
-                                            Ok(Done::msg("Stash dropped"))
+                                            Ok(Done::msg(tr("Stash dropped")))
                                         });
                                     }));
                                 }));
@@ -344,7 +345,7 @@ impl App {
                         }
                     }
                     Kind::Note(text) => {
-                        widgets::paint_text_clipped(ui, pos2(x, mid), right - x, text, widgets::small(), c.outline);
+                        widgets::paint_text_clipped(ui, pos2(x, mid), right - x, tr(text), widgets::small(), c.outline);
                     }
                 }
             }
@@ -364,28 +365,28 @@ impl App {
                 acts.push(Box::new(|app: &mut App| app.git_push()));
             }
         } else {
-            if widgets::menu_item(ui, th, icons::CHECK, &format!("Checkout {name}"), "", !busy) {
+            if widgets::menu_item(ui, th, icons::CHECK, &trf("Checkout {0}", &[&name]), "", !busy) {
                 let name = name.clone();
                 acts.push(Box::new(move |app: &mut App| app.git_checkout(name)));
             }
-            if widgets::menu_item(ui, th, icons::SCHEMA, &format!("Merge {name} into {current}"), "", !busy && snap.info.head_branch.is_some()) {
+            if widgets::menu_item(ui, th, icons::SCHEMA, &trf("Merge {0} into {1}", &[&name, &current]), "", !busy && snap.info.head_branch.is_some()) {
                 let rev = format!("refs/heads/{name}");
                 acts.push(Box::new(move |app: &mut App| app.git_merge(rev)));
             }
-            if widgets::menu_item(ui, th, icons::CONVERSION_PATH, &format!("Rebase {current} onto {name}"), "", !busy && snap.info.head_branch.is_some()) {
+            if widgets::menu_item(ui, th, icons::CONVERSION_PATH, &trf("Rebase {0} onto {1}", &[&current, &name]), "", !busy && snap.info.head_branch.is_some()) {
                 let upstream = name.clone();
                 acts.push(Box::new(move |app: &mut App| app.git_rebase(upstream)));
             }
             if let Some(up) = &branch.upstream {
                 let target = snap.info.remote_branches.iter().find(|r| &r.name == up).and_then(|r| r.oid);
                 if let (Some(target), true) = (target, branch.behind > 0 && branch.ahead == 0) {
-                    if widgets::menu_item(ui, th, icons::KEYBOARD_DOUBLE_ARROW_DOWN, &format!("Fast-forward to {up}"), "", !busy) {
+                    if widgets::menu_item(ui, th, icons::KEYBOARD_DOUBLE_ARROW_DOWN, &trf("Fast-forward to {0}", &[up]), "", !busy) {
                         let name = name.clone();
                         acts.push(Box::new(move |app: &mut App| app.git_fast_forward(name, target)));
                     }
                 }
             }
-            if widgets::menu_item(ui, th, icons::UPLOAD, &format!("Push {name}"), "", !busy && !snap.info.remotes.is_empty()) {
+            if widgets::menu_item(ui, th, icons::UPLOAD, &trf("Push {0}", &[&name]), "", !busy && !snap.info.remotes.is_empty()) {
                 let plan = match branch.upstream.as_deref().and_then(|u| u.split_once('/')) {
                     Some((remote, rb)) => (remote.to_string(), rb.to_string(), false),
                     None => {
@@ -394,7 +395,7 @@ impl App {
                     }
                 };
                 let (name, cfg) = (name.clone(), self.git_net());
-                acts.push(Box::new(move |app: &mut App| app.git_op(format!("Push {name}"), move |repo, progress| gitbridge::push(repo, &cfg, &plan.0, &name, &plan.1, plan.2, progress))));
+                acts.push(Box::new(move |app: &mut App| app.git_op(trf("Push {0}", &[&name]), move |repo, progress| gitbridge::push(repo, &cfg, &plan.0, &name, &plan.1, plan.2, progress))));
             }
         }
         if widgets::menu_item(ui, th, icons::CLOUD_SYNC, "Set upstream…", "", !busy && !snap.info.remote_branches.is_empty()) {
@@ -405,9 +406,9 @@ impl App {
         }
         if branch.upstream.is_some() && widgets::menu_item(ui, th, icons::CLOSE, "Unset upstream", "", !busy) {
             let name = name.clone();
-            acts.push(Box::new(move |app: &mut App| app.git_op("Unset upstream", move |repo, _| {
+            acts.push(Box::new(move |app: &mut App| app.git_op(tr("Unset upstream"), move |repo, _| {
                 crate::git::ops::set_upstream(repo, &name, None)?;
-                Ok(Done::msg(format!("{name} has no upstream any more")))
+                Ok(Done::msg(trf("{0} has no upstream any more", &[&name])))
             })));
         }
         ui.separator();
@@ -447,24 +448,24 @@ impl App {
             let (at, from) = (branch.oid, name.clone());
             acts.push(Box::new(move |app: &mut App| app.git.dialog = Some(GitDialog::new_branch(at, &from))));
         }
-        if widgets::menu_item(ui, th, icons::SCHEMA, &format!("Merge {name} into {current}"), "", !busy && snap.info.head_branch.is_some()) {
+        if widgets::menu_item(ui, th, icons::SCHEMA, &trf("Merge {0} into {1}", &[&name, &current]), "", !busy && snap.info.head_branch.is_some()) {
             let rev = name.clone();
             acts.push(Box::new(move |app: &mut App| app.git_merge(rev)));
         }
-        if widgets::menu_item(ui, th, icons::CONVERSION_PATH, &format!("Rebase {current} onto {name}"), "", !busy && snap.info.head_branch.is_some()) {
+        if widgets::menu_item(ui, th, icons::CONVERSION_PATH, &trf("Rebase {0} onto {1}", &[&current, &name]), "", !busy && snap.info.head_branch.is_some()) {
             let upstream = name.clone();
             acts.push(Box::new(move |app: &mut App| app.git_rebase(upstream)));
         }
         ui.separator();
         if let Some((remote, short)) = name.split_once('/') {
-            if widgets::menu_item(ui, th, icons::DELETE, &format!("Delete {short} on {remote}…"), "", !busy) {
+            if widgets::menu_item(ui, th, icons::DELETE, &trf("Delete {0} on {1}…", &[short, remote]), "", !busy) {
                 let (remote, short, cfg) = (remote.to_string(), short.to_string(), self.git_net());
                 acts.push(Box::new(move |app: &mut App| {
-                    let text = format!("The branch {short} is deleted on the remote {remote} for everyone. This cannot be undone from here.");
+                    let text = trf("The branch {0} is deleted on the remote {1} for everyone. This cannot be undone from here.", &[&short, &remote]);
                     app.git.dialog = Some(GitDialog::confirm("Delete the remote branch?", &text, "Delete", move |app: &mut App| {
-                        app.git_op(format!("Delete {remote}/{short}"), move |repo, progress| {
+                        app.git_op(trf("Delete {0}", &[&format!("{remote}/{short}")]), move |repo, progress| {
                             crate::git::remote::delete_remote_branch(repo, &cfg, &remote, &short, progress)?;
-                            Ok(Done::msg(format!("Deleted {remote}/{short}")))
+                            Ok(Done::msg(trf("Deleted {0}", &[&format!("{remote}/{short}")])))
                         });
                     }));
                 }));
@@ -488,21 +489,21 @@ impl App {
         }
         let remote = snap.info.remotes.iter().find(|r| r.name == "origin").or(snap.info.remotes.first()).map(|r| r.name.clone());
         if let Some(remote) = remote {
-            if widgets::menu_item(ui, th, icons::UPLOAD, &format!("Push to {remote}"), "", !busy) {
+            if widgets::menu_item(ui, th, icons::UPLOAD, &trf("Push to {0}", &[&remote]), "", !busy) {
                 let (name, remote, cfg) = (name.clone(), remote.clone(), self.git_net());
-                acts.push(Box::new(move |app: &mut App| app.git_op(format!("Push tag {name}"), move |repo, progress| {
+                acts.push(Box::new(move |app: &mut App| app.git_op(trf("Push tag {0}", &[&name]), move |repo, progress| {
                     crate::git::remote::push_tag(repo, &cfg, &remote, &name, false, progress)?;
-                    Ok(Done::msg(format!("Pushed tag {name} to {remote}")))
+                    Ok(Done::msg(trf("Pushed tag {0} to {1}", &[&name, &remote])))
                 })));
             }
-            if widgets::menu_item(ui, th, icons::DELETE, &format!("Delete (here and on {remote})…"), "", !busy) {
+            if widgets::menu_item(ui, th, icons::DELETE, &trf("Delete (here and on {0})…", &[&remote]), "", !busy) {
                 let (name, cfg) = (name.clone(), self.git_net());
                 acts.push(Box::new(move |app: &mut App| {
-                    app.git.dialog = Some(GitDialog::confirm("Delete the tag?", &format!("{name} is deleted here and on {remote}."), "Delete", move |app: &mut App| {
-                        app.git_op(format!("Delete tag {name}"), move |repo, progress| {
+                    app.git.dialog = Some(GitDialog::confirm("Delete the tag?", &trf("{0} is deleted here and on {1}.", &[&name, &remote]), "Delete", move |app: &mut App| {
+                        app.git_op(trf("Delete tag {0}", &[&name]), move |repo, progress| {
                             crate::git::remote::push_tag(repo, &cfg, &remote, &name, true, progress)?;
                             crate::git::ops::delete_tag(repo, &name)?;
-                            Ok(Done::msg(format!("Deleted tag {name}")))
+                            Ok(Done::msg(trf("Deleted tag {0}", &[&name])))
                         });
                     }));
                 }));
@@ -511,10 +512,10 @@ impl App {
         if widgets::menu_item(ui, th, icons::DELETE, "Delete here…", "", !busy) {
             let name = name.clone();
             acts.push(Box::new(move |app: &mut App| {
-                app.git.dialog = Some(GitDialog::confirm("Delete the tag?", &format!("{name} is deleted from this repository (not from the remote)."), "Delete", move |app: &mut App| {
-                    app.git_op(format!("Delete tag {name}"), move |repo, _| {
+                app.git.dialog = Some(GitDialog::confirm("Delete the tag?", &trf("{0} is deleted from this repository (not from the remote).", &[&name]), "Delete", move |app: &mut App| {
+                    app.git_op(trf("Delete tag {0}", &[&name]), move |repo, _| {
                         crate::git::ops::delete_tag(repo, &name)?;
-                        Ok(Done::msg(format!("Deleted tag {name}")))
+                        Ok(Done::msg(trf("Deleted tag {0}", &[&name])))
                     });
                 }));
             }));
@@ -528,24 +529,24 @@ impl App {
 
     pub(super) fn git_merge(&mut self, rev: String) {
         let label = rev.trim_start_matches("refs/heads/").to_string();
-        self.git_op(format!("Merge {label}"), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::merge(repo, &rev, false, false, None)?, &format!("Merge {label}"))));
+        self.git_op(trf("Merge {0}", &[&label]), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::merge(repo, &rev, false, false, None)?, &format!("Merge {label}"))));
     }
 
     pub(super) fn git_rebase(&mut self, upstream: String) {
         if self.git.snap.as_ref().is_some_and(|s| gitbridge::is_dirty(&s.status)) {
             return self.error("Commit or stash your changes before rebasing.");
         }
-        self.git_op(format!("Rebase onto {upstream}"), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::rebase_onto(repo, &upstream, None)?, &format!("Rebase onto {upstream}"))));
+        self.git_op(trf("Rebase onto {0}", &[&upstream]), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::rebase_onto(repo, &upstream, None)?, &format!("Rebase onto {upstream}"))));
     }
 
     pub(super) fn git_fast_forward(&mut self, branch: String, to: git2::Oid) {
-        self.git_op(format!("Fast-forward {branch}"), move |repo, _| {
-            let current = repo.find_branch(&branch, git2::BranchType::Local)?.get().target().ok_or_else(|| anyhow::anyhow!("{branch} points nowhere"))?;
+        self.git_op(trf("Fast-forward {0}", &[&branch]), move |repo, _| {
+            let current = repo.find_branch(&branch, git2::BranchType::Local)?.get().target().ok_or_else(|| anyhow::anyhow!(trf("{0} points nowhere", &[&branch])))?;
             if !repo.graph_descendant_of(to, current)? {
-                anyhow::bail!("{branch} cannot be fast-forwarded: it has commits of its own");
+                anyhow::bail!(trf("{0} cannot be fast-forwarded: it has commits of its own", &[&branch]));
             }
             crate::git::ops::move_branch(repo, &branch, to, "fast-forward")?;
-            Ok(Done::msg(format!("Fast-forwarded {branch}")))
+            Ok(Done::msg(trf("Fast-forwarded {0}", &[&branch])))
         });
     }
 
@@ -554,14 +555,14 @@ impl App {
             return self.error("Commit or stash your changes before checking out a commit.");
         }
         let what = what.to_string();
-        self.git_op(format!("Checkout {what}"), move |repo, _| {
+        self.git_op(trf("Checkout {0}", &[&what]), move |repo, _| {
             crate::git::ops::checkout_commit(repo, oid, false)?;
-            Ok(Done::msg(format!("Checked out {what} ({}, detached HEAD)", gitbridge::short(oid))))
+            Ok(Done::msg(trf("Checked out {0} ({1}, detached HEAD)", &[&what, &gitbridge::short(oid)])))
         });
     }
 
     pub(super) fn git_stash_apply(&mut self, index: usize, pop: bool) {
-        self.git_op(if pop { "Pop stash" } else { "Apply stash" }, move |repo, _| {
+        self.git_op(tr(if pop { "Pop stash" } else { "Apply stash" }), move |repo, _| {
             let conflicts = if pop {
                 gitbridge::stash_pop(repo, index)?
             } else {
@@ -574,7 +575,7 @@ impl App {
                 (false, false) => "Stash applied",
                 (false, true) => "Stash applied with conflicts",
             };
-            Ok(Done { message: Some(message.to_string()), conflicts, ..Default::default() })
+            Ok(Done { message: Some(tr(message).to_string()), conflicts, ..Default::default() })
         });
     }
 }

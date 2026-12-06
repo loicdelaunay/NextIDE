@@ -6,6 +6,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::breakpoints::Kind;
+use crate::core::i18n::tr;
 use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Ui, pos2, vec2};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,10 +171,10 @@ pub fn context_menu(ui: &mut Ui, th: &Theme, doc: &mut Doc, actions: &mut Vec<Ed
         actions.push(EditorAction::Debug(DebugRequest::SetNextStatement { line }));
     }
     if paused && !goto {
-        response.on_disabled_hover_text("The debugger of this session cannot move the execution point (no gotoTargets support).");
+        response.on_disabled_hover_text(tr("The debugger of this session cannot move the execution point (no gotoTargets support)."));
     }
     let label = |what: &str| match &expression {
-        Some(text) => format!("{what} '{}'", if text.chars().count() > 30 { format!("{}…", text.chars().take(30).collect::<String>()) } else { text.clone() }),
+        Some(text) => format!("{} '{}'", tr(what), if text.chars().count() > 30 { format!("{}…", text.chars().take(30).collect::<String>()) } else { text.clone() }),
         None => what.to_string(),
     };
     if widgets::menu_item(ui, th, icons::VISIBILITY, &label("Add to watches"), "", expression.is_some()) {
@@ -196,7 +197,7 @@ pub fn test_mark_menu(hit: &egui::Response, th: &Theme, ids: &[String], dotnet: 
             actions.push(EditorAction::Debug(DebugRequest::DebugTests { ids: ids.to_vec() }));
         }
         if !dotnet {
-            response.on_disabled_hover_text("Debugging tests is available for .NET tests.");
+            response.on_disabled_hover_text(tr("Debugging tests is available for .NET tests."));
         }
     });
 }

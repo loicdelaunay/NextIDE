@@ -7,6 +7,7 @@ use super::app::{App, Msg, Tool};
 use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
+use crate::core::i18n::{tr, trf};
 use crate::core::sqlite::{self, Cell, ObjectKind, QueryResult, Schema};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, CornerRadius, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -223,11 +224,11 @@ impl App {
                 self.load_page();
             }
             Some(DbAction::Browse) => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("SQLite database", &["db", "sqlite", "sqlite3", "db3", "s3db", "sl3", "sdb"]).add_filter("All files", &["*"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter(tr("SQLite database"), &["db", "sqlite", "sqlite3", "db3", "s3db", "sl3", "sdb"]).add_filter(tr("All files"), &["*"]).pick_file() {
                     if sqlite::is_database(&path) {
                         self.open_database(&path);
                     } else {
-                        self.toast(format!("{} is not an SQLite database.", path.display()), Some(crate::core::build::Severity::Warning));
+                        self.toast(trf("{0} is not an SQLite database.", &[&path.display().to_string()]), Some(crate::core::build::Severity::Warning));
                     }
                 }
             }
@@ -271,7 +272,7 @@ impl App {
             self.server_list(ui, th);
             if self.database.databases.is_empty() {
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new("Open a .db / .sqlite file from the explorer, or with +.").font(widgets::small()).color(c.outline)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr("Open a .db / .sqlite file from the explorer, or with +.")).font(widgets::small()).color(c.outline)).wrap());
                 let found = self.database.found.clone().unwrap_or_default();
                 if !found.is_empty() {
                     ui.add_space(8.0);
@@ -439,8 +440,11 @@ impl App {
         ui.horizontal(|ui| {
             let offset = self.database.offset;
             let shown = self.database.page.as_ref().and_then(|p| p.as_ref().ok()).map(|p| p.rows.len()).unwrap_or(0);
-            let range = if shown == 0 { "No rows".to_string() } else { format!("{}–{}", offset + 1, offset + shown) };
-            let of = total.map(|t| format!(" of {}", format_count(t))).unwrap_or_default();
+            let range = if shown == 0 { tr("No rows").to_string() } else { format!("{}–{}", offset + 1, offset + shown) };
+            let range = match total {
+                Some(t) => trf("{0} of {1}", &[&range, &format_count(t)]),
+                None => range,
+            };
             ui.add_enabled_ui(offset > 0, |ui| {
                 if widgets::icon_button(ui, th, icons::FIRST_PAGE, "First page").clicked() {
                     *action = Some(DbAction::Page(0));
@@ -449,7 +453,7 @@ impl App {
                     *action = Some(DbAction::Page(offset.saturating_sub(PAGE)));
                 }
             });
-            widgets::text(ui, format!("{range}{of}"), widgets::small(), c.on_surface_variant);
+            widgets::text(ui, range, widgets::small(), c.on_surface_variant);
             let more = self.database.page.as_ref().and_then(|p| p.as_ref().ok()).is_some_and(|p| p.truncated);
             ui.add_enabled_ui(more, |ui| {
                 if widgets::icon_button(ui, th, icons::CHEVRON_RIGHT, "Next page").clicked() {
@@ -502,7 +506,7 @@ impl App {
             ui.painter().rect_filled(rect, CornerRadius::same(6), c.surface_container_high);
             let mut x = rect.left() + 8.0;
             for (title, w) in header.iter().zip(widths) {
-                ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, *title, widgets::label_small(), c.on_surface_variant);
+                ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, tr(title), widgets::label_small(), c.on_surface_variant);
                 x += width * w;
             }
             for column in &table.columns {
@@ -560,11 +564,11 @@ impl App {
                 }
             });
             let run = ui.add_enabled_ui(!self.database.running, |ui| widgets::button(ui, th, Btn::Filled, Some(icons::PLAY_ARROW), "Run")).inner;
-            if run.on_hover_text("Run the statements (Ctrl+Enter)").clicked() {
+            if run.on_hover_text(tr("Run the statements (Ctrl+Enter)")).clicked() {
                 *action = Some(DbAction::Run);
             }
             ui.add_space(6.0);
-            widgets::switch(ui, th, &mut self.database.writable).on_hover_text("Off: the console opens the database read-only, so nothing can be changed by mistake.");
+            widgets::switch(ui, th, &mut self.database.writable).on_hover_text(tr("Off: the console opens the database read-only, so nothing can be changed by mistake."));
             widgets::text(ui, "Allow changes", widgets::small(), c.on_surface_variant);
             if self.database.running {
                 widgets::progress(ui, th, None, 60.0);
@@ -584,7 +588,7 @@ impl App {
                 let edit = egui::TextEdit::multiline(&mut self.database.console)
                     .id_salt("db-console")
                     .font(widgets::mono(th.editor_font_size))
-                    .hint_text("SELECT * FROM … ;   Ctrl+Enter runs")
+                    .hint_text(tr("SELECT * FROM … ;   Ctrl+Enter runs"))
                     .desired_width(f32::INFINITY)
                     .desired_rows(5)
                     .frame(egui::Frame::NONE)
@@ -615,7 +619,7 @@ impl App {
                 if results.len() > 1 {
                     ui.horizontal_wrapped(|ui| {
                         for (index, result) in results.iter().enumerate() {
-                            let label = if result.columns.is_empty() { format!("{} · {} changed", index + 1, result.changes) } else { format!("{} · {} rows", index + 1, result.rows.len()) };
+                            let label = if result.columns.is_empty() { trf("{0} · {1} changed", &[&(index + 1).to_string(), &result.changes.to_string()]) } else { trf("{0} · {1} rows", &[&(index + 1).to_string(), &result.rows.len().to_string()]) };
                             if widgets::chip(ui, th, None, &label, self.database.result_index == index).on_hover_text(&result.sql).clicked() {
                                 self.database.result_index = index;
                                 self.database.cell = None;
@@ -727,7 +731,7 @@ pub(super) fn result_grid(ui: &mut Ui, th: &Theme, result: &QueryResult, id: imp
                 widgets::paint_icon(ui, Rect::from_center_size(pos2(cell.right() - 12.0, cell.center().y), vec2(14.0, 14.0)), arrow, 13.0, c.primary);
             }
             ui.painter().vline(cell.right(), cell.y_range(), Stroke::new(1.0, Theme::alpha(c.outline_variant, 0.6)));
-            if sortable && response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Sort (click again: descending, then unsorted)").clicked() {
+            if sortable && response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Sort (click again: descending, then unsorted)")).clicked() {
                 event = Some(GridEvent::Sort(name.clone()));
             }
             x += widths[col];

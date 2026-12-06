@@ -9,6 +9,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::gitbridge::{self, Done, Snapshot};
+use crate::core::i18n::{tr, trf};
 use crate::git::{ChangeKind, FileChange};
 use egui::{Align, Align2, CornerRadius, Id, Key, Layout, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::sync::Arc;
@@ -51,7 +52,7 @@ pub(super) fn row_button(ui: &mut Ui, th: &Theme, id: impl std::hash::Hash + std
         ui.painter().rect_filled(rect, CornerRadius::same(11), Theme::alpha(th.c.on_surface, 0.10));
     }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, widgets::icon_font(17.0), if response.hovered() { th.c.on_surface } else { th.c.on_surface_variant });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(tip)).clicked()
 }
 
 impl App {
@@ -96,7 +97,7 @@ impl App {
                         let mid = rect.center().y;
                         let collapsed = self.git.collapsed.contains(area_title(area));
                         ui.painter().text(pos2(rect.left() + 15.0, mid), Align2::CENTER_CENTER, if collapsed { icons::KEYBOARD_ARROW_RIGHT } else { icons::KEYBOARD_ARROW_DOWN }, widgets::icon_font(16.0), c.on_surface_variant);
-                        let title = format!("{}  {count}", area_title(area).to_uppercase());
+                        let title = format!("{}  {count}", tr(area_title(area)).to_uppercase());
                         let color = if area == Area::Conflicted { c.error } else { c.on_surface_variant };
                         ui.painter().text(pos2(rect.left() + 28.0, mid), Align2::LEFT_CENTER, title, widgets::label_small(), color);
                         let mut x = rect.right() - 16.0;
@@ -104,7 +105,7 @@ impl App {
                             match area {
                                 Area::Unstaged => {
                                     if row_button(ui, th, ("stage-all", 0), pos2(x, mid), icons::ADD, "Stage all") {
-                                        acts.push(Box::new(|app: &mut App| app.git_op("Stage all", |repo, _| {
+                                        acts.push(Box::new(|app: &mut App| app.git_op(tr("Stage all"), |repo, _| {
                                             crate::git::status::stage_all(repo)?;
                                             Ok(Done::silent())
                                         })));
@@ -116,7 +117,7 @@ impl App {
                                 }
                                 Area::Staged => {
                                     if row_button(ui, th, ("unstage-all", 0), pos2(x, mid), icons::REMOVE, "Unstage all") {
-                                        acts.push(Box::new(|app: &mut App| app.git_op("Unstage all", |repo, _| {
+                                        acts.push(Box::new(|app: &mut App| app.git_op(tr("Unstage all"), |repo, _| {
                                             crate::git::status::unstage_all(repo)?;
                                             Ok(Done::silent())
                                         })));
@@ -213,7 +214,7 @@ impl App {
         let used = widgets::paint_text_clipped(ui, pos2(x, mid), right - x, name, widgets::body(), fg);
         let mut folder = folder_of(&file.path).to_string();
         if let Some(old) = &file.old_path {
-            folder = format!("{folder}  (was {old})");
+            folder = trf("{0}  (was {1})", &[&folder, old]);
         }
         if !folder.is_empty() && x + used + 8.0 < right {
             widgets::paint_text_clipped(ui, pos2(x + used + 6.0, mid), right - x - used - 6.0, &folder, widgets::small(), c.outline);
@@ -263,7 +264,7 @@ impl App {
                 if widgets::menu_item(ui, th, icons::ADD, "Stage", "", !busy) {
                     acts.push(Box::new(move |app: &mut App| app.git_stage(paths)));
                 }
-                if !folder.is_empty() && widgets::menu_item(ui, th, icons::FOLDER, &format!("Stage folder {folder}"), "", !busy) {
+                if !folder.is_empty() && widgets::menu_item(ui, th, icons::FOLDER, &trf("Stage folder {0}", &[&folder]), "", !busy) {
                     let all = in_folder(&snap.status.unstaged);
                     acts.push(Box::new(move |app: &mut App| app.git_stage(all)));
                 }
@@ -271,7 +272,7 @@ impl App {
                 if widgets::menu_item(ui, th, icons::UNDO, "Discard changes…", "", !busy) {
                     acts.push(Box::new(move |app: &mut App| app.git_confirm_discard(one, false)));
                 }
-                if !folder.is_empty() && widgets::menu_item(ui, th, icons::UNDO, &format!("Discard folder {folder}…"), "", !busy) {
+                if !folder.is_empty() && widgets::menu_item(ui, th, icons::UNDO, &trf("Discard folder {0}…", &[&folder]), "", !busy) {
                     let all: Vec<FileChange> = snap.status.unstaged.iter().filter(|f| folder_of(&f.path).starts_with(&folder)).cloned().collect();
                     acts.push(Box::new(move |app: &mut App| app.git_confirm_discard(all, false)));
                 }
@@ -280,7 +281,7 @@ impl App {
                 if widgets::menu_item(ui, th, icons::REMOVE, "Unstage", "", !busy) {
                     acts.push(Box::new(move |app: &mut App| app.git_unstage(paths)));
                 }
-                if !folder.is_empty() && widgets::menu_item(ui, th, icons::FOLDER, &format!("Unstage folder {folder}"), "", !busy) {
+                if !folder.is_empty() && widgets::menu_item(ui, th, icons::FOLDER, &trf("Unstage folder {0}", &[&folder]), "", !busy) {
                     let all = in_folder(&snap.status.staged);
                     acts.push(Box::new(move |app: &mut App| app.git_unstage(all)));
                 }
@@ -311,16 +312,16 @@ impl App {
         ui.separator();
         if file.kind == ChangeKind::Untracked && widgets::menu_item(ui, th, icons::VISIBILITY_OFF, "Add to .gitignore", "", !busy) {
             let pattern = format!("/{}", file.path);
-            acts.push(Box::new(move |app: &mut App| app.git_op("Ignore", move |repo, _| {
+            acts.push(Box::new(move |app: &mut App| app.git_op(tr("Ignore"), move |repo, _| {
                 crate::git::status::ignore_pattern(repo, &pattern)?;
-                Ok(Done::msg(format!("Added {pattern} to .gitignore")))
+                Ok(Done::msg(trf("Added {0} to .gitignore", &[&pattern])))
             })));
         }
-        if file.kind == ChangeKind::Untracked && !folder.is_empty() && widgets::menu_item(ui, th, icons::VISIBILITY_OFF, &format!("Add folder {folder}/ to .gitignore"), "", !busy) {
+        if file.kind == ChangeKind::Untracked && !folder.is_empty() && widgets::menu_item(ui, th, icons::VISIBILITY_OFF, &trf("Add folder {0}/ to .gitignore", &[&folder]), "", !busy) {
             let pattern = format!("/{folder}/");
-            acts.push(Box::new(move |app: &mut App| app.git_op("Ignore", move |repo, _| {
+            acts.push(Box::new(move |app: &mut App| app.git_op(tr("Ignore"), move |repo, _| {
                 crate::git::status::ignore_pattern(repo, &pattern)?;
-                Ok(Done::msg(format!("Added {pattern} to .gitignore")))
+                Ok(Done::msg(trf("Added {0} to .gitignore", &[&pattern])))
             })));
         }
         if exists && widgets::menu_item(ui, th, icons::HISTORY, "Show history", "", !snap.info.unborn) {
@@ -346,14 +347,14 @@ impl App {
     // ------------------------------------------------------------------ actions
 
     pub(super) fn git_stage(&mut self, paths: Vec<String>) {
-        self.git_op("Stage", move |repo, _| {
+        self.git_op(tr("Stage"), move |repo, _| {
             crate::git::status::stage_paths(repo, &paths)?;
             Ok(Done::silent())
         });
     }
 
     pub(super) fn git_unstage(&mut self, paths: Vec<String>) {
-        self.git_op("Unstage", move |repo, _| {
+        self.git_op(tr("Unstage"), move |repo, _| {
             crate::git::status::unstage_paths(repo, &paths)?;
             Ok(Done::silent())
         });
@@ -361,15 +362,15 @@ impl App {
 
     pub(super) fn git_confirm_discard(&mut self, files: Vec<FileChange>, staged: bool) {
         let text = match files.as_slice() {
-            [one] if one.kind == ChangeKind::Untracked || one.kind == ChangeKind::Added => format!("{} is new: it will be deleted. This cannot be undone.", one.path),
-            [one] => format!("The changes to {} will be lost. This cannot be undone.", one.path),
-            many => format!("The changes to {} files will be lost (new files are deleted). This cannot be undone.", many.len()),
+            [one] if one.kind == ChangeKind::Untracked || one.kind == ChangeKind::Added => trf("{0} is new: it will be deleted. This cannot be undone.", &[&one.path]),
+            [one] => trf("The changes to {0} will be lost. This cannot be undone.", &[&one.path]),
+            many => trf("The changes to {0} files will be lost (new files are deleted). This cannot be undone.", &[&many.len().to_string()]),
         };
         self.git.dialog = Some(GitDialog::confirm("Discard changes?", &text, "Discard", move |app: &mut App| {
             let count = files.len();
-            app.git_op("Discard", move |repo, _| {
+            app.git_op(tr("Discard"), move |repo, _| {
                 gitbridge::discard(repo, &files, staged)?;
-                Ok(Done::msg(format!("Discarded the changes of {count} file(s)")))
+                Ok(Done::msg(trf("Discarded the changes of {0} file(s)", &[&count.to_string()])))
             });
         }));
     }
@@ -377,17 +378,17 @@ impl App {
     pub(super) fn git_confirm_discard_all(&mut self) {
         let text = "Every change of the working tree is lost: modified files come back to the last commit, new (untracked) files are deleted. This cannot be undone.";
         self.git.dialog = Some(GitDialog::confirm("Discard all changes?", text, "Discard all", |app: &mut App| {
-            app.git_op("Discard all", |repo, _| {
+            app.git_op(tr("Discard all"), |repo, _| {
                 gitbridge::discard_all(repo)?;
-                Ok(Done::msg("Discarded all changes"))
+                Ok(Done::msg(tr("Discarded all changes")))
             });
         }));
     }
 
     pub(super) fn git_take_side(&mut self, path: String, ours: bool) {
-        self.git_op(if ours { "Accept ours" } else { "Accept theirs" }, move |repo, _| {
+        self.git_op(tr(if ours { "Accept ours" } else { "Accept theirs" }), move |repo, _| {
             crate::git::ops::resolve_take_side(repo, &path, ours)?;
-            Ok(Done::msg(format!("{path}: kept {}", if ours { "ours" } else { "theirs" })))
+            Ok(Done::msg(if ours { trf("{0}: kept ours", &[&path]) } else { trf("{0}: kept theirs", &[&path]) }))
         });
     }
 
@@ -395,9 +396,9 @@ impl App {
         let full = self.git.root.clone().unwrap_or_default().join(&path);
         let markers = std::fs::read_to_string(&full).map(|t| crate::git::conflict::has_markers(&t)).unwrap_or(false);
         let run = move |app: &mut App| {
-            app.git_op("Mark resolved", move |repo, _| {
+            app.git_op(tr("Mark resolved"), move |repo, _| {
                 crate::git::status::stage_paths(repo, std::slice::from_ref(&path))?;
-                Ok(Done::msg(format!("{path} marked resolved")))
+                Ok(Done::msg(trf("{0} marked resolved", &[&path])))
             });
         };
         if markers {
@@ -432,7 +433,7 @@ impl App {
             return self.error("Nothing to commit.");
         }
         if stage_all {
-            let text = format!("No change is staged. Stage all {} changed files (new ones included) and commit them?", snap.status.unstaged.len());
+            let text = trf("No change is staged. Stage all {0} changed files (new ones included) and commit them?", &[&snap.status.unstaged.len().to_string()]);
             self.git.dialog = Some(GitDialog::ask("Commit all changes?", &text, "Commit all", move |app: &mut App| app.git_commit_now(message, amend, true, and_push)));
             return;
         }
@@ -441,12 +442,12 @@ impl App {
 
     fn git_commit_now(&mut self, message: String, amend: bool, stage_all: bool, and_push: bool) {
         let summary = message.lines().next().unwrap_or_default().to_string();
-        self.git_op_then(if amend { "Amend" } else { "Commit" }, move |repo, _| {
+        self.git_op_then(tr(if amend { "Amend" } else { "Commit" }), move |repo, _| {
             if stage_all {
                 crate::git::status::stage_all(repo)?;
             }
             let oid = crate::git::ops::commit(repo, &message, amend, None, None)?;
-            Ok(Done::msg(format!("{} {}: {summary}", if amend { "Amended" } else { "Committed" }, gitbridge::short(oid))))
+            Ok(Done::msg(trf(if amend { "Amended {0}: {1}" } else { "Committed {0}: {1}" }, &[&gitbridge::short(oid), &summary])))
         }, move |app: &mut App| {
             app.git.summary.clear();
             app.git.description.clear();
@@ -481,7 +482,7 @@ impl App {
         let hint = if merging { "Message of the merge commit" } else if self.git.amend { "Message of the amended commit" } else { "Commit message" };
         let edit = egui::TextEdit::singleline(&mut self.git.summary)
             .id(summary_id)
-            .hint_text(egui::RichText::new(hint).color(Theme::alpha(c.on_surface_variant, 0.7)))
+            .hint_text(egui::RichText::new(tr(hint)).color(Theme::alpha(c.on_surface_variant, 0.7)))
             .frame(egui::Frame::NONE)
             .text_color(c.on_surface)
             .font(widgets::body())
@@ -503,7 +504,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt("git-description").auto_shrink([false, false]).show(&mut child, |ui| {
             ui.add(egui::TextEdit::multiline(&mut self.git.description)
                 .id(description_id)
-                .hint_text(egui::RichText::new("Description (optional)").color(Theme::alpha(c.on_surface_variant, 0.7)))
+                .hint_text(egui::RichText::new(tr("Description (optional)")).color(Theme::alpha(c.on_surface_variant, 0.7)))
                 .frame(egui::Frame::NONE)
                 .text_color(c.on_surface)
                 .font(widgets::body())
@@ -514,7 +515,7 @@ impl App {
         ui.horizontal(|ui| {
             let mut amend = self.git.amend;
             ui.add_enabled_ui(snap.info.head_oid.is_some() && !merging, |ui| {
-                if widgets::switch(ui, th, &mut amend).on_hover_text("Replace the last commit with the staged changes and this message").changed() {
+                if widgets::switch(ui, th, &mut amend).on_hover_text(tr("Replace the last commit with the staged changes and this message")).changed() {
                     let head = snap.head_message.clone();
                     acts.push(Box::new(move |app: &mut App| app.git_set_amend(amend, head)));
                 }
@@ -524,8 +525,8 @@ impl App {
         if snap.has_identity() {
             let who = format!("{} <{}>", snap.user_name.clone().unwrap_or_default(), snap.user_email.clone().unwrap_or_default());
             let (rect, response) = ui.allocate_exact_size(vec2(width, 14.0), Sense::click());
-            widgets::paint_text_clipped(ui, pos2(rect.left(), rect.center().y), rect.width(), &format!("As {who}"), widgets::small(), c.outline);
-            if response.on_hover_text("Change your Git name and e-mail").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            widgets::paint_text_clipped(ui, pos2(rect.left(), rect.center().y), rect.width(), &trf("As {0}", &[&who]), widgets::small(), c.outline);
+            if response.on_hover_text(tr("Change your Git name and e-mail")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 let (name, email) = (snap.user_name.clone().unwrap_or_default(), snap.user_email.clone().unwrap_or_default());
                 acts.push(Box::new(move |app: &mut App| app.git.dialog = Some(GitDialog::Identity { name, email, global: true, then_commit: false })));
             }
@@ -533,7 +534,7 @@ impl App {
             ui.horizontal(|ui| {
                 widgets::icon(ui, icons::WARNING, 14.0, c.warning);
                 widgets::text(ui, "No Git name and e-mail", widgets::small(), c.warning);
-                if ui.add(egui::Button::new(egui::RichText::new("Set…").font(widgets::small()).color(c.primary)).frame(false)).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new(tr("Set…")).font(widgets::small()).color(c.primary)).frame(false)).clicked() {
                     let (name, email) = (snap.user_name.clone().unwrap_or_default(), snap.user_email.clone().unwrap_or_default());
                     acts.push(Box::new(move |app: &mut App| app.git.dialog = Some(GitDialog::Identity { name, email, global: true, then_commit: false })));
                 }
@@ -547,7 +548,7 @@ impl App {
             ui.add_enabled_ui(!busy && has_message, |ui| {
                 let label = if merging && !self.git.amend { "Commit merge" } else if self.git.amend { "Amend" } else { "Commit" };
                 let staged = snap.status.staged.len();
-                let tip = if staged > 0 { format!("Commit the {staged} staged file(s) (Ctrl+Enter)") } else { "Commit (Ctrl+Enter)".to_string() };
+                let tip = if staged > 0 { trf("Commit the {0} staged file(s) (Ctrl+Enter)", &[&staged.to_string()]) } else { tr("Commit (Ctrl+Enter)").to_string() };
                 if widgets::button(ui, th, Btn::Filled, Some(icons::CHECK), label).on_hover_text(tip).clicked() {
                     acts.push(Box::new(|app: &mut App| app.git_commit(false)));
                 }

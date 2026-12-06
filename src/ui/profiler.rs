@@ -9,6 +9,7 @@ use super::httpclient::send;
 use super::icons;
 use super::theme::Theme;
 use super::widgets;
+use crate::core::i18n::{tr, trf};
 use crate::core::processes::ProcessInfo;
 use crate::core::profiler::{self, CallNode, CpuProfile, DiagTool, HeapReport, Metric, Sample, Snapshot, SnapshotKind};
 use egui::{Align, Align2, Color32, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -185,11 +186,11 @@ impl App {
                 self.profiler.waiting_for = None;
                 self.profiler_select(pid, process_name);
                 self.show_tool(Tool::Profiler);
-                self.toast(format!("Profiling {name} (process {pid}): start the counters or a CPU recording."), None);
+                self.toast(trf("Profiling {0} (process {1}): start the counters or a CPU recording.", &[&name, &pid.to_string()]), None);
             }
             None if since.elapsed().as_secs() > 90 => {
                 self.profiler.waiting_for = None;
-                self.toast(format!("The process of {name} did not show up: pick it in the Profiler when it runs."), None);
+                self.toast(trf("The process of {0} did not show up: pick it in the Profiler when it runs.", &[&name]), None);
             }
             None => {}
         }
@@ -238,7 +239,7 @@ impl App {
             send(tx, ctx, move |app| {
                 app.profiler.installing.remove(&tool);
                 match result {
-                    Ok(_) => app.toast(format!("{} installed in workspace/tools.", tool.package()), None),
+                    Ok(_) => app.toast(trf("{0} installed in workspace/tools.", &[tool.package()]), None),
                     Err(error) => app.error(error),
                 }
             });
@@ -261,8 +262,8 @@ impl App {
                 ui.horizontal(|ui| {
                     widgets::icon(ui, icons::DOWNLOAD, 20.0, c.primary);
                     ui.vertical(|ui| {
-                        widgets::text(ui, format!("{} is not installed", tool.package()), widgets::label(), c.on_surface);
-                        ui.add(egui::Label::new(egui::RichText::new(format!("{} Microsoft's tool (MIT), installed from NuGet into workspace/tools with dotnet tool install.", tool.description())).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        widgets::text(ui, trf("{0} is not installed", &[tool.package()]), widgets::label(), c.on_surface);
+                        ui.add(egui::Label::new(egui::RichText::new(trf("{0} Microsoft's tool (MIT), installed from NuGet into workspace/tools with dotnet tool install.", &[tr(tool.description())])).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     });
                 });
                 ui.horizontal(|ui| {
@@ -341,15 +342,15 @@ impl App {
                     self.stop_counters();
                 }
                 ui.spinner();
-                widgets::text(ui, format!("Collecting from {}  ·  dotnet-counters writes in blocks: the charts follow by a few seconds", self.profiler.samples_source), widgets::small(), c.on_surface_variant);
+                widgets::text(ui, trf("Collecting from {0}  ·  dotnet-counters writes in blocks: the charts follow by a few seconds", &[&self.profiler.samples_source]), widgets::small(), c.on_surface_variant);
             } else {
                 ui.add_enabled_ui(self.profiler.pid.is_some(), |ui| {
-                    if widgets::button(ui, th, widgets::Btn::Filled, Some(icons::PLAY_ARROW), "Start").on_hover_text("Collect the counters of the selected process every second").clicked() {
+                    if widgets::button(ui, th, widgets::Btn::Filled, Some(icons::PLAY_ARROW), "Start").on_hover_text(tr("Collect the counters of the selected process every second")).clicked() {
                         self.start_counters(exe.clone());
                     }
                 });
                 if !self.profiler.samples_source.is_empty() {
-                    widgets::text(ui, format!("{} sample(s) from {}", self.profiler.samples.len(), self.profiler.samples_source), widgets::small(), c.outline);
+                    widgets::text(ui, trf("{0} sample(s) from {1}", &[&self.profiler.samples.len().to_string(), &self.profiler.samples_source]), widgets::small(), c.outline);
                 }
             }
         });
@@ -393,9 +394,9 @@ impl App {
         let current = points.last().copied().unwrap_or(0.0);
         let peak = points.iter().copied().fold(0.0f64, f64::max);
         let color = metric_color(th, metric);
-        painter.text(pos2(rect.left() + 12.0, rect.top() + 14.0), Align2::LEFT_CENTER, metric.title(), widgets::label(), c.on_surface);
-        painter.text(pos2(rect.right() - 12.0, rect.top() + 14.0), Align2::RIGHT_CENTER, format!("{} {}", format_value(current), metric.unit()), widgets::mono(13.0), color);
-        painter.text(pos2(rect.right() - 12.0, rect.top() + 30.0), Align2::RIGHT_CENTER, format!("peak {} {}", format_value(peak), metric.unit()), widgets::small(), c.outline);
+        painter.text(pos2(rect.left() + 12.0, rect.top() + 14.0), Align2::LEFT_CENTER, tr(metric.title()), widgets::label(), c.on_surface);
+        painter.text(pos2(rect.right() - 12.0, rect.top() + 14.0), Align2::RIGHT_CENTER, format!("{} {}", format_value(current), tr(metric.unit())), widgets::mono(13.0), color);
+        painter.text(pos2(rect.right() - 12.0, rect.top() + 30.0), Align2::RIGHT_CENTER, trf("peak {0} {1}", &[&format_value(peak), tr(metric.unit())]), widgets::small(), c.outline);
         let plot = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 40.0), pos2(rect.right() - 12.0, rect.bottom() - 10.0));
         painter.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0, c.outline_variant));
         let top = if metric == Metric::Cpu { peak.max(10.0).min(100.0).max(peak) } else { (peak * 1.15).max(1e-9) };
@@ -467,7 +468,7 @@ impl App {
             return;
         };
         let env = self.env.clone();
-        self.profiler.stacks = Some("Reading the stacks…".into());
+        self.profiler.stacks = Some(tr("Reading the stacks…").into());
         self.spawn(move |tx, ctx| {
             let result = profiler::thread_stacks(&env, &exe, pid);
             send(tx, ctx, move |app| app.profiler.stacks = Some(result.unwrap_or_else(|e| e)));
@@ -483,19 +484,19 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.0;
             match self.profiler.recording.clone() {
                 Some((started, stop)) => {
-                    if widgets::button(ui, th, widgets::Btn::Danger, Some(icons::STOP), "Stop").on_hover_text(if cfg!(windows) { "Stop now (the recording is lost on Windows)" } else { "Stop now and keep what was recorded" }).clicked() {
+                    if widgets::button(ui, th, widgets::Btn::Danger, Some(icons::STOP), "Stop").on_hover_text(tr(if cfg!(windows) { "Stop now (the recording is lost on Windows)" } else { "Stop now and keep what was recorded" })).clicked() {
                         stop.store(true, Ordering::Relaxed);
                     }
                     let elapsed = started.elapsed().as_secs_f32();
                     let fraction = (elapsed / self.profiler.seconds as f32).min(1.0);
                     widgets::progress(ui, th, Some(fraction), 140.0);
-                    let text = if fraction >= 1.0 { "Converting the trace…".to_string() } else { format!("Recording… {:.0} / {} s", elapsed, self.profiler.seconds) };
+                    let text = if fraction >= 1.0 { tr("Converting the trace…").to_string() } else { trf("Recording… {0} / {1} s", &[&format!("{elapsed:.0}"), &self.profiler.seconds.to_string()]) };
                     widgets::text(ui, text, widgets::small(), c.primary);
                     ui.ctx().request_repaint_after_secs(0.25);
                 }
                 None => {
                     ui.add_enabled_ui(self.profiler.pid.is_some(), |ui| {
-                        if widgets::button(ui, th, widgets::Btn::Filled, Some(icons::FIBER_MANUAL_RECORD), "Record").on_hover_text("Sample the stacks of the selected process").clicked() {
+                        if widgets::button(ui, th, widgets::Btn::Filled, Some(icons::FIBER_MANUAL_RECORD), "Record").on_hover_text(tr("Sample the stacks of the selected process")).clicked() {
                             self.record_cpu(exe.clone());
                         }
                     });
@@ -508,7 +509,7 @@ impl App {
             }
             ui.add_space(8.0);
             let mut cpu_only = self.profiler.cpu_only;
-            if ui.checkbox(&mut cpu_only, egui::RichText::new("CPU time only").font(widgets::small())).on_hover_text("Leave out the time threads spend waiting").changed() {
+            if ui.checkbox(&mut cpu_only, egui::RichText::new(tr("CPU time only")).font(widgets::small())).on_hover_text(tr("Leave out the time threads spend waiting")).changed() {
                 self.profiler.cpu_only = cpu_only;
                 reopen = true;
             }
@@ -564,7 +565,7 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
-                widgets::text(ui, format!("{} measured on {} thread(s)", format_ms(profile.total_ms), profile.threads), widgets::small(), c.outline);
+                widgets::text(ui, trf("{0} measured on {1} thread(s)", &[&format_ms(profile.total_ms), &profile.threads.to_string()]), widgets::small(), c.outline);
             });
         });
         match self.profiler.cpu_view {
@@ -582,7 +583,7 @@ impl App {
         let columns = [12.0, width - 420.0, width - 300.0, width - 220.0, width - 140.0, width - 70.0];
         let (header, _) = ui.allocate_exact_size(vec2(width, widgets::dense(20.0)), Sense::hover());
         for (x, label) in columns.iter().zip(["Method", "Module", "Self", "Self %", "Total", "Total %"]) {
-            ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, label, widgets::label_small(), c.on_surface_variant);
+            ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, tr(label), widgets::label_small(), c.on_surface_variant);
         }
         let total = profile.total_ms.max(1e-9);
         egui::ScrollArea::vertical().id_salt("profiler-hot").auto_shrink([false, false]).show_rows(ui, widgets::dense(22.0), rows.len(), |ui, range| {
@@ -641,7 +642,7 @@ impl App {
                 }
                 let share = row.node.total_ms / total;
                 let label = format!("{:.1}%  {}", share * 100.0, profile.frames[row.node.frame.unwrap_or(0)]);
-                let self_text = if row.node.self_ms > 0.0 { format!("  ·  self {}", format_ms(row.node.self_ms)) } else { String::new() };
+                let self_text = if row.node.self_ms > 0.0 { format!("  ·  {}", trf("self {0}", &[&format_ms(row.node.self_ms)])) } else { String::new() };
                 let color = if share >= 0.2 { c.error } else if share >= 0.05 { c.warning } else { c.on_surface };
                 widgets::paint_text_clipped(ui, pos2(x + 18.0, mid), (rect.right() - x - 30.0).max(40.0), &format!("{label}{self_text}"), widgets::mono(12.0), color);
                 if response.clicked() && !row.node.children.is_empty() {
@@ -719,7 +720,7 @@ impl App {
             if let Some(report) = &self.profiler.heap {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(12.0);
-                    widgets::text(ui, format!("{} in {} objects", super::httpclient::format_size(report.total_bytes as usize), report.total_objects), widgets::small(), c.outline);
+                    widgets::text(ui, trf("{0} in {1} objects", &[&super::httpclient::format_size(report.total_bytes as usize), &report.total_objects.to_string()]), widgets::small(), c.outline);
                 });
             }
         });
@@ -753,7 +754,7 @@ impl App {
             let active = sort == Some(self.profiler.heap_sort);
             let galley_rect = Rect::from_min_size(pos2(header.left() + x, header.top()), vec2(80.0, header.height()));
             let hit = ui.interact(galley_rect, ui.scope_id().with(("heap-sort", index)), Sense::click());
-            let text_rect = ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, label, widgets::label_small(), if active { c.primary } else { c.on_surface_variant });
+            let text_rect = ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, tr(label), widgets::label_small(), if active { c.primary } else { c.on_surface_variant });
             if active {
                 // Sorted by this column, largest first.
                 let (left, mid) = (text_rect.right() + 4.0, header.center().y);
@@ -795,7 +796,7 @@ impl App {
                 self.profiler.counters_error = None;
                 self.profiler.tab = ProfilerTab::Counters;
             }
-            Err(error) => self.error(format!("{} could not be read: {error}", file.display())),
+            Err(error) => self.error(trf("{0} could not be read: {1}", &[&file.display().to_string(), &error.to_string()])),
         }
     }
 
@@ -830,7 +831,7 @@ impl App {
                     SnapshotKind::Counters => (icons::SEGMENT, "Counters"),
                 };
                 ui.painter().text(pos2(rect.left() + 18.0, mid), Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), c.on_surface_variant);
-                ui.painter().text(pos2(rect.left() + 36.0, mid), Align2::LEFT_CENTER, kind, widgets::label(), c.on_surface);
+                ui.painter().text(pos2(rect.left() + 36.0, mid), Align2::LEFT_CENTER, tr(kind), widgets::label(), c.on_surface);
                 ui.painter().text(pos2(rect.left() + 110.0, mid), Align2::LEFT_CENTER, &snapshot.label, widgets::body(), c.on_surface_variant);
                 let size = std::fs::metadata(&snapshot.path).map(|m| m.len()).unwrap_or(0);
                 ui.painter().text(pos2(rect.right() - 60.0, mid), Align2::RIGHT_CENTER, super::httpclient::format_size(size as usize), widgets::small(), c.outline);
@@ -839,7 +840,7 @@ impl App {
                 if response.hovered() || hit.hovered() {
                     ui.painter().text(delete_rect.center(), Align2::CENTER_CENTER, icons::DELETE, widgets::icon_font(16.0), if hit.hovered() { c.error } else { c.on_surface_variant });
                 }
-                if hit.on_hover_text("Delete").clicked() {
+                if hit.on_hover_text(tr("Delete")).clicked() {
                     delete = Some(snapshot.path.clone());
                 } else if response.clicked() {
                     open = Some(snapshot.clone());
@@ -880,7 +881,7 @@ impl App {
             let label = match self.profiler.pid {
                 Some(pid) => {
                     let alive = self.profiler.processes.iter().any(|p| p.pid == pid);
-                    format!("{} ({pid}){}", self.profiler.process_name, if alive { "" } else { " — exited" })
+                    if alive { format!("{} ({pid})", self.profiler.process_name) } else { trf("{0} ({1}) — exited", &[&self.profiler.process_name, &pid.to_string()]) }
                 }
                 None => "Choose a .NET process".to_string(),
             };
@@ -902,7 +903,7 @@ impl App {
             if self.profiler.waiting_for.is_some() {
                 ui.spinner();
                 widgets::text(ui, "Waiting for the startup project's process…", widgets::small(), c.primary);
-            } else if widgets::button(ui, &th, widgets::Btn::Text, Some(icons::ROCKET_LAUNCH), "Profile startup project").on_hover_text("Run the selected run configuration and select its process").clicked() {
+            } else if widgets::button(ui, &th, widgets::Btn::Text, Some(icons::ROCKET_LAUNCH), "Profile startup project").on_hover_text(tr("Run the selected run configuration and select its process")).clicked() {
                 startup = true;
             }
             ui.add_space(12.0);
@@ -945,7 +946,7 @@ impl App {
                 widgets::icon(ui, if installed { icons::CHECK_CIRCLE } else { icons::RADIO_BUTTON_UNCHECKED }, 17.0, if installed { c.success } else { c.outline });
                 ui.vertical(|ui| {
                     widgets::text(ui, tool.package(), widgets::label(), c.on_surface);
-                    ui.add(egui::Label::new(egui::RichText::new(tool.description()).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(tr(tool.description())).font(widgets::small()).color(c.on_surface_variant)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(12.0);
@@ -994,7 +995,7 @@ impl Flame<'_> {
                     self.painter.with_clip_rect(bar.intersect(self.painter.clip_rect())).galley(pos2(bar.left() + 4.0, bar.center().y - galley.size().y / 2.0), galley, self.text);
                 }
                 if self.pointer.is_some_and(|p| bar.contains(p)) {
-                    self.tip = Some(format!("{frame}\n{:.1}% total  ·  {} self", child.total_ms / self.total * 100.0, format_ms(child.self_ms)));
+                    self.tip = Some(format!("{frame}\n{}", trf("{0}% total  ·  {1} self", &[&format!("{:.1}", child.total_ms / self.total * 100.0), &format_ms(child.self_ms)])));
                 }
                 self.draw(child, child_x, y + self.row, child_width, depth + 1);
             }
@@ -1011,7 +1012,7 @@ fn flame_graph(ui: &mut Ui, th: &Theme, profile: &CpuProfile) {
     let row = widgets::dense(20.0);
     let total = profile.tree.total_ms.max(1e-9);
     painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), row - 1.0)), 2.0, c.surface_container_highest);
-    painter.text(pos2(rect.left() + 6.0, rect.top() + row / 2.0), Align2::LEFT_CENTER, format!("all  ·  {}", format_ms(total)), widgets::small(), c.on_surface);
+    painter.text(pos2(rect.left() + 6.0, rect.top() + row / 2.0), Align2::LEFT_CENTER, trf("all  ·  {0}", &[&format_ms(total)]), widgets::small(), c.on_surface);
     let mut flame = Flame { painter: &painter, row, total, bottom: rect.bottom(), pointer: response.hover_pos(), tip: None, palette: [c.error, c.warning, c.tertiary, c.primary, c.secondary], profile, text: c.on_surface };
     flame.draw(&profile.tree, rect.left(), rect.top() + row, rect.width(), 0);
     if let Some(text) = flame.tip.take() {

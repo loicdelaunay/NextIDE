@@ -7,6 +7,7 @@ use super::app::{App, Msg, Tool};
 use super::icons;
 use super::theme::Theme;
 use super::widgets;
+use crate::core::i18n::{tr, trf};
 use crate::core::process::CancelToken;
 use crate::core::unittest::{self, Event, Outcome, RunPlan, TestCase, TestResult};
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Ui, pos2, vec2};
@@ -407,7 +408,7 @@ impl App {
             if let Some(result) = self.tests.results.get_mut(&id) {
                 if result.outcome == Outcome::Running {
                     *result = TestResult::new(Outcome::NotRun);
-                    result.message = if cancelled { "The run was stopped.".into() } else { "No result: the project may not have built, see the output.".into() };
+                    result.message = if cancelled { tr("The run was stopped.").into() } else { tr("No result: the project may not have built, see the output.").into() };
                 }
             }
         }
@@ -546,7 +547,7 @@ impl App {
             let key = format!("g|{label}");
             let expanded = !self.tests.collapsed.contains(&key) || !filter.is_empty();
             let ids: Vec<String> = inside.iter().map(|(_, c)| c.id.clone()).collect();
-            rows.push(Row { key: key.clone(), depth: 0, label: format!("{label}  ·  {}", inside.len()), case: None, outcome: combine(ids.iter().map(|id| outcome(id))), duration: sum_durations(results, &ids), ids, expandable: true, expanded });
+            rows.push(Row { key: key.clone(), depth: 0, label: format!("{}  ·  {}", tr(label), inside.len()), case: None, outcome: combine(ids.iter().map(|id| outcome(id))), duration: sum_durations(results, &ids), ids, expandable: true, expanded });
             if !expanded {
                 continue;
             }
@@ -559,11 +560,11 @@ impl App {
 
     /// "Export the results": a JUnit XML file of the last results, for CI tools and reports.
     fn export_test_results(&mut self) {
-        let Some(path) = rfd::FileDialog::new().set_title("Export the test results").set_file_name("test-results.xml").add_filter("JUnit XML", &["xml"]).save_file() else { return };
+        let Some(path) = rfd::FileDialog::new().set_title(tr("Export the test results")).set_file_name("test-results.xml").add_filter("JUnit XML", &["xml"]).save_file() else { return };
         let xml = junit_xml(&self.tests.cases, &self.tests.results);
         match std::fs::write(&path, xml) {
-            Ok(()) => self.toast(format!("Results written to {}.", path.display()), None),
-            Err(error) => self.error(format!("{} could not be written: {error}", path.display())),
+            Ok(()) => self.toast(trf("Results written to {0}.", &[&path.display().to_string()]), None),
+            Err(error) => self.error(trf("{0} could not be written: {1}", &[&path.display().to_string(), &error.to_string()])),
         }
     }
 
@@ -588,7 +589,7 @@ impl App {
             let expanded = !self.tests.collapsed.contains(&key) || !filter.is_empty();
             let ids: Vec<String> = inside.iter().map(|(_, c)| c.id.clone()).collect();
             // Go: the package at the root of the module.
-            let label = if group == "." { "(root package)".to_string() } else { group.clone() };
+            let label = if group == "." { tr("(root package)").to_string() } else { group.clone() };
             rows.push(Row { key: key.clone(), depth, label, case: None, outcome: combine(ids.iter().map(|id| outcome(id))), duration: sum_durations(&self.tests.results, &ids), ids, expandable: true, expanded });
             if expanded {
                 self.group_rows(rows, &key, depth + 1, &inside, filter, outcome);
@@ -656,8 +657,8 @@ impl App {
             }
             // Grouping, "Run tests on save", export.
             let on_save = self.tests.continuous;
-            let response = widgets::chip(ui, &th, Some(icons::SYNC), &format!("On save: {}", if on_save == Continuous::Off { "off" } else if on_save == Continuous::All { "all" } else { "affected" }), on_save != Continuous::Off)
-                .on_hover_text("Run tests on save (continuous testing), group the tree, export the results");
+            let response = widgets::chip(ui, &th, Some(icons::SYNC), if on_save == Continuous::Off { "On save: off" } else if on_save == Continuous::All { "On save: all" } else { "On save: affected" }, on_save != Continuous::Off)
+                .on_hover_text(tr("Run tests on save (continuous testing), group the tree, export the results"));
             egui::Popup::menu(&response).show(|ui| {
                 ui.set_min_width(240.0);
                 widgets::section(ui, &th, "Run tests on save");
@@ -761,7 +762,7 @@ impl App {
                         let hit = ui.interact(button, ui.scope_id().with(("run-row", &row.key)), Sense::click());
                         let color = if hit.hovered() { c.success } else { c.on_surface_variant };
                         ui.painter().text(button.center(), Align2::CENTER_CENTER, icons::PLAY_ARROW, widgets::icon_font(18.0), color);
-                        if hit.on_hover_text("Run").clicked() {
+                        if hit.on_hover_text(tr("Run")).clicked() {
                             action = Some(TreeAction::Run(row.ids.clone()));
                         }
                         right -= 24.0;
@@ -838,18 +839,25 @@ impl App {
         let count = |o: Outcome| results.values().filter(|r| r.outcome == o).count();
         if self.tests.running.is_some() {
             let done = results.len().saturating_sub(self.tests.pending.len());
-            widgets::text(ui, format!("Running… {done} / {}", results.len()), widgets::small(), c.primary);
+            widgets::text(ui, trf("Running… {0} / {1}", &[&done.to_string(), &results.len().to_string()]), widgets::small(), c.primary);
             return;
         }
         let Some(summary) = &self.tests.summary else {
-            widgets::text(ui, format!("{} test(s)", self.tests.cases.len()), widgets::small(), c.outline);
+            widgets::text(ui, trf("{0} test(s)", &[&self.tests.cases.len().to_string()]), widgets::small(), c.outline);
             return;
         };
         widgets::text(ui, format_duration(summary.seconds), widgets::small(), c.outline);
         for (outcome, value) in [(Outcome::NotRun, count(Outcome::NotRun)), (Outcome::Skipped, count(Outcome::Skipped)), (Outcome::Failed, count(Outcome::Failed)), (Outcome::Passed, count(Outcome::Passed))] {
             if value > 0 {
                 ui.add_space(8.0);
-                widgets::text(ui, format!("{value} {}", outcome.label().to_lowercase()), widgets::small(), outcome_color(th, outcome));
+                let text = match outcome {
+                    Outcome::NotRun => trf("{0} not run", &[&value.to_string()]),
+                    Outcome::Skipped => trf("{0} skipped", &[&value.to_string()]),
+                    Outcome::Failed => trf("{0} failed", &[&value.to_string()]),
+                    Outcome::Passed => trf("{0} passed", &[&value.to_string()]),
+                    Outcome::Running => format!("{value} {}", outcome.label().to_lowercase()),
+                };
+                widgets::text(ui, text, widgets::small(), outcome_color(th, outcome));
                 widgets::icon(ui, outcome_glyph(outcome), 14.0, outcome_color(th, outcome));
             }
         }
@@ -1074,8 +1082,8 @@ impl App {
                 None => (icons::SYNC, "Continuous: on".to_string(), c.on_surface_variant),
                 Some(status) if status.error.is_some() => (icons::ERROR, "Continuous: failed to run".to_string(), c.error),
                 Some(status) if status.cancelled => (icons::BLOCK, "Continuous: stopped".to_string(), c.on_surface_variant),
-                Some(status) if status.failed > 0 => (icons::CANCEL, format!("Continuous: {} passed, {} failed", status.passed, status.failed), c.error),
-                Some(status) => (icons::CHECK_CIRCLE, format!("Continuous: {} passed", status.passed), c.success),
+                Some(status) if status.failed > 0 => (icons::CANCEL, trf("Continuous: {0} passed, {1} failed", &[&status.passed.to_string(), &status.failed.to_string()]), c.error),
+                Some(status) => (icons::CHECK_CIRCLE, trf("Continuous: {0} passed", &[&status.passed.to_string()]), c.success),
             }
         };
         let response = ui
@@ -1085,7 +1093,7 @@ impl App {
             })
             .response
             .interact(Sense::click());
-        let tip = format!("Run tests on save: {}. Click to open the Tests window.", self.tests.continuous.label().to_lowercase());
+        let tip = trf("Run tests on save: {0}. Click to open the Tests window.", &[&tr(self.tests.continuous.label()).to_lowercase()]);
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
             self.show_tool(Tool::Tests);
         }

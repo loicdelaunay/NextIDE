@@ -16,6 +16,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::gitbridge::{self, Done, Snapshot, Spans};
+use crate::core::i18n::{tr, trf};
 use crate::git::ops::ResetMode;
 use crate::git::{BlameLine, CommitDetails, Graph, HistoryEntry, RefKind, RefLabel};
 use egui::epaint::CubicBezierShape;
@@ -220,7 +221,7 @@ impl App {
                         }
                         app.git.history.details.insert(oid, details);
                     }
-                    Err(error) => app.git_log(format!("Cannot read commit {}: {error}", gitbridge::short(oid)), true),
+                    Err(error) => app.git_log(trf("Cannot read commit {0}: {1}", &[&gitbridge::short(oid), &error]), true),
                 }
             });
         });
@@ -406,7 +407,7 @@ impl App {
             // More history.
             if range.end > rows.len() {
                 let (rect, response) = widgets::row(ui, th, "git-log-more", 26.0, false);
-                widgets::paint_text_clipped(ui, pos2(rect.left() + 16.0, rect.center().y), rect.width() - 24.0, "Load more commits…", widgets::label(), c.primary);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + 16.0, rect.center().y), rect.width() - 24.0, tr("Load more commits…"), widgets::label(), c.primary);
                 if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     acts.push(Box::new(|app: &mut App| {
                         app.git.history.more += 1;
@@ -435,21 +436,21 @@ impl App {
                 acts.push(Box::new(move |app: &mut App| app.git.dialog = Some(GitDialog::NewTag { at: oid, name: String::new(), message: String::new(), push: false })));
             }
             ui.separator();
-            if widgets::menu_item(ui, th, icons::FILE_COPY, &format!("Cherry-pick into {current}"), "", !busy && !is_head && snap.info.head_branch.is_some()) {
+            if widgets::menu_item(ui, th, icons::FILE_COPY, &trf("Cherry-pick into {0}", &[&current]), "", !busy && !is_head && snap.info.head_branch.is_some()) {
                 acts.push(Box::new(move |app: &mut App| {
-                    app.git_op(format!("Cherry-pick {short}"), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::cherry_pick(repo, oid, None, true)?, &format!("Cherry-pick {short}"))));
+                    app.git_op(trf("Cherry-pick {0}", &[&short]), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::cherry_pick(repo, oid, None, true)?, &format!("Cherry-pick {short}"))));
                 }));
             }
             let short = gitbridge::short(oid);
             if widgets::menu_item(ui, th, icons::UNDO, "Revert (a new commit undoing it)", "", !busy && snap.info.head_branch.is_some()) {
                 let short = short.clone();
                 acts.push(Box::new(move |app: &mut App| {
-                    app.git_op(format!("Revert {short}"), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::revert(repo, oid, None, true)?, &format!("Revert {short}"))));
+                    app.git_op(trf("Revert {0}", &[&short]), move |repo, _| Ok(gitbridge::outcome(crate::git::ops::revert(repo, oid, None, true)?, &format!("Revert {short}"))));
                 }));
             }
             if !is_head {
                 let reset_icon = egui::RichText::new(icons::RESTART_ALT).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
-                ui.menu_button((reset_icon, egui::RichText::new(format!("Reset {current} to here")).font(widgets::body())), |ui| {
+                ui.menu_button((reset_icon, egui::RichText::new(trf("Reset {0} to here", &[&current])).font(widgets::body())), |ui| {
                     ui.set_min_width(300.0);
                     for (mode, text) in [
                         (ResetMode::Soft, "Soft: keep every change, staged"),
@@ -474,15 +475,15 @@ impl App {
     }
 
     pub(super) fn git_reset(&mut self, oid: Oid, mode: ResetMode, short: &str, current: &str) {
-        let label = format!("Reset {current} to {short}");
+        let label = trf("Reset {0} to {1}", &[current, short]);
         let run = move |app: &mut App| {
             app.git_op(label, move |repo, _| {
                 crate::git::ops::reset(repo, oid, mode)?;
-                Ok(Done::msg(format!("Reset to {} ({mode:?})", gitbridge::short(oid))))
+                Ok(Done::msg(trf("Reset to {0} ({1})", &[&gitbridge::short(oid), &format!("{mode:?}")])))
             });
         };
         if mode == ResetMode::Hard {
-            let text = format!("{current} moves to {short} and every uncommitted change is lost (staged and unstaged). Commits after {short} stay reachable from the reflog for a while.");
+            let text = trf("{0} moves to {1} and every uncommitted change is lost (staged and unstaged). Commits after {1} stay reachable from the reflog for a while.", &[current, short]);
             self.git.dialog = Some(GitDialog::confirm("Hard reset?", &text, "Reset", run));
         } else {
             run(self);
@@ -513,7 +514,7 @@ impl App {
             let line = |ui: &mut Ui, label: &str, value: String| {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(70.0, 16.0), Sense::hover());
-                    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, widgets::small(), c.outline);
+                    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, tr(label), widgets::small(), c.outline);
                     ui.add(egui::Label::new(egui::RichText::new(value).font(widgets::small()).color(c.on_surface)).wrap());
                 });
             };
@@ -536,17 +537,17 @@ impl App {
             if !details.parents.is_empty() {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(70.0, 16.0), Sense::hover());
-                    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, if details.parents.len() > 1 { "Parents" } else { "Parent" }, widgets::small(), c.outline);
+                    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, tr(if details.parents.len() > 1 { "Parents" } else { "Parent" }), widgets::small(), c.outline);
                     for parent in &details.parents {
                         let p = *parent;
-                        if ui.add(egui::Button::new(egui::RichText::new(gitbridge::short(p)).font(widgets::mono(11.0)).color(c.primary)).frame(false)).on_hover_text("Select this commit").clicked() {
+                        if ui.add(egui::Button::new(egui::RichText::new(gitbridge::short(p)).font(widgets::mono(11.0)).color(c.primary)).frame(false)).on_hover_text(tr("Select this commit")).clicked() {
                             acts.push(Box::new(move |app: &mut App| app.git_select_commit(p)));
                         }
                     }
                 });
             }
             ui.add_space(6.0);
-            widgets::text(ui, format!("{} FILE(S) CHANGED", details.files.len()), widgets::label_small(), c.on_surface_variant);
+            widgets::text(ui, trf("{0} FILE(S) CHANGED", &[&details.files.len().to_string()]), widgets::label_small(), c.on_surface_variant);
             for file in &details.files {
                 let (rect, response) = widgets::row(ui, th, ("git-commit-file", oid, &file.path), 24.0, false);
                 let mid = rect.center().y;
@@ -592,7 +593,7 @@ impl App {
         let Some(root) = self.git.root.clone() else { return };
         let path = tab_path(&root, "history", relative);
         let tab = HistoryTab { root: root.clone(), path: relative.to_string(), entries: None, error: None, selected: None };
-        self.git_open_tab(path.clone(), format!("{} (history)", name_of(relative)), GitTab::History(Box::new(tab)));
+        self.git_open_tab(path.clone(), trf("{0} (history)", &[name_of(relative)]), GitTab::History(Box::new(tab)));
         let file = relative.to_string();
         self.spawn(move |tx, ctx| {
             let result = gitbridge::open(&root).and_then(|repo| crate::git::history::file_history(&repo, &file, 2000)).map_err(|e| format!("{e:#}"));
@@ -612,9 +613,9 @@ impl App {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 8, top: 6, bottom: 6 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 widgets::icon(ui, icons::HISTORY, 16.0, c.on_surface_variant);
-                widgets::text(ui, format!("History of {}", tab.path), widgets::label(), c.on_surface);
+                widgets::text(ui, trf("History of {0}", &[&tab.path]), widgets::label(), c.on_surface);
                 if let Some(entries) = &tab.entries {
-                    widgets::text(ui, format!("{} commit(s)", entries.len()), widgets::small(), c.outline);
+                    widgets::text(ui, trf("{0} commit(s)", &[&entries.len().to_string()]), widgets::small(), c.outline);
                 }
                 widgets::text(ui, "Click a commit to see what it changed in the file", widgets::small(), c.outline);
             });
@@ -681,7 +682,7 @@ impl App {
         // The lines of the last commit, so that each one has its commit (edits are not blamed).
         let head = self.git.snap.as_ref().and_then(|s| s.info.head_oid);
         let tab = BlameTab { root: root.clone(), path: relative.clone(), head, lines: None, spans: Arc::new(Vec::new()), error: None };
-        self.git_open_tab(path.clone(), format!("{} (blame)", name_of(&relative)), GitTab::Blame(Box::new(tab)));
+        self.git_open_tab(path.clone(), trf("{0} (blame)", &[name_of(&relative)]), GitTab::Blame(Box::new(tab)));
         self.spawn(move |tx, ctx| {
             let result = gitbridge::open(&root).and_then(|repo| crate::git::history::blame(&repo, &relative, head)).map_err(|e| format!("{e:#}"));
             let spans = match &result {
@@ -699,7 +700,7 @@ impl App {
                             tab.spans = Arc::new(spans);
                         }
                         Err(error) => {
-                            let plain = if error.contains("does not exist in the given tree") || error.contains("not found") { "This file is not committed yet: there is nothing to annotate.".to_string() } else { gitbridge::friendly_error(&error) };
+                            let plain = if error.contains("does not exist in the given tree") || error.contains("not found") { tr("This file is not committed yet: there is nothing to annotate.").to_string() } else { gitbridge::friendly_error(&error) };
                             tab.error = Some(plain);
                         }
                     }
@@ -713,8 +714,11 @@ impl App {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 8, top: 6, bottom: 6 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 widgets::icon(ui, icons::PERSON, 16.0, c.on_surface_variant);
-                let at = tab.head.map(|h| format!(" as of {}", gitbridge::short(h))).unwrap_or_default();
-                widgets::text(ui, format!("Blame of {}{at}", tab.path), widgets::label(), c.on_surface);
+                let title = match tab.head {
+                    Some(h) => trf("Blame of {0} as of {1}", &[&tab.path, &gitbridge::short(h)]),
+                    None => trf("Blame of {0}", &[&tab.path]),
+                };
+                widgets::text(ui, title, widgets::label(), c.on_surface);
                 widgets::text(ui, "Click an annotation to see that commit's change", widgets::small(), c.outline);
             });
         });
@@ -748,7 +752,7 @@ impl App {
                 ui.painter().rect_filled(Rect::from_min_size(band.min, vec2(3.0, row_h)), CornerRadius::ZERO, Theme::alpha(c.primary, 0.15 + 0.85 * age));
                 if line.first_in_hunk {
                     let response = ui.interact(band, ui.scope_id().with(("blame-hunk", i)), Sense::click());
-                    let text = if line.oid.is_zero() { "Not committed".to_string() } else { format!("{}  {}", date(line.time).get(..10).unwrap_or_default(), line.author) };
+                    let text = if line.oid.is_zero() { tr("Not committed").to_string() } else { format!("{}  {}", date(line.time).get(..10).unwrap_or_default(), line.author) };
                     widgets::paint_text_clipped(ui, pos2(band.left() + 10.0, mid), annotation_w - 70.0, &text, widgets::small(), if response.hovered() { c.primary } else { c.on_surface_variant });
                     if !line.oid.is_zero() {
                         ui.painter().text(pos2(band.right() - 8.0, mid), Align2::RIGHT_CENTER, gitbridge::short(line.oid), widgets::mono(11.0), c.outline);

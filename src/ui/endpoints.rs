@@ -9,6 +9,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::endpoints::{self, Endpoint, EndpointKind};
+use crate::core::i18n::{tr, trf};
 use egui::{Align, Align2, Color32, Layout, Rect, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -131,7 +132,7 @@ impl App {
             Some(line) => {
                 self.open_at(&target, line + 1, 0, 0);
                 if !send_it {
-                    self.toast(format!("The request is already in {}.", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), None);
+                    self.toast(trf("The request is already in {0}.", &[&target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]), None);
                 }
                 Some(line)
             }
@@ -140,7 +141,7 @@ impl App {
                     return;
                 }
                 if !send_it {
-                    self.toast(format!("Request added to {}: send it with its run icon or Ctrl+Enter.", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), None);
+                    self.toast(trf("Request added to {0}: send it with its run icon or Ctrl+Enter.", &[&target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]), None);
                 }
                 self.current_text(&target).and_then(|t| t.lines().enumerate().filter(|(_, l)| l.trim() == request_line).map(|(i, _)| i).last())
             }
@@ -189,7 +190,7 @@ impl App {
                 if self.endpoints.scanning > 0 {
                     ui.spinner();
                 } else {
-                    widgets::text(ui, format!("{} endpoint(s)", self.endpoints.list.len()), widgets::small(), c.outline);
+                    widgets::text(ui, trf("{0} endpoint(s)", &[&self.endpoints.list.len().to_string()]), widgets::small(), c.outline);
                 }
             });
         });
@@ -221,7 +222,7 @@ impl App {
         // Header.
         let (header, _) = ui.allocate_exact_size(vec2(width, widgets::dense(22.0)), Sense::hover());
         for (x, label) in columns.iter().zip(["Method", "Route", "Handler", "Project"]) {
-            ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, label, widgets::label_small(), c.on_surface_variant);
+            ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, tr(label), widgets::label_small(), c.on_surface_variant);
         }
         let names: std::collections::HashMap<PathBuf, String> = self.solution.as_ref().map(|s| s.projects.iter().map(|p| (p.path.clone(), p.name.clone())).collect()).unwrap_or_default();
         let mut action: Option<Action> = None;
@@ -258,7 +259,7 @@ impl App {
                         ui.painter().text(button.center(), Align2::CENTER_CENTER, glyph, widgets::icon_font(17.0), if send_it { c.success } else { c.primary });
                         // The row lies under the button: its click counts where the pointer is.
                         let pressed_here = response.clicked() && response.interact_pointer_pos().is_some_and(|p| button.contains(p));
-                        if hit.on_hover_text(tip).clicked() || pressed_here {
+                        if hit.on_hover_text(tr(tip)).clicked() || pressed_here {
                             on_button = Some(send_it);
                         }
                         right -= 26.0;

@@ -10,6 +10,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::coverage::{Counts, CoverageReport, LineHit, LineState};
+use crate::core::i18n::{tr, trf};
 use egui::{Align, Align2, Color32, Layout, Painter, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -97,10 +98,10 @@ pub fn paint_gutter(ui: &Ui, painter: &Painter, th: &Theme, doc: &super::editor:
         painter.rect_filled(rect, 1.0, state_color(th, state));
         if pointer.is_some_and(|p| rect.expand2(vec2(1.0, 0.0)).contains(p)) {
             let text = match (state, hit.branches) {
-                (LineState::Uncovered, _) => "Not covered by the tests".to_string(),
-                (LineState::Partial, Some((covered, total))) => format!("Partly covered: {covered} of {total} branches ({} hits)", hit.hits),
-                (_, Some((covered, total))) => format!("Covered: {} hits, {covered} of {total} branches", hit.hits),
-                _ => format!("Covered: {} hits", hit.hits),
+                (LineState::Uncovered, _) => tr("Not covered by the tests").to_string(),
+                (LineState::Partial, Some((covered, total))) => trf("Partly covered: {0} of {1} branches ({2} hits)", &[&covered.to_string(), &total.to_string(), &hit.hits.to_string()]),
+                (_, Some((covered, total))) => trf("Covered: {0} hits, {1} of {2} branches", &[&hit.hits.to_string(), &covered.to_string(), &total.to_string()]),
+                _ => trf("Covered: {0} hits", &[&hit.hits.to_string()]),
             };
             egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("coverage-tip"), egui::PopupAnchor::Pointer).gap(12.0).show(|ui| {
                 ui.label(egui::RichText::new(text).font(widgets::small()));
@@ -192,7 +193,7 @@ impl App {
                     app.toast("coverlet.collector added. Run with coverage again.", None);
                     app.reload_solution();
                 } else {
-                    app.error(format!("coverlet.collector could not be added: {}", errors.join("; ")));
+                    app.error(trf("coverlet.collector could not be added: {0}", &[&errors.join("; ")]));
                 }
             });
         });
@@ -210,8 +211,8 @@ impl App {
             return;
         }
         let percent = counts.line_percent();
-        let label = format!("Coverage {percent:.0}%");
-        if widgets::chip(ui, th, Some(icons::FACT_CHECK), &label, false).on_hover_text(format!("{} of {} lines, {} of {} branches. Open the Coverage window.", counts.lines_covered, counts.lines, counts.branches_covered, counts.branches)).clicked() {
+        let label = trf("Coverage {0}%", &[&format!("{percent:.0}")]);
+        if widgets::chip(ui, th, Some(icons::FACT_CHECK), &label, false).on_hover_text(trf("{0} of {1} lines, {2} of {3} branches. Open the Coverage window.", &[&counts.lines_covered.to_string(), &counts.lines.to_string(), &counts.branches_covered.to_string(), &counts.branches.to_string()])).clicked() {
             self.show_tool(super::app::Tool::Coverage);
         }
     }
@@ -251,7 +252,7 @@ impl App {
             for (namespace, counts) in namespaces {
                 let ns_key = format!("{key}|{namespace}");
                 let open = expanded(&ns_key);
-                rows.push(Row { key: ns_key.clone(), depth: 1, label: if namespace.is_empty() { "(global)".into() } else { namespace.clone() }, glyph: icons::DATA_OBJECT, counts, target: None, expandable: true, expanded: open });
+                rows.push(Row { key: ns_key.clone(), depth: 1, label: if namespace.is_empty() { tr("(global)").into() } else { namespace.clone() }, glyph: icons::DATA_OBJECT, counts, target: None, expandable: true, expanded: open });
                 if !open {
                     continue;
                 }
@@ -326,7 +327,12 @@ impl App {
                     });
                     widgets::text(
                         ui,
-                        format!("Lines {:.1}% ({}/{})  ·  Branches {:.1}% ({}/{}){}", counts.line_percent(), counts.lines_covered, counts.lines, counts.branch_percent(), counts.branches_covered, counts.branches, when.unwrap_or_default()),
+                        format!(
+                            "{}  ·  {}{}",
+                            trf("Lines {0}% ({1})", &[&format!("{:.1}", counts.line_percent()), &format!("{}/{}", counts.lines_covered, counts.lines)]),
+                            trf("Branches {0}% ({1})", &[&format!("{:.1}", counts.branch_percent()), &format!("{}/{}", counts.branches_covered, counts.branches)]),
+                            when.unwrap_or_default()
+                        ),
                         widgets::small(),
                         percent_color(&th, counts.line_percent()),
                     );
@@ -342,7 +348,7 @@ impl App {
                 widgets::card(ui, Theme::alpha(c.warning, 0.12), |ui| {
                     ui.horizontal(|ui| {
                         widgets::icon(ui, icons::WARNING, 18.0, c.warning);
-                        ui.add(egui::Label::new(egui::RichText::new(format!("No coverage from {}: the project does not reference coverlet.collector, which collects it.", names.join(", "))).font(widgets::small()).color(c.on_surface)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(trf("No coverage from {0}: the project does not reference coverlet.collector, which collects it.", &[&names.join(", ")])).font(widgets::small()).color(c.on_surface)).wrap());
                         ui.add_enabled_ui(!self.coverage.adding, |ui| {
                             if widgets::button(ui, &th, widgets::Btn::Tonal, Some(icons::ADD), "Add coverlet.collector").clicked() {
                                 add = true;
@@ -373,7 +379,7 @@ impl App {
         // Header.
         let (header, _) = ui.allocate_exact_size(vec2(width, widgets::dense(20.0)), Sense::hover());
         for (x, label) in [(12.0, "Element"), (bar_x, "Lines"), (bar_x + 170.0, "Branches"), (bar_x + 250.0, "Covered")] {
-            ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, label, widgets::label_small(), c.on_surface_variant);
+            ui.painter().text(pos2(header.left() + x, header.center().y), Align2::LEFT_CENTER, tr(label), widgets::label_small(), c.on_surface_variant);
         }
         egui::ScrollArea::vertical().id_salt("coverage-tree").auto_shrink([false, false]).show_rows(ui, widgets::dense(24.0), rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;

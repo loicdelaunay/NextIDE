@@ -11,6 +11,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
 use crate::core::dbserver::{self, Canceller, Connection, Engine, Found, ServerSchema, SslMode};
+use crate::core::i18n::{tr, trf};
 use crate::core::sqlite::QueryResult;
 use egui::{Align, Align2, CornerRadius, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -444,8 +445,11 @@ impl App {
             let state = &self.database.servers;
             let offset = state.offset;
             let shown = state.page.as_ref().and_then(|p| p.as_ref().ok()).map(|p| p.rows.len()).unwrap_or(0);
-            let range = if shown == 0 { "No rows".to_string() } else { format!("{}–{}", offset + 1, offset + shown) };
-            let of = state.count.map(|t| format!(" of {t}")).unwrap_or_default();
+            let range = if shown == 0 { tr("No rows").to_string() } else { format!("{}–{}", offset + 1, offset + shown) };
+            let range = match state.count {
+                Some(t) => trf("{0} of {1}", &[&range, &t.to_string()]),
+                None => range,
+            };
             ui.add_enabled_ui(offset > 0, |ui| {
                 if widgets::icon_button(ui, th, icons::FIRST_PAGE, "First page").clicked() {
                     page_to = Some(0);
@@ -454,7 +458,7 @@ impl App {
                     page_to = Some(offset.saturating_sub(PAGE));
                 }
             });
-            widgets::text(ui, format!("{range}{of}"), widgets::small(), c.on_surface_variant);
+            widgets::text(ui, range, widgets::small(), c.on_surface_variant);
             let more = state.page.as_ref().and_then(|p| p.as_ref().ok()).is_some_and(|p| p.truncated);
             let count = state.count;
             ui.add_enabled_ui(more, |ui| {
@@ -528,10 +532,10 @@ impl App {
     }
 
     fn export_csv(&mut self, result: &QueryResult) {
-        if let Some(path) = rfd::FileDialog::new().set_title("Export as CSV").add_filter("CSV", &["csv"]).set_file_name("results.csv").save_file() {
+        if let Some(path) = rfd::FileDialog::new().set_title(tr("Export as CSV")).add_filter("CSV", &["csv"]).set_file_name("results.csv").save_file() {
             match std::fs::write(&path, dbserver::to_csv(result)) {
-                Ok(()) => self.toast(format!("{} rows written to {}", result.rows.len(), path.display()), Some(crate::core::build::Severity::Info)),
-                Err(error) => self.error(format!("Could not write {}: {error}", path.display())),
+                Ok(()) => self.toast(trf("{0} rows written to {1}", &[&result.rows.len().to_string(), &path.display().to_string()]), Some(crate::core::build::Severity::Info)),
+                Err(error) => self.error(trf("Could not write {0}: {1}", &[&path.display().to_string(), &error.to_string()])),
             }
         }
     }
@@ -556,13 +560,13 @@ impl App {
             let running = state.running.is_some();
             if running {
                 widgets::progress(ui, th, None, 60.0);
-                if widgets::button(ui, th, Btn::Danger, Some(icons::STOP), "Cancel").on_hover_text("Cancel the running statement (pg_cancel_backend)").clicked() {
+                if widgets::button(ui, th, Btn::Danger, Some(icons::STOP), "Cancel").on_hover_text(tr("Cancel the running statement (pg_cancel_backend)")).clicked() {
                     cancel = true;
                 }
-            } else if widgets::button(ui, th, Btn::Filled, Some(icons::PLAY_ARROW), "Run").on_hover_text("Run the statements (Ctrl+Enter)").clicked() {
+            } else if widgets::button(ui, th, Btn::Filled, Some(icons::PLAY_ARROW), "Run").on_hover_text(tr("Run the statements (Ctrl+Enter)")).clicked() {
                 run = true;
             }
-            widgets::text(ui, format!("At most {CONSOLE_LIMIT} rows per statement are read."), widgets::small(), c.outline);
+            widgets::text(ui, trf("At most {0} rows per statement are read.", &[&CONSOLE_LIMIT.to_string()]), widgets::small(), c.outline);
             if let Some(id) = chosen {
                 self.database.servers.console_connection = Some(id);
             }
@@ -580,7 +584,7 @@ impl App {
                 let edit = egui::TextEdit::multiline(&mut self.database.servers.console)
                     .id_salt("db-server-console")
                     .font(widgets::mono(th.editor_font_size))
-                    .hint_text("SELECT * FROM … ;   Ctrl+Enter runs")
+                    .hint_text(tr("SELECT * FROM … ;   Ctrl+Enter runs"))
                     .desired_width(f32::INFINITY)
                     .desired_rows(5)
                     .frame(egui::Frame::NONE)
@@ -610,7 +614,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     if results.len() > 1 {
                         for (index, result) in results.iter().enumerate() {
-                            let label = if result.columns.is_empty() { format!("{} · {} changed", index + 1, result.changes) } else { format!("{} · {} rows", index + 1, result.rows.len()) };
+                            let label = if result.columns.is_empty() { trf("{0} · {1} changed", &[&(index + 1).to_string(), &result.changes.to_string()]) } else { trf("{0} · {1} rows", &[&(index + 1).to_string(), &result.rows.len().to_string()]) };
                             if widgets::chip(ui, th, None, &label, self.database.servers.result_index == index).on_hover_text(&result.sql).clicked() {
                                 self.database.servers.result_index = index;
                                 self.database.servers.cell = None;
@@ -659,7 +663,7 @@ impl App {
                 tech::dialog_title(ui, th, icons::DNS, if dialog.editing { "Edit connection" } else { "New connection" });
                 let x = &mut dialog.connection;
                 let width = 110.0;
-                tech::field(ui, th, "Engine", width, |ui| {
+                tech::field(ui, th, tr("Engine"), width, |ui| {
                     egui::ComboBox::from_id_salt("db-engine").width(200.0).selected_text(x.engine.label()).show_ui(ui, |ui| {
                         for engine in Engine::ALL {
                             if ui.selectable_label(x.engine == engine, engine.label()).clicked() {
@@ -669,26 +673,26 @@ impl App {
                     });
                     widgets::text(ui, "MySQL and SQL Server are not supported yet", widgets::small(), c.outline);
                 });
-                tech::field(ui, th, "Name", width, |ui| {
+                tech::field(ui, th, tr("Name"), width, |ui| {
                     widgets::text_field(ui, th, &mut x.name, "Optional, e.g. Shop (dev)", None, 360.0, false);
                 });
-                tech::field(ui, th, "Host", width, |ui| {
+                tech::field(ui, th, tr("Host"), width, |ui| {
                     widgets::text_field(ui, th, &mut x.host, "localhost", None, 260.0, false);
                     let mut port = x.port.to_string();
                     if widgets::text_field(ui, th, &mut port, "5432", None, 90.0, false).changed() {
                         x.port = port.trim().parse().unwrap_or(x.port);
                     }
                 });
-                tech::field(ui, th, "Database", width, |ui| {
+                tech::field(ui, th, tr("Database"), width, |ui| {
                     widgets::text_field(ui, th, &mut x.database, "postgres", None, 360.0, false);
                 });
-                tech::field(ui, th, "User", width, |ui| {
+                tech::field(ui, th, tr("User"), width, |ui| {
                     widgets::text_field(ui, th, &mut x.user, "postgres", None, 360.0, false);
                 });
-                tech::field(ui, th, "Password", width, |ui| {
+                tech::field(ui, th, tr("Password"), width, |ui| {
                     widgets::secret_field(ui, th, &mut x.password, "Kept for this session only");
                 });
-                tech::field(ui, th, "SSL mode", width, |ui| {
+                tech::field(ui, th, tr("SSL mode"), width, |ui| {
                     egui::ComboBox::from_id_salt("db-ssl").width(200.0).selected_text(x.ssl.label()).show_ui(ui, |ui| {
                         for mode in SslMode::ALL {
                             if ui.selectable_label(x.ssl == mode, mode.label()).clicked() {
@@ -758,7 +762,7 @@ impl App {
             let keep = tech::modal(ui, th, "db-appsettings", 600.0, |ui| {
                 tech::dialog_title(ui, th, icons::MANAGE_SEARCH, "Connection strings of appsettings*.json");
                 if found.is_empty() {
-                    tech::paragraph(ui, th, "No ConnectionStrings section was found in the appsettings*.json files of the solution.");
+                    tech::paragraph(ui, th, tr("No ConnectionStrings section was found in the appsettings*.json files of the solution."));
                 }
                 let root = self.solution.as_ref().map(|s| s.root.clone()).unwrap_or_default();
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -772,7 +776,7 @@ impl App {
                                 let detail = match what {
                                     Found::Server(x) => format!("PostgreSQL {}@{}:{}/{}", x.user, x.host, x.port, x.database),
                                     Found::Sqlite(path) => format!("SQLite {}", path.display()),
-                                    Found::Unsupported(kind) => format!("{kind}: not supported"),
+                                    Found::Unsupported(kind) => trf("{0}: not supported", &[kind]),
                                 };
                                 widgets::text(ui, format!("{name}  —  {}", file.strip_prefix(&root).unwrap_or(file).display()), widgets::label(), c.on_surface);
                                 widgets::text(ui, detail, widgets::small(), if supported { c.on_surface_variant } else { c.outline });
@@ -802,7 +806,7 @@ impl App {
                                 if path.is_file() {
                                     self.open_database(&path);
                                 } else {
-                                    self.toast(format!("{} does not exist yet.", path.display()), None);
+                                    self.toast(trf("{0} does not exist yet.", &[&path.display().to_string()]), None);
                                 }
                             }
                             Found::Unsupported(_) => {}
@@ -828,7 +832,7 @@ fn server_schema_view(ui: &mut Ui, th: &Theme, schema: &ServerSchema, table: &db
         ui.painter().rect_filled(rect, CornerRadius::same(6), c.surface_container_high);
         let mut x = rect.left() + 8.0;
         for (title, w) in header.iter().zip(widths) {
-            ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, *title, widgets::label_small(), c.on_surface_variant);
+            ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, tr(title), widgets::label_small(), c.on_surface_variant);
             x += width * w;
         }
         for column in &table.columns {
@@ -863,6 +867,6 @@ fn server_schema_view(ui: &mut Ui, th: &Theme, schema: &ServerSchema, table: &db
             });
         }
         ui.add_space(6.0);
-        widgets::text(ui, format!("PostgreSQL {} · {}", schema.version, if table.view { "view" } else { "table" }), widgets::small(), c.outline);
+        widgets::text(ui, format!("PostgreSQL {} · {}", schema.version, tr(if table.view { "view" } else { "table" })), widgets::small(), c.outline);
     });
 }

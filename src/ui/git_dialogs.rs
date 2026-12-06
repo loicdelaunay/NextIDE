@@ -8,6 +8,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::gitbridge::{self, Done};
+use crate::core::i18n::{tr, trf};
 use crate::git::remote::{AuthRequest, HostCredential};
 use egui::{Align, Id, Key, Layout, Ui};
 use git2::Oid;
@@ -59,7 +60,7 @@ fn title(ui: &mut Ui, th: &Theme, glyph: &str, text: &str) {
 }
 
 fn paragraph(ui: &mut Ui, th: &Theme, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::body()).color(th.c.on_surface_variant)).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(tr(text)).font(widgets::body()).color(th.c.on_surface_variant)).wrap());
 }
 
 fn label(ui: &mut Ui, th: &Theme, text: &str) {
@@ -109,7 +110,7 @@ fn input(ui: &mut Ui, th: &Theme, text: &mut String, hint: &str, password: bool,
     let edit = egui::TextEdit::singleline(text)
         .id(id)
         .password(password)
-        .hint_text(egui::RichText::new(hint).color(Theme::alpha(c.on_surface_variant, 0.7)))
+        .hint_text(egui::RichText::new(tr(hint)).color(Theme::alpha(c.on_surface_variant, 0.7)))
         .frame(egui::Frame::NONE)
         .text_color(c.on_surface)
         .font(widgets::body())
@@ -161,7 +162,7 @@ impl App {
                 }
                 GitDialog::ForcePush { remote, local, remote_branch } => {
                     title(ui, &th, icons::UPLOAD, "Push rejected");
-                    paragraph(ui, &th, &format!("{remote}/{remote_branch} has commits that {local} does not have (someone pushed, or you rewrote commits that were already pushed)."));
+                    paragraph(ui, &th, &trf("{0}/{1} has commits that {2} does not have (someone pushed, or you rewrote commits that were already pushed).", &[remote, remote_branch, local]));
                     paragraph(ui, &th, "Pull first to integrate them, or force the push. The force push is \"with lease\": it is cancelled if the remote branch moved since your last fetch.");
                     let mut out = None;
                     ui.add_space(6.0);
@@ -192,7 +193,7 @@ impl App {
                     }
                 }
                 GitDialog::CheckoutDirty { branch } => {
-                    title(ui, &th, icons::ACCOUNT_TREE, &format!("Checkout {branch}"));
+                    title(ui, &th, icons::ACCOUNT_TREE, &trf("Checkout {0}", &[branch]));
                     paragraph(ui, &th, "You have local changes. Git can stash them, switch, and apply them again on the branch (they stay in the stash if they conflict), or try to switch keeping them as they are (refused when the branch changes the same files).");
                     let mut out = None;
                     ui.add_space(6.0);
@@ -210,14 +211,14 @@ impl App {
                     if let Some(choice) = out {
                         if choice > 0 {
                             let (name, stash) = (branch.clone(), choice == 1);
-                            acts.push(Box::new(move |app: &mut App| app.git_op(format!("Checkout {name}"), move |repo, _| gitbridge::checkout(repo, &name, stash))));
+                            acts.push(Box::new(move |app: &mut App| app.git_op(trf("Checkout {0}", &[&name]), move |repo, _| gitbridge::checkout(repo, &name, stash))));
                         }
                         keep = false;
                     }
                 }
                 GitDialog::NewBranch { at, from, name, checkout } => {
                     title(ui, &th, icons::ADD, "New branch");
-                    label(ui, &th, &format!("From {from}"));
+                    label(ui, &th, &trf("From {0}", &[from]));
                     field(ui, &th, name, "Branch name (feature/my-change)", first);
                     check(ui, &th, checkout, "Check it out");
                     let valid = valid_branch(name) && at.is_some();
@@ -228,9 +229,9 @@ impl App {
                         Some(true) => {
                             let (name, at, checkout) = (name.trim().to_string(), at.unwrap_or(Oid::ZERO_SHA1), *checkout);
                             acts.push(Box::new(move |app: &mut App| {
-                                app.git_op(format!("New branch {name}"), move |repo, _| {
+                                app.git_op(trf("New branch {0}", &[&name]), move |repo, _| {
                                     crate::git::ops::create_branch(repo, &name, at, checkout)?;
-                                    Ok(Done::msg(if checkout { format!("Created and checked out {name}") } else { format!("Created branch {name}") }))
+                                    Ok(Done::msg(if checkout { trf("Created and checked out {0}", &[&name]) } else { trf("Created branch {0}", &[&name]) }))
                                 })
                             }));
                             keep = false;
@@ -240,16 +241,16 @@ impl App {
                     }
                 }
                 GitDialog::RenameBranch { old, new } => {
-                    title(ui, &th, icons::EDIT, &format!("Rename {old}"));
+                    title(ui, &th, icons::EDIT, &trf("Rename {0}", &[old]));
                     field(ui, &th, new, "New name", first);
                     let valid = valid_branch(new) && new.trim() != old;
                     match buttons(ui, &th, "Rename", valid, false) {
                         Some(true) => {
                             let (old, new) = (old.clone(), new.trim().to_string());
                             acts.push(Box::new(move |app: &mut App| {
-                                app.git_op("Rename branch", move |repo, _| {
+                                app.git_op(tr("Rename branch"), move |repo, _| {
                                     crate::git::ops::rename_branch(repo, &old, &new)?;
-                                    Ok(Done::msg(format!("Renamed {old} to {new}")))
+                                    Ok(Done::msg(trf("Renamed {0} to {1}", &[&old, &new])))
                                 })
                             }));
                             keep = false;
@@ -259,22 +260,22 @@ impl App {
                     }
                 }
                 GitDialog::DeleteBranch { name, upstream, delete_remote } => {
-                    title(ui, &th, icons::DELETE, &format!("Delete {name}"));
+                    title(ui, &th, icons::DELETE, &trf("Delete {0}", &[name]));
                     paragraph(ui, &th, "The branch is deleted even if it has commits merged nowhere else (they stay reachable from the reflog for a while).");
                     if let Some(up) = upstream.as_ref() {
-                        check(ui, &th, delete_remote, &format!("Also delete {up} on the remote"));
+                        check(ui, &th, delete_remote, &trf("Also delete {0} on the remote", &[up]));
                     }
                     match buttons(ui, &th, "Delete", true, true) {
                         Some(true) => {
                             let (name, remote) = (name.clone(), upstream.clone().filter(|_| *delete_remote));
                             let cfg = self.git_net();
                             acts.push(Box::new(move |app: &mut App| {
-                                app.git_op(format!("Delete {name}"), move |repo, progress| {
+                                app.git_op(trf("Delete {0}", &[&name]), move |repo, progress| {
                                     crate::git::ops::delete_branch(repo, &name)?;
                                     if let Some((remote, branch)) = remote.as_deref().and_then(|u| u.split_once('/')) {
                                         crate::git::remote::delete_remote_branch(repo, &cfg, remote, branch, progress)?;
                                     }
-                                    Ok(Done::msg(format!("Deleted branch {name}")))
+                                    Ok(Done::msg(trf("Deleted branch {0}", &[&name])))
                                 })
                             }));
                             keep = false;
@@ -284,13 +285,13 @@ impl App {
                     }
                 }
                 GitDialog::NewTag { at, name, message, push } => {
-                    title(ui, &th, icons::TAG, &format!("New tag on {}", gitbridge::short(*at)));
+                    title(ui, &th, icons::TAG, &trf("New tag on {0}", &[&gitbridge::short(*at)]));
                     field(ui, &th, name, "Tag name (v1.2.0)", first);
                     field(ui, &th, message, "Message (optional: an annotated tag)", false);
                     let remotes = self.git.snap.as_ref().map(|s| s.info.remotes.iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
                     let remote = remotes.iter().find(|r| *r == "origin").or(remotes.first()).cloned();
                     if let Some(remote) = &remote {
-                        check(ui, &th, push, &format!("Push it to {remote}"));
+                        check(ui, &th, push, &trf("Push it to {0}", &[remote]));
                     }
                     let valid = !name.trim().is_empty() && git2::Reference::is_valid_name(&format!("refs/tags/{}", name.trim()));
                     match buttons(ui, &th, "Create", valid, false) {
@@ -299,13 +300,13 @@ impl App {
                             let push_to = remote.filter(|_| *push);
                             let cfg = self.git_net();
                             acts.push(Box::new(move |app: &mut App| {
-                                app.git_op(format!("Tag {name}"), move |repo, progress| {
+                                app.git_op(trf("Tag {0}", &[&name]), move |repo, progress| {
                                     crate::git::ops::create_tag(repo, &name, at, Some(&message), None)?;
                                     if let Some(remote) = push_to {
                                         crate::git::remote::push_tag(repo, &cfg, &remote, &name, false, progress)?;
-                                        return Ok(Done::msg(format!("Created tag {name} and pushed it to {remote}")));
+                                        return Ok(Done::msg(trf("Created tag {0} and pushed it to {1}", &[&name, &remote])));
                                     }
-                                    Ok(Done::msg(format!("Created tag {name}")))
+                                    Ok(Done::msg(trf("Created tag {0}", &[&name])))
                                 })
                             }));
                             keep = false;
@@ -323,9 +324,9 @@ impl App {
                         Some(true) => {
                             let (message, untracked) = (message.trim().to_string(), *untracked);
                             acts.push(Box::new(move |app: &mut App| {
-                                app.git_op("Stash", move |repo, _| {
+                                app.git_op(tr("Stash"), move |repo, _| {
                                     let oid = crate::git::ops::stash_save(repo, &message, untracked, false, &[], None)?;
-                                    Ok(Done::msg(format!("Stashed your changes ({})", gitbridge::short(oid))))
+                                    Ok(Done::msg(trf("Stashed your changes ({0})", &[&gitbridge::short(oid)])))
                                 })
                             }));
                             keep = false;
@@ -347,13 +348,13 @@ impl App {
                             let root = self.git.root.clone();
                             acts.push(Box::new(move |app: &mut App| match gitbridge::set_identity(root.as_deref(), &name, &email, global) {
                                 Ok(()) => {
-                                    app.git_log(format!("Git identity set to {name} <{email}>{}", if global { " (global)" } else { "" }), false);
+                                    app.git_log(trf(if global { "Git identity set to {0} <{1}> (global)" } else { "Git identity set to {0} <{1}>" }, &[&name, &email]), false);
                                     app.git_refresh_soon(0.0);
                                     if then_commit {
                                         app.git_commit_with(false, false);
                                     }
                                 }
-                                Err(error) => app.error(format!("Could not save the identity: {error}")),
+                                Err(error) => app.error(trf("Could not save the identity: {0}", &[&error.to_string()])),
                             }));
                             keep = false;
                         }
@@ -362,7 +363,7 @@ impl App {
                     }
                 }
                 GitDialog::SetUpstream { branch, choices, selected } => {
-                    title(ui, &th, icons::CLOUD_SYNC, &format!("Upstream of {branch}"));
+                    title(ui, &th, icons::CLOUD_SYNC, &trf("Upstream of {0}", &[branch]));
                     paragraph(ui, &th, "The remote branch that pull and push use, and that ahead / behind counts compare with.");
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                         for choice in choices.iter() {
@@ -375,9 +376,9 @@ impl App {
                         Some(true) => {
                             let (branch, upstream) = (branch.clone(), selected.clone());
                             acts.push(Box::new(move |app: &mut App| {
-                                app.git_op("Set upstream", move |repo, _| {
+                                app.git_op(tr("Set upstream"), move |repo, _| {
                                     crate::git::ops::set_upstream(repo, &branch, Some(&upstream))?;
-                                    Ok(Done::msg(format!("{branch} now tracks {upstream}")))
+                                    Ok(Done::msg(trf("{0} now tracks {1}", &[&branch, &upstream])))
                                 })
                             }));
                             keep = false;
@@ -412,7 +413,7 @@ impl App {
             match &prompt.request {
                 AuthRequest::UserPass { url, .. } => {
                     title(ui, &th, icons::KEY, "Sign in to the remote");
-                    paragraph(ui, &th, &format!("{url} asks for a user name and a password (or an access token)."));
+                    paragraph(ui, &th, &trf("{0} asks for a user name and a password (or an access token).", &[url]));
                     let empty = prompt.user.is_empty();
                     field(ui, &th, &mut prompt.user, "User name", focus && empty);
                     input(ui, &th, &mut prompt.secret, "Password or token", true, focus && !empty);
@@ -421,13 +422,13 @@ impl App {
                 }
                 AuthRequest::Passphrase { key_path, .. } => {
                     title(ui, &th, icons::KEY, "SSH key passphrase");
-                    paragraph(ui, &th, &format!("The key {key_path} is protected by a passphrase."));
+                    paragraph(ui, &th, &trf("The key {0} is protected by a passphrase.", &[key_path]));
                     input(ui, &th, &mut prompt.secret, "Passphrase", true, focus);
                     answered = buttons(ui, &th, "Unlock", !prompt.secret.is_empty(), false);
                 }
                 AuthRequest::HostKey { host, fingerprint, .. } => {
                     title(ui, &th, icons::SECURITY, "Unknown SSH host");
-                    paragraph(ui, &th, &format!("The authenticity of {host} cannot be established. Its key fingerprint is:"));
+                    paragraph(ui, &th, &trf("The authenticity of {0} cannot be established. Its key fingerprint is:", &[host]));
                     ui.add(egui::Label::new(egui::RichText::new(fingerprint).font(widgets::mono(12.0)).color(th.c.on_surface)).wrap());
                     paragraph(ui, &th, "Trust it only if it is the fingerprint published by the server's owner. It is then added to ~/.ssh/known_hosts.");
                     answered = buttons(ui, &th, "Trust and connect", true, false);

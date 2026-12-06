@@ -12,6 +12,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::gitbridge::Done;
+use crate::core::i18n::{tr, trf};
 use crate::git::conflict::{self, Choice, Segment};
 use egui::{Align, CornerRadius, Layout, Rect, Sense, Ui, pos2, vec2};
 use std::path::PathBuf;
@@ -37,9 +38,9 @@ impl App {
     pub(super) fn git_open_merge(&mut self, relative: &str) {
         let Some(root) = self.git.root.clone() else { return };
         let path = tab_path(&root, "merge", relative);
-        let ours_label = self.git.snap.as_ref().map(|s| s.branch_label()).unwrap_or_else(|| "ours".into());
-        let tab = MergeTab { root: root.clone(), path: relative.to_string(), segments: Vec::new(), choices: Vec::new(), output: String::new(), edited: false, ours_label, theirs_label: "theirs".into(), binary: false, loaded: false, error: None, output_height: None };
-        self.git_open_tab(path.clone(), format!("{} (merge)", name_of(relative)), GitTab::Merge(Box::new(tab)));
+        let ours_label = self.git.snap.as_ref().map(|s| s.branch_label()).unwrap_or_else(|| tr("ours").into());
+        let tab = MergeTab { root: root.clone(), path: relative.to_string(), segments: Vec::new(), choices: Vec::new(), output: String::new(), edited: false, ours_label, theirs_label: tr("theirs").into(), binary: false, loaded: false, error: None, output_height: None };
+        self.git_open_tab(path.clone(), trf("{0} (merge)", &[name_of(relative)]), GitTab::Merge(Box::new(tab)));
         let file = relative.to_string();
         self.spawn(move |tx, ctx| {
             let result = (|| -> anyhow::Result<(Vec<Segment>, bool)> {
@@ -90,9 +91,9 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 widgets::icon(ui, icons::WARNING, 16.0, c.warning);
-                widgets::text(ui, format!("Conflicts in {}", tab.path), widgets::label(), c.on_surface);
+                widgets::text(ui, trf("Conflicts in {0}", &[&tab.path]), widgets::label(), c.on_surface);
                 if tab.loaded && !tab.binary {
-                    let text = if unresolved == 0 { "every conflict has a choice".to_string() } else { format!("{unresolved} of {} left", tab.choices.len()) };
+                    let text = if unresolved == 0 { tr("every conflict has a choice").to_string() } else { trf("{0} of {1} left", &[&unresolved.to_string(), &tab.choices.len().to_string()]) };
                     widgets::text(ui, text, widgets::small(), if unresolved == 0 { c.success } else { c.outline });
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -102,7 +103,7 @@ impl App {
                             resolve = Some(Some(tab.output.clone()));
                         }
                     });
-                    if widgets::button(ui, th, Btn::Text, None, "All theirs").on_hover_text(format!("Theirs: {}", tab.theirs_label)).clicked() {
+                    if widgets::button(ui, th, Btn::Text, None, "All theirs").on_hover_text(trf("Theirs: {0}", &[&tab.theirs_label])).clicked() {
                         if tab.binary {
                             take_side = Some(false);
                         } else {
@@ -110,7 +111,7 @@ impl App {
                             tab.edited = false;
                         }
                     }
-                    if widgets::button(ui, th, Btn::Text, None, "All ours").on_hover_text(format!("Ours: {}", tab.ours_label)).clicked() {
+                    if widgets::button(ui, th, Btn::Text, None, "All ours").on_hover_text(trf("Ours: {0}", &[&tab.ours_label])).clicked() {
                         if tab.binary {
                             take_side = Some(true);
                         } else {
@@ -145,7 +146,7 @@ impl App {
                 widgets::text(ui, "RESULT", widgets::label_small(), c.on_surface_variant);
                 if tab.edited {
                     widgets::text(ui, "edited by hand", widgets::small(), c.warning);
-                    if ui.add(egui::Button::new(egui::RichText::new("Back to the choices").font(widgets::small()).color(c.primary)).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new(tr("Back to the choices")).font(widgets::small()).color(c.primary)).frame(false)).clicked() {
                         tab.edited = false;
                         tab.output = conflict::render(&tab.segments, &tab.choices);
                     }
@@ -167,9 +168,9 @@ impl App {
         if let Some(content) = resolve {
             let doc = tab_path(&tab.root, "merge", &tab.path);
             acts.push(Box::new(move |app: &mut App| {
-                app.git_op_then("Resolve conflict", move |repo, _| {
+                app.git_op_then(tr("Resolve conflict"), move |repo, _| {
                     crate::git::ops::resolve_conflict(repo, &path, content.as_deref())?;
-                    Ok(Done::msg(format!("{path} resolved")))
+                    Ok(Done::msg(trf("{0} resolved", &[&path])))
                 }, move |app: &mut App| {
                     if let Some(index) = app.docs.iter().position(|d| d.path == doc) {
                         app.close_doc(index);
@@ -194,7 +195,7 @@ impl App {
                         let shown: Vec<&String> = if n > 6 { lines.iter().take(2).chain(lines.iter().skip(n - 2)).collect() } else { lines.iter().collect() };
                         for (i, line) in shown.iter().enumerate() {
                             if n > 6 && i == 2 {
-                                widgets::text(ui, format!("… {} unchanged lines …", n - 4), widgets::small(), c.outline);
+                                widgets::text(ui, trf("… {0} unchanged lines …", &[&(n - 4).to_string()]), widgets::small(), c.outline);
                             }
                             widgets::text(ui, line.trim_end_matches(['\n', '\r']).replace('\t', "    "), font.clone(), c.on_surface_variant);
                         }
@@ -205,7 +206,7 @@ impl App {
                         let choice = tab.choices[i];
                         egui::Frame::NONE.stroke(egui::Stroke::new(1.0, if choice == Choice::Unresolved { c.warning } else { c.outline_variant })).corner_radius(CornerRadius::same(widgets::RADIUS_S)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                widgets::text(ui, format!("Conflict {}", i + 1), widgets::label(), c.on_surface);
+                                widgets::text(ui, trf("Conflict {0}", &[&(i + 1).to_string()]), widgets::label(), c.on_surface);
                                 let options = [("", "Ours"), ("", "Theirs"), ("", "Both"), ("", "Both, theirs first")];
                                 let selected = match choice {
                                     Choice::Ours => 0,
@@ -220,8 +221,8 @@ impl App {
                             });
                             ui.horizontal_top(|ui| {
                                 for (label, lines, color, kept) in [
-                                    (format!("Ours: {}", tab.ours_label), ours, c.info, matches!(choice, Choice::Ours | Choice::OursThenTheirs | Choice::TheirsThenOurs)),
-                                    (format!("Theirs: {}", tab.theirs_label), theirs, c.tertiary, matches!(choice, Choice::Theirs | Choice::OursThenTheirs | Choice::TheirsThenOurs)),
+                                    (trf("Ours: {0}", &[&tab.ours_label]), ours, c.info, matches!(choice, Choice::Ours | Choice::OursThenTheirs | Choice::TheirsThenOurs)),
+                                    (trf("Theirs: {0}", &[&tab.theirs_label]), theirs, c.tertiary, matches!(choice, Choice::Theirs | Choice::OursThenTheirs | Choice::TheirsThenOurs)),
                                 ] {
                                     ui.vertical(|ui| {
                                         ui.set_width(half);

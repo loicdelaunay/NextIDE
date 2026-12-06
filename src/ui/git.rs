@@ -18,6 +18,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::build::Severity;
 use crate::core::gitbridge::{self, Done, Snapshot};
+use crate::core::i18n::{tr, trf};
 use crate::git::remote::{AuthRequest, HostCredential};
 use crossbeam_channel::Sender;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Ui, pos2, vec2};
@@ -332,7 +333,7 @@ impl App {
                         app.git.graph_signature = signature;
                         app.git_history_search();
                     }
-                    Err(error) => app.git_log(format!("Could not read the history: {error}"), true),
+                    Err(error) => app.git_log(trf("Could not read the history: {0}", &[&error]), true),
                 }
             });
         });
@@ -393,7 +394,7 @@ impl App {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gitbridge::open(&root).and_then(|mut repo| body(&mut repo, &progress))));
                 let result = match result {
                     Ok(result) => result.map_err(|e| format!("{e:#}")),
-                    Err(_) => Err("internal error in the Git engine".to_string()),
+                    Err(_) => Err(tr("internal error in the Git engine").to_string()),
                 };
                 send(tx, ctx, move |app| app.git_op_done(id, label, result));
             });
@@ -415,15 +416,15 @@ impl App {
                     self.show_tool(Tool::Git);
                 }
                 if let Some((remote, local, remote_branch)) = done.offer_force {
-                    self.git_log(format!("Push of {local} to {remote}/{remote_branch} rejected: the remote has commits you do not have"), true);
+                    self.git_log(trf("Push of {0} to {1}/{2} rejected: the remote has commits you do not have", &[&local, &remote, &remote_branch]), true);
                     self.git.dialog = Some(GitDialog::ForcePush { remote, local, remote_branch });
                 } else if let Some(after) = after {
                     after(self);
                 }
             }
             Err(error) => {
-                self.git_log(format!("{label} failed: {error}"), true);
-                self.error(format!("{label}: {}", gitbridge::friendly_error(&error)));
+                self.git_log(trf("{0} failed: {1}", &[&label, &error]), true);
+                self.error(trf("{0}: {1}", &[&label, tr(&gitbridge::friendly_error(&error))]));
             }
         }
         let now = self.ctx.input(|i| i.time);
@@ -451,29 +452,29 @@ impl App {
             let result = gitbridge::init(&root).map_err(|e| format!("{e:#}"));
             send(tx, ctx, move |app| match result {
                 Ok(()) => {
-                    app.git_log(format!("Initialized a repository in {}", root.display()), false);
+                    app.git_log(trf("Initialized a repository in {0}", &[&root.display().to_string()]), false);
                     app.toast("Git repository created", Some(Severity::Info));
                     let start = app.git.discovered_for.clone();
                     app.git.discovered_for = None;
                     app.git_switch_solution(start);
                 }
-                Err(error) => app.error(format!("Could not create the repository: {error}")),
+                Err(error) => app.error(trf("Could not create the repository: {0}", &[&error])),
             });
         });
     }
 
     pub(super) fn git_fetch(&mut self) {
         let cfg = self.git_net();
-        self.git_queue("Fetch".into(), true, Box::new(move |repo, progress| {
+        self.git_queue(tr("Fetch").into(), true, Box::new(move |repo, progress| {
             crate::git::remote::fetch_all(repo, &cfg, true, progress)?;
-            Ok(Done::msg("Fetched from every remote"))
+            Ok(Done::msg(tr("Fetched from every remote")))
         }), None);
     }
 
     pub(super) fn git_pull(&mut self, rebase: bool) {
         let cfg = self.git_net();
         let mode = if rebase { crate::git::remote::PullMode::Rebase } else { crate::git::remote::PullMode::Merge };
-        self.git_op("Pull", move |repo, progress| Ok(gitbridge::outcome(crate::git::remote::pull(repo, &cfg, mode, None, progress)?, "Pull")));
+        self.git_op(tr("Pull"), move |repo, progress| Ok(gitbridge::outcome(crate::git::remote::pull(repo, &cfg, mode, None, progress)?, "Pull")));
     }
 
     /// Pushes the current branch (to its upstream, or to origin with the same name, which
@@ -482,17 +483,17 @@ impl App {
         let Some(snap) = self.git.snap.clone() else { return };
         let (remote, local, remote_branch, set_upstream) = match gitbridge::push_plan(&snap.info) {
             Ok(plan) => plan,
-            Err(error) => return self.error(error.to_string()),
+            Err(error) => return self.error(tr(&error.to_string()).to_string()),
         };
         let cfg = self.git_net();
-        self.git_op("Push", move |repo, progress| gitbridge::push(repo, &cfg, &remote, &local, &remote_branch, set_upstream, progress));
+        self.git_op(tr("Push"), move |repo, progress| gitbridge::push(repo, &cfg, &remote, &local, &remote_branch, set_upstream, progress));
     }
 
     pub(super) fn git_force_push(&mut self, remote: String, local: String, remote_branch: String) {
         let cfg = self.git_net();
-        self.git_op("Force push", move |repo, progress| {
+        self.git_op(tr("Force push"), move |repo, progress| {
             gitbridge::push_force_with_lease(repo, &cfg, &remote, &local, &remote_branch, progress)?;
-            Ok(Done::msg(format!("Force-pushed {local} to {remote}/{remote_branch} (with lease)")))
+            Ok(Done::msg(trf("Force-pushed {0} to {1}/{2} (with lease)", &[&local, &remote, &remote_branch])))
         });
     }
 
@@ -503,13 +504,13 @@ impl App {
             self.git.dialog = Some(GitDialog::CheckoutDirty { branch });
             return;
         }
-        self.git_op(format!("Checkout {branch}"), move |repo, _| gitbridge::checkout(repo, &branch, false));
+        self.git_op(trf("Checkout {0}", &[&branch]), move |repo, _| gitbridge::checkout(repo, &branch, false));
     }
 
     pub(super) fn git_checkout_remote(&mut self, remote_branch: String) {
-        self.git_op(format!("Checkout {remote_branch}"), move |repo, _| {
+        self.git_op(trf("Checkout {0}", &[&remote_branch]), move |repo, _| {
             let local = crate::git::ops::checkout_remote_branch(repo, &remote_branch, None)?;
-            Ok(Done::msg(format!("Checked out {local} (tracking {remote_branch})")))
+            Ok(Done::msg(trf("Checked out {0} (tracking {1})", &[&local, &remote_branch])))
         });
     }
 
@@ -531,7 +532,7 @@ impl App {
                 super::panels::empty_state(ui, &th, icons::ACCOUNT_TREE, "Not a Git repository", "The solution's folder is not in a Git repository. Create one to track its changes.");
                 ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
-                    if widgets::button(ui, &th, Btn::Filled, Some(icons::ADD), "Initialize repository").on_hover_text("git init in the solution's folder").clicked() {
+                    if widgets::button(ui, &th, Btn::Filled, Some(icons::ADD), "Initialize repository").on_hover_text(tr("git init in the solution's folder")).clicked() {
                         self.git_init();
                     }
                 });
@@ -566,7 +567,7 @@ impl App {
             widgets::paint_progress(ui, &th, rect, None);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                let text = if busy.progress.is_empty() { format!("{}…", busy.label) } else { format!("{}: {}", busy.label, busy.progress) };
+                let text = if busy.progress.is_empty() { format!("{}…", busy.label) } else { trf("{0}: {1}", &[&busy.label, &busy.progress]) };
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 12.0, 18.0), Sense::hover());
                 widgets::paint_text_clipped(ui, pos2(rect.left(), rect.center().y), rect.width(), &text, widgets::small(), c.on_surface_variant);
             });
@@ -630,12 +631,17 @@ impl App {
                 let (ahead, behind) = snap.tracking().unwrap_or((0, 0));
                 let has_remote = !snap.info.remotes.is_empty();
                 ui.add_enabled_ui(has_remote && !busy, |ui| {
-                    let tip = if ahead > 0 { format!("Push {ahead} commit(s)") } else { "Push".to_string() };
+                    let tip = if ahead > 0 { trf("Push {0} commit(s)", &[&ahead.to_string()]) } else { "Push".to_string() };
                     let color = if ahead > 0 { c.primary } else { c.on_surface_variant };
                     if widgets::icon_button_colored(ui, th, icons::UPLOAD, &tip, color, widgets::dense(32.0)).clicked() {
                         acts.push(Box::new(|app: &mut App| app.git_push()));
                     }
-                    let tip = format!("Pull{}{}", if behind > 0 { format!(" {behind} commit(s)") } else { String::new() }, if self.git.pull_rebase { " (rebase)" } else { "" });
+                    let tip = match (behind > 0, self.git.pull_rebase) {
+                        (false, false) => "Pull".to_string(),
+                        (true, false) => trf("Pull {0} commit(s)", &[&behind.to_string()]),
+                        (false, true) => "Pull (rebase)".to_string(),
+                        (true, true) => trf("Pull {0} commit(s) (rebase)", &[&behind.to_string()]),
+                    };
                     let color = if behind > 0 { c.primary } else { c.on_surface_variant };
                     if widgets::icon_button_colored(ui, th, icons::DOWNLOAD, &tip, color, widgets::dense(32.0)).clicked() {
                         let rebase = self.git.pull_rebase;
@@ -663,30 +669,30 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 widgets::icon(ui, icons::WARNING, 18.0, c.on_tertiary_container);
-                let detail = if conflicts > 0 { format!("{} — {conflicts} conflicted file(s)", state.label()) } else { format!("{} — no conflicts left", state.label()) };
+                let detail = if conflicts > 0 { trf("{0} — {1} conflicted file(s)", &[tr(state.label()), &conflicts.to_string()]) } else { trf("{0} — no conflicts left", &[tr(state.label())]) };
                 ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::label()).color(c.on_tertiary_container)).wrap());
             });
             ui.horizontal_wrapped(|ui| {
                 let rebase = state == crate::git::RepoOpState::Rebase;
                 ui.add_enabled_ui(conflicts == 0, |ui| {
                     let tip = if rebase { "Commit the resolved changes and apply the next commits" } else { "Commit the result (with the message of the commit box)" };
-                    if widgets::button(ui, th, Btn::Filled, Some(icons::PLAY_ARROW), "Continue").on_hover_text(tip).clicked() {
+                    if widgets::button(ui, th, Btn::Filled, Some(icons::PLAY_ARROW), "Continue").on_hover_text(tr(tip)).clicked() {
                         acts.push(Box::new(|app: &mut App| app.git_continue()));
                     }
                 });
-                if rebase && widgets::button(ui, th, Btn::Tonal, Some(icons::LAST_PAGE), "Skip").on_hover_text("Drop the commit being applied and go on").clicked() {
+                if rebase && widgets::button(ui, th, Btn::Tonal, Some(icons::LAST_PAGE), "Skip").on_hover_text(tr("Drop the commit being applied and go on")).clicked() {
                     acts.push(Box::new(|app: &mut App| {
-                        app.git_op("Skip commit", |repo, _| Ok(gitbridge::outcome(crate::git::ops::rebase_skip(repo, None)?, "Rebase")));
+                        app.git_op(tr("Skip commit"), |repo, _| Ok(gitbridge::outcome(crate::git::ops::rebase_skip(repo, None)?, "Rebase")));
                     }));
                 }
-                if widgets::button(ui, th, Btn::Text, Some(icons::BLOCK), "Abort").on_hover_text("Go back to where you were before it started").clicked() {
+                if widgets::button(ui, th, Btn::Text, Some(icons::BLOCK), "Abort").on_hover_text(tr("Go back to where you were before it started")).clicked() {
                     acts.push(Box::new(|app: &mut App| {
                         app.git.dialog = Some(GitDialog::confirm("Abort the operation?", "Your branch and files go back to their state before it started; resolved conflicts are lost.", "Abort", |app: &mut App| {
                             app.git.summary.clear();
                             app.git.description.clear();
-                            app.git_op("Abort", |repo, _| {
+                            app.git_op(tr("Abort"), |repo, _| {
                                 crate::git::ops::abort_operation(repo)?;
-                                Ok(Done::msg("Operation aborted"))
+                                Ok(Done::msg(tr("Operation aborted")))
                             });
                         }));
                     }));
@@ -697,7 +703,7 @@ impl App {
 
     pub(super) fn git_continue(&mut self) {
         let message = commit_message(&self.git.summary, &self.git.description);
-        self.git_op_then("Continue", move |repo, _| gitbridge::continue_operation(repo, &message), |app: &mut App| {
+        self.git_op_then(tr("Continue"), move |repo, _| gitbridge::continue_operation(repo, &message), |app: &mut App| {
             app.git.summary.clear();
             app.git.description.clear();
         });
@@ -760,7 +766,7 @@ impl App {
         let c = th.c;
         let mut text = snap.branch_label();
         if snap.info.state != crate::git::RepoOpState::Clean {
-            text.push_str(&format!(" · {}", snap.info.state.label()));
+            text.push_str(&format!(" · {}", tr(snap.info.state.label())));
         }
         let (ahead, behind) = snap.tracking().unwrap_or((0, 0));
         let response = ui
@@ -776,7 +782,7 @@ impl App {
             })
             .response
             .interact(Sense::click())
-            .on_hover_text(format!("Git: {} — click to switch branches", snap.root.display()));
+            .on_hover_text(trf("Git: {0} — click to switch branches", &[&snap.root.display().to_string()]));
         let mut acts: Vec<Act> = Vec::new();
         egui::Popup::menu(&response).show(|ui| {
             ui.set_min_width(240.0);
@@ -850,9 +856,9 @@ fn branch_chip(ui: &mut Ui, th: &Theme, snap: &Snapshot, max_width: f32) -> egui
     ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, icons::ARROW_DROP_DOWN, widgets::icon_font(18.0), c.on_secondary_container);
     let upstream = snap.info.head_branch_info().and_then(|b| b.upstream.clone());
     let tip = match (upstream, tracking) {
-        (Some(up), Some((a, b))) => format!("{label} tracks {up}: {a} to push, {b} to pull"),
-        (Some(up), None) => format!("{label} tracks {up}"),
-        _ => format!("{label} (no upstream: the first push sets it)"),
+        (Some(up), Some((a, b))) => trf("{0} tracks {1}: {2} to push, {3} to pull", &[&label, &up, &a.to_string(), &b.to_string()]),
+        (Some(up), None) => trf("{0} tracks {1}", &[&label, &up]),
+        _ => trf("{0} (no upstream: the first push sets it)", &[&label]),
     };
     response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
 }
@@ -903,11 +909,11 @@ pub(super) fn relative_time(seconds: i64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let delta = (now - seconds).max(0);
     match delta {
-        0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} min ago", delta / 60),
-        3600..=86_399 => format!("{} h ago", delta / 3600),
-        86_400..=172_799 => "yesterday".to_string(),
-        172_800..=2_591_999 => format!("{} days ago", delta / 86_400),
+        0..=59 => tr("just now").to_string(),
+        60..=3599 => trf("{0} min ago", &[&(delta / 60).to_string()]),
+        3600..=86_399 => trf("{0} h ago", &[&(delta / 3600).to_string()]),
+        86_400..=172_799 => tr("yesterday").to_string(),
+        172_800..=2_591_999 => trf("{0} days ago", &[&(delta / 86_400).to_string()]),
         _ => date(seconds),
     }
 }
