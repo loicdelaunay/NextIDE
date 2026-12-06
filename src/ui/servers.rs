@@ -4,6 +4,7 @@
 
 use super::app::{App, Log, LspState, Msg, Tool};
 use crate::core::build::{OutputKind, Severity};
+use crate::core::i18n::{tr, trf};
 use crate::core::lsp::{self, LspClient, LspEvent, LspLaunch};
 use crate::core::process::CancelToken;
 use crate::core::toolchain::{self, Component, ServerKind, Toolchain};
@@ -71,11 +72,11 @@ impl App {
             ServerKind::CSharp => (self.lsp_state.clone(), self.lsp_status.clone()),
             other => match self.servers.get(&other) {
                 Some(server) => (server.state.clone(), server.status.clone()),
-                None if matches!(other, ServerKind::Plugin(_)) => (LspState::Off(format!("{} starts when a file of its extension is open.", other.label())), String::new()),
+                None if matches!(other, ServerKind::Plugin(_)) => (LspState::Off(trf("{0} starts when a file of its extension is open.", &[tr(other.label())])), String::new()),
                 None => {
                     let toolchain = other.toolchain().map(|t| t.short()).unwrap_or("");
                     let installed = other.toolchain().and_then(|t| self.toolchains.get(&t)).and_then(|s| s.server_tool(other)).map(|t| t.found()).unwrap_or(false);
-                    let reason = if installed { format!("{} starts when a file of its language is open.", other.label()) } else { format!("{} is not installed (Settings > SDKs > {toolchain}).", other.label()) };
+                    let reason = if installed { trf("{0} starts when a file of its language is open.", &[tr(other.label())]) } else { trf("{0} is not installed (Settings > SDKs > {1}).", &[tr(other.label()), toolchain]) };
                     (LspState::Off(reason), String::new())
                 }
             },
@@ -150,12 +151,12 @@ impl App {
         let Some(toolchain) = kind.toolchain() else { return };
         let Some(executable) = self.toolchains.get(&toolchain).and_then(|s| s.server_tool(kind)).and_then(|t| t.path.clone()) else {
             let tab = if kind.is_npm() { "JavaScript" } else { toolchain.short() };
-            let reason = format!("{} is not installed. Install it from Settings > SDKs > {}.", kind.label(), if kind == ServerKind::Pyright { "Python" } else { tab });
+            let reason = trf("{0} is not installed. Install it from Settings > SDKs > {1}.", &[tr(kind.label()), if kind == ServerKind::Pyright { "Python" } else { tab }]);
             self.servers.insert(kind, LangServer::off(reason));
             return;
         };
         let Some(command) = toolchain::server_command(&self.paths, kind, &executable) else {
-            self.servers.insert(kind, LangServer::off(format!("{} needs Node.js. Install it from Settings > SDKs > Node.js.", kind.label())));
+            self.servers.insert(kind, LangServer::off(trf("{0} needs Node.js. Install it from Settings > SDKs > Node.js.", &[tr(kind.label())])));
             return;
         };
 
@@ -188,7 +189,7 @@ impl App {
                 server.client = Some(client);
                 server.base_settings = base_settings;
                 server.state = LspState::Starting;
-                server.status = format!("Starting {}…", kind.label());
+                server.status = trf("Starting {0}…", &[tr(kind.label())]);
                 self.servers.insert(kind, server);
                 for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
                     doc.synced_version = None;
@@ -280,7 +281,7 @@ impl App {
                 server.client = None;
                 server.failed = true;
                 let refused = server.recent.iter().rev().find(|l| l.starts_with("The server refused to start")).cloned();
-                server.state = LspState::Off(refused.unwrap_or_else(|| format!("{} stopped. Restart it from Settings > SDKs.", kind.label())));
+                server.state = LspState::Off(refused.unwrap_or_else(|| trf("{0} stopped. Restart it from Settings > SDKs.", &[tr(kind.label())])));
                 let recent: Vec<String> = server.recent.drain(..).collect();
                 self.tools_log.push((format!("{} stopped.", kind.label()), OutputKind::Error));
                 self.tools_log.extend(recent.into_iter().map(|line| (line, OutputKind::Standard)));
@@ -338,7 +339,7 @@ impl App {
         match result {
             Ok(version) => {
                 self.tools_log.push((format!("{title} {version} installed."), OutputKind::Success));
-                self.toast(format!("{title} {version} installed in the workspace folder."), Some(Severity::Info));
+                self.toast(trf("{0} {1} installed in the workspace folder.", &[tr(&title), &version]), Some(Severity::Info));
                 if let Component::Server(kind) = component {
                     self.servers.remove(&kind);
                 }
@@ -362,7 +363,7 @@ impl App {
             self.servers.remove(&ServerKind::RustAnalyzer);
         }
         match toolchain::uninstall(&self.paths, component) {
-            Ok(()) => self.toast(format!("{} removed.", component.title()), None),
+            Ok(()) => self.toast(trf("{0} removed.", &[tr(&component.title())]), None),
             Err(error) => self.error(error),
         }
         self.scan_toolchains();

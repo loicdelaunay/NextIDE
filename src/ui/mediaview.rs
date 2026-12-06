@@ -50,7 +50,7 @@ impl MediaCache {
 fn load_image(ctx: &egui::Context, path: &Path) -> Result<(egui::TextureHandle, [usize; 2], String), String> {
     let decoded = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
     let format = decoded.format().map(|f| format!("{f:?}").to_uppercase()).unwrap_or_default();
-    let image = decoded.decode().map_err(|e| format!("This image could not be decoded: {e}"))?;
+    let image = decoded.decode().map_err(|e| crate::core::i18n::trf("This image could not be decoded: {0}", &[&e.to_string()]))?;
     let size = [image.width() as usize, image.height() as usize];
     let image = if image.width() > MAX_TEXTURE || image.height() > MAX_TEXTURE { image.thumbnail(MAX_TEXTURE, MAX_TEXTURE) } else { image };
     let rgba = image.to_rgba8();
@@ -83,7 +83,7 @@ impl App {
         self.pump_preview(f64::INFINITY);
         if let Some(url) = self.preview.as_ref().and_then(|p| p.url(path)) {
             self.ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
-            self.toast(format!("Preview at {url}: it reloads as you type."), Some(crate::core::build::Severity::Info));
+            self.toast(crate::core::i18n::trf("Preview at {0}: it reloads as you type.", &[&url]), Some(crate::core::build::Severity::Info));
         }
     }
 
@@ -165,11 +165,11 @@ impl App {
             ui.set_height(36.0);
             ui.add_space(10.0);
             widgets::icon(ui, icons::DATA_ARRAY, 16.0, c.primary);
-            widgets::text(ui, format!("Binary · {} · {len} bytes", crate::core::paths::format_size(size)), widgets::small(), c.on_surface);
+            widgets::text(ui, crate::core::i18n::trf("Binary · {0} · {1} bytes", &[&crate::core::paths::format_size(size), &len.to_string()]), widgets::small(), c.on_surface);
             if let Some(offset) = selected.filter(|o| *o < len) {
                 let byte = read(offset, 1).first().copied().unwrap_or(0);
                 let shown = if byte.is_ascii_graphic() || byte == b' ' { format!(" '{}'", byte as char) } else { String::new() };
-                widgets::text(ui, format!("·  offset 0x{offset:08X} ({offset})  ·  0x{byte:02X} = {byte}{shown}"), widgets::small(), c.primary);
+                widgets::text(ui, crate::core::i18n::trf("·  offset {0}", &[&format!("0x{offset:08X} ({offset})  ·  0x{byte:02X} = {byte}{shown}")]), widgets::small(), c.primary);
             }
             self.media_toolbar_end(ui, th, path);
         });
@@ -374,7 +374,7 @@ impl App {
             ui.painter().text(circle.center(), Align2::CENTER_CENTER, glyph, widgets::icon_font(48.0), c.on_primary_container);
             ui.add_space(10.0);
             widgets::text(ui, &name, widgets::title(), c.on_surface);
-            let mut details = format!("{} · {extension} · {}", kind.label(), crate::core::paths::format_size(size));
+            let mut details = format!("{} · {extension} · {}", crate::core::i18n::tr(kind.label()), crate::core::paths::format_size(size));
             if let Some(Ok(player)) = self.media.players.get(path) {
                 if player.length_ms > 0 {
                     details.push_str(&format!(" · {}", media::format_ms(player.length_ms)));
@@ -387,7 +387,7 @@ impl App {
                 let state = self.media.players.get(path).map(|p| p.as_ref().map(|p| (p.mode(), p.position_ms(), p.length_ms)).map_err(|e| e.clone()));
                 match state {
                     Some(Err(error)) => {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("This file cannot be played here: {error}")).font(widgets::small()).color(c.error)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::trf("This file cannot be played here: {0}", &[&error.to_string()])).font(widgets::small()).color(c.error)).wrap());
                     }
                     Some(Ok((mode, position, length))) => {
                         let playing = mode.starts_with("playing");

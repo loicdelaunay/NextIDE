@@ -264,7 +264,7 @@ impl App {
             }
             if !self.missing.is_empty() {
                 ui.add_space(8.0);
-                if widgets::icon_button_tonal(ui, th, icons::CLOUD_DOWNLOAD, &format!("{} resource(s) needed by this solution", self.missing.len()), th.c.tertiary_container, th.c.on_tertiary_container).clicked() {
+                if widgets::icon_button_tonal(ui, th, icons::CLOUD_DOWNLOAD, &crate::core::i18n::trf("{0} resource(s) needed by this solution", &[&self.missing.len().to_string()]), th.c.tertiary_container, th.c.on_tertiary_container).clicked() {
                     self.dialog = Some(super::dialogs::Dialog::resources(&self.missing));
                 }
             }
@@ -309,7 +309,7 @@ impl App {
             for tool in self.layout.docked(Anchor::Right) {
                 let visible = self.layout.visible(tool);
                 let tip = match tool {
-                    Tool::Chat => format!("{} ({})", tool.title(), self.keymap.label(super::keymap::Command::ToggleChat)),
+                    Tool::Chat => format!("{} ({})", crate::core::i18n::tr(tool.title()), self.keymap.label(super::keymap::Command::ToggleChat)),
                     _ => tool.title().to_string(),
                 };
                 let response = if visible {
@@ -442,7 +442,7 @@ impl App {
                 Geometry { x: origin.x, y: origin.y, width: 560.0, height: 420.0 }
             });
             let builder = egui::ViewportBuilder::default()
-                .with_title(format!("{} — NextIDE", tool.title()))
+                .with_title(format!("{} — NextIDE", crate::core::i18n::tr(tool.title())))
                 .with_position([geometry.x, geometry.y])
                 .with_inner_size([geometry.width, geometry.height])
                 .with_min_inner_size(FLOATING_MIN)
@@ -548,11 +548,11 @@ impl App {
             let color = if active { c.on_primary_container } else { c.on_surface };
             let glyph_color = if active { c.primary } else { c.on_surface_variant };
             painter.text(zone.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, glyph, widgets::icon_font(28.0), glyph_color);
-            painter.text(zone.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, text, FontId::new(13.0, super::theme::medium()), color);
+            painter.text(zone.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, crate::core::i18n::tr(text), FontId::new(13.0, super::theme::medium()), color);
         }
         if let Some(p) = pointer {
             // The dragged tool window follows the pointer.
-            let label = format!("  {}  ", tool.title());
+            let label = format!("  {}  ", crate::core::i18n::tr(tool.title()));
             let galley = painter.layout_no_wrap(label, widgets::label(), c.on_primary);
             let rect = Rect::from_min_size(p + vec2(14.0, 10.0), galley.size() + vec2(24.0, 10.0));
             painter.rect_filled(rect, CornerRadius::same(8), c.primary);

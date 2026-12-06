@@ -19,7 +19,7 @@ impl App {
     pub(super) fn run_drag_out(&mut self, frame: &eframe::Frame) {
         let Some(paths) = self.drag_out.take() else { return };
         if let Err(error) = start(frame, paths) {
-            self.toast(format!("Could not start the drag: {error}"), None);
+            self.toast(crate::core::i18n::trf("Could not start the drag: {0}", &[crate::core::i18n::tr(&error)]), None);
         }
         // The mouse button was released outside: egui must not keep a drag going.
         self.ctx.stop_dragging();

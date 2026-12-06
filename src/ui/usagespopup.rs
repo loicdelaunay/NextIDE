@@ -35,7 +35,7 @@ impl App {
     /// pointer, or the caret when the request came from the keyboard).
     pub(super) fn show_usages(&mut self, title: String, items: Vec<Usage>, anchor: Option<Pos2>) {
         match items.len() {
-            0 => self.toast(format!("{title}: nothing found"), None),
+            0 => self.toast(crate::core::i18n::trf("{0}: nothing found", &[&title]), None),
             1 => {
                 let one = &items[0];
                 let (path, line, column, length) = (one.path.clone(), one.line, one.column, one.length);
@@ -118,7 +118,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(icons::MANAGE_SEARCH).font(widgets::icon_font(16.0)).color(c.primary));
                     widgets::text(ui, &popup.title, egui::FontId::proportional(13.0), c.on_surface);
-                    widgets::text(ui, format!("{} results", popup.items.len()), widgets::small(), c.outline);
+                    widgets::text(ui, crate::core::i18n::trf("{0} results", &[&popup.items.len().to_string()]), widgets::small(), c.outline);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if widgets::icon_button(ui, th, icons::CLOSE, "Close (Escape)").clicked() {
                             action = Some(PopupAction::Close);
@@ -229,7 +229,7 @@ fn show_context(ctx: &egui::Context, th: &Theme, list: Rect, usage: &Usage, line
                 super::fileicons::paint(ui.painter(), ui.cursor().left_center() + egui::vec2(8.0, 0.0), 14.0, &usage.path, false);
                 ui.add_space(18.0);
                 widgets::text(ui, format!("{file}:{}", usage.line), widgets::label(), c.on_surface);
-                widgets::text(ui, folder, widgets::small(), c.outline);
+                ui.label(egui::RichText::new(folder).font(widgets::small()).color(c.outline)); // a path: not translated
             });
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 0.0;

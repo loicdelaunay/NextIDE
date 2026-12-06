@@ -8,6 +8,7 @@ use super::theme::Theme;
 use super::widgets;
 use crate::core::buffer::Selection;
 use crate::core::index::TextSearchOptions;
+use crate::core::i18n::trf;
 use crate::core::replace::Matcher;
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use std::ops::Range;
@@ -242,7 +243,7 @@ pub fn bar(ui: &mut Ui, th: &Theme, doc: &mut Doc) {
     let selection = doc.sel.range();
     let (find_key, replace_key) = bar_keys();
     let shortcut_text = |s: Option<KeyboardShortcut>| s.map(|s| format!(" ({})", ui.ctx().format_shortcut(&s))).unwrap_or_default();
-    let replace_tip = format!("Toggle replace{}", shortcut_text(replace_key));
+    let replace_tip = trf("Toggle replace{0}", &[&shortcut_text(replace_key)]);
     egui::Frame::NONE.fill(c.surface_container).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
         let Some(find) = &mut doc.find else { return };
         let mut any_focus = false;
@@ -307,8 +308,8 @@ pub fn bar(ui: &mut Ui, th: &Theme, doc: &mut Doc) {
                 ("No results".to_string(), c.error)
             } else {
                 match current {
-                    Some(current) => (format!("{current} of {total}"), c.on_surface_variant),
-                    None => (if find.matches.len() == 1 { "1 match".to_string() } else { format!("{total} matches") }, c.on_surface_variant),
+                    Some(current) => (trf("{0} of {1}", &[&current.to_string(), &total]), c.on_surface_variant),
+                    None => (if find.matches.len() == 1 { "1 match".to_string() } else { trf("{0} matches", &[&total]) }, c.on_surface_variant),
                 }
             };
             widgets::text(ui, status, widgets::small(), color);
@@ -416,7 +417,7 @@ pub fn bar(ui: &mut Ui, th: &Theme, doc: &mut Doc) {
             find.notice = Some(match count {
                 0 => "Nothing replaced".to_string(),
                 1 => "1 occurrence replaced".to_string(),
-                n => format!("{n} occurrences replaced"),
+                n => trf("{0} occurrences replaced", &[&n.to_string()]),
             });
         }
     }

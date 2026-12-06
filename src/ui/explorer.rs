@@ -297,7 +297,7 @@ impl Explorer {
         }
 
         let title = match solution.source {
-            SolutionSource::SolutionFile => format!("Solution '{}'", solution.name),
+            SolutionSource::SolutionFile => crate::core::i18n::trf("Solution '{0}'", &[&solution.name]),
             _ => solution.name.clone(),
         };
         let open = self.expanded.contains("sln");
@@ -588,7 +588,7 @@ impl Explorer {
                                 actions.extend(super::tech::project_menu(ui, th, project).into_iter().map(|a| ExplorerAction::Tech(row.path.clone(), a)));
                             }
                             let file = row.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            if item(ui, icons::EDIT, &format!("Edit {file}")) {
+                            if item(ui, icons::EDIT, &crate::core::i18n::trf("Edit {0}", &[&file])) {
                                 actions.push(ExplorerAction::Open(row.path.clone()));
                             }
                             if project.is_some_and(|p| crate::core::unittest::framework(p).is_some()) && item(ui, icons::SCIENCE, "Run unit tests") {
@@ -600,7 +600,7 @@ impl Explorer {
                             // The .sln / .slnx itself, in an editor tab.
                             if let Some(file) = solution.as_ref().filter(|s| matches!(row.kind, RowKind::Solution) && s.path.is_file()).map(|s| s.path.clone()) {
                                 let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                                if item(ui, icons::EDIT, &format!("Edit {name}")) {
+                                if item(ui, icons::EDIT, &crate::core::i18n::trf("Edit {0}", &[&name])) {
                                     actions.push(ExplorerAction::Open(file));
                                 }
                             }

@@ -128,7 +128,7 @@ fn blocks(ui: &mut Ui, th: &Theme, body: &[Block], width: f32) {
 
 fn pill_button(ui: &mut Ui, th: &Theme, glyph: &str, text: &str) -> egui::Response {
     let c = th.c;
-    let galley = ui.painter().layout_no_wrap(text.to_string(), widgets::label_small(), c.primary);
+    let galley = ui.painter().layout_no_wrap(crate::core::i18n::tr(text).to_string(), widgets::label_small(), c.primary);
     let size = vec2(galley.size().x + 36.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = if response.hovered() { Theme::alpha(c.primary, 0.16) } else { Theme::alpha(c.primary, 0.08) };
@@ -161,8 +161,8 @@ pub fn show(ui: &Ui, th: &Theme, card: &DocCard, at: Pos2, pivot: egui::Align2, 
                         widgets::paint_icon(ui, chip, glyph, 18.0, ink);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            let title = if card.title.is_empty() { "Documentation" } else { card.title.as_str() };
-                            widgets::text(ui, title, FontId::new(14.5, super::theme::medium()), c.on_surface);
+                            let title = if card.title.is_empty() { crate::core::i18n::tr("Documentation") } else { card.title.as_str() };
+                            ui.label(egui::RichText::new(title).font(FontId::new(14.5, super::theme::medium())).color(c.on_surface)); // a name: not translated
                             let mut subtitle = card.subtitle.clone();
                             if subtitle.is_empty() {
                                 subtitle = match card.kind {
@@ -172,13 +172,13 @@ pub fn show(ui: &Ui, th: &Theme, card: &DocCard, at: Pos2, pivot: egui::Align2, 
                                 };
                             }
                             if !subtitle.is_empty() {
-                                widgets::paint_text_clipped(ui, ui.cursor().min + vec2(0.0, 7.0), inner - 150.0, &subtitle, widgets::small(), c.on_surface_variant);
+                                widgets::paint_text_clipped(ui, ui.cursor().min + vec2(0.0, 7.0), inner - 150.0, &match subtitle.split_once(" · ") { Some((kind, rest)) => format!("{} · {rest}", crate::core::i18n::tr(kind)), None => crate::core::i18n::tr(&subtitle).to_string() }, widgets::small(), c.on_surface_variant);
                                 ui.add_space(14.0);
                             }
                         });
                         if !card.source.is_empty() {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                widgets::badge(ui, &card.source, c.surface_container_highest, c.on_surface_variant);
+                                widgets::badge(ui, crate::core::i18n::tr(&card.source), c.surface_container_highest, c.on_surface_variant);
                             });
                         }
                     });
@@ -244,7 +244,7 @@ pub fn show(ui: &Ui, th: &Theme, card: &DocCard, at: Pos2, pivot: egui::Align2, 
                 if let Some(server) = loading {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(12.0).color(c.primary));
-                        widgets::text(ui, &format!("Fetching from {server}…"), widgets::small(), c.on_surface_variant);
+                        widgets::text(ui, &crate::core::i18n::trf("Fetching from {0}…", &[server]), widgets::small(), c.on_surface_variant);
                     });
                     ui.add_space(8.0);
                 }

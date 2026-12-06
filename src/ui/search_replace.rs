@@ -12,6 +12,7 @@ use super::theme::Theme;
 use super::widgets;
 use crate::core::buffer::Selection;
 use crate::core::index::{TextHit, TextSearchOptions};
+use crate::core::i18n::{tr, trf};
 use crate::core::replace::{self, FileOutcome, Matcher, Occurrence};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -74,7 +75,7 @@ pub fn row_button(ui: &mut Ui, th: &Theme, row: Rect, right_margin: f32, id: imp
     let color = if response.hovered() { th.c.primary } else { th.c.on_surface_variant };
     ui.painter().rect_filled(rect, 5.0, if response.hovered() { Theme::alpha(th.c.primary, 0.14) } else { th.c.surface_container_high });
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, widgets::icon_font(15.0), color);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(tip)).clicked()
 }
 
 impl App {
@@ -130,13 +131,17 @@ impl App {
         let occurrences = self.search.results.len();
         let files = self.search.results.iter().map(|h| &h.path).collect::<std::collections::BTreeSet<_>>().len();
         let with = self.search.replace.text.clone().unwrap_or_default();
+        let question = match (occurrences == 1, files == 1) {
+            (true, _) => "Replace {0} occurrence of “{1}” with “{2}” in {3} file?",
+            (false, true) => "Replace {0} occurrences of “{1}” with “{2}” in {3} file?",
+            (false, false) => "Replace {0} occurrences of “{1}” with “{2}” in {3} files?",
+        };
         let message = format!(
-            "Replace {occurrences} occurrence{} of “{}” with “{with}” in {files} file{}?\n\nOpen files are changed in their editor (undo works there, save them afterwards); the other files are written now.",
-            if occurrences == 1 { "" } else { "s" },
-            self.search.searched,
-            if files == 1 { "" } else { "s" }
+            "{}\n\n{}",
+            trf(question, &[&occurrences.to_string(), &self.search.searched, &with, &files.to_string()]),
+            tr("Open files are changed in their editor (undo works there, save them afterwards); the other files are written now.")
         );
-        self.dialog = Some(Dialog::Confirm { title: "Replace in files".into(), message, confirm: format!("Replace {occurrences}"), action: ConfirmAction::ReplaceInFiles });
+        self.dialog = Some(Dialog::Confirm { title: "Replace in files".into(), message, confirm: trf("Replace {0}", &[&occurrences.to_string()]), action: ConfirmAction::ReplaceInFiles });
     }
 
     /// Every result replaced (after the confirmation).
@@ -241,13 +246,13 @@ impl App {
             self.workspace_outdated = true;
         }
         let mut text = match (outcome.replaced, files) {
-            (0, _) => "Nothing was replaced".to_string(),
-            (1, _) => "Replaced 1 occurrence".to_string(),
-            (n, 1) => format!("Replaced {n} occurrences in 1 file"),
-            (n, f) => format!("Replaced {n} occurrences in {f} files"),
+            (0, _) => tr("Nothing was replaced").to_string(),
+            (1, _) => tr("Replaced 1 occurrence").to_string(),
+            (n, 1) => trf("Replaced {0} occurrences in 1 file", &[&n.to_string()]),
+            (n, f) => trf("Replaced {0} occurrences in {1} files", &[&n.to_string(), &f.to_string()]),
         };
         if outcome.skipped > 0 {
-            text.push_str(&format!(" · {} skipped (changed since the search)", outcome.skipped));
+            text.push_str(&trf(" · {0} skipped (changed since the search)", &[&outcome.skipped.to_string()]));
         }
         if let Some(first) = failed.first() {
             text.push_str(&format!(" · {first}"));

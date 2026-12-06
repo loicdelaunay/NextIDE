@@ -7,6 +7,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::build::{OutputKind, Severity};
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::paths::{format_size, same_path};
 use crate::core::sdk::{self, Component, InstallProgress, KNOWN_WORKLOADS};
 use crate::core::toolchain::{self, Component as ToolComponent, ServerKind, Toolchain};
@@ -321,7 +322,7 @@ impl App {
             ui.add_space(10.0);
             let options = &mut self.search.options;
             for (flag, text, tip) in [(&mut options.match_case, "Aa", "Match case"), (&mut options.whole_word, "Word", "Whole word"), (&mut options.regex, ".*", "Regular expression")] {
-                if widgets::chip(ui, &th, None, text, *flag).on_hover_text(tip).clicked() {
+                if widgets::chip(ui, &th, None, text, *flag).on_hover_text(tr(tip)).clicked() {
                     *flag = !*flag;
                     run = true;
                 }
@@ -350,7 +351,7 @@ impl App {
         let files = results.iter().map(|r| &r.path).collect::<std::collections::BTreeSet<_>>().len();
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            let summary = if results.is_empty() { format!("No results for “{}”", self.search.searched) } else { format!("{} result(s) in {files} file(s)", results.len()) };
+            let summary = if results.is_empty() { trf("No results for “{0}”", &[&self.search.searched]) } else { trf("{0} result(s) in {1} file(s)", &[&results.len().to_string(), &files.to_string()]) };
             widgets::text(ui, summary, widgets::small(), c.on_surface_variant);
         });
 
@@ -381,7 +382,7 @@ impl App {
                     Row::File(path, count) => {
                         super::fileicons::paint(ui.painter(), rect.min + vec2(20.0, 12.0), 15.0, path, false);
                         let mut width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), &count.to_string(), c.surface_container_highest, c.on_surface_variant);
-                        if preview.is_some() && super::search_replace::row_button(ui, &th, rect, 16.0 + width, ("file", path), icons::FIND_REPLACE, &format!("Replace the {count} occurrence(s) of this file")) {
+                        if preview.is_some() && super::search_replace::row_button(ui, &th, rect, 16.0 + width, ("file", path), icons::FIND_REPLACE, &trf("Replace the {0} occurrence(s) of this file", &[&count.to_string()])) {
                             replace = Some(results.iter().filter(|h| h.path.as_path() == *path).cloned().collect());
                         }
                         if preview.is_some() {
@@ -472,7 +473,7 @@ impl App {
             egui::ComboBox::from_id_salt("nuget-project").width(ui.available_width() - 24.0).selected_text(egui::RichText::new(&project.name).font(widgets::label())).show_ui(ui, |ui| {
                 for (index, candidate) in solution.projects.iter().enumerate() {
                     let count = self.nuget.updates.get(&candidate.path).map(Vec::len).unwrap_or(0);
-                    let label = if count > 0 { format!("{}   ({count} update{})", candidate.name, if count > 1 { "s" } else { "" }) } else { candidate.name.clone() };
+                    let label = if count > 0 { if count > 1 { trf("{0}   ({1} updates)", &[&candidate.name, &count.to_string()]) } else { trf("{0}   (1 update)", &[&candidate.name]) } } else { candidate.name.clone() };
                     ui.selectable_value(&mut self.nuget.project, index, label);
                 }
             });
@@ -497,7 +498,7 @@ impl App {
             for (view, glyph, title, badge) in views {
                 let selected = self.nuget.view == view;
                 let shown = if compact && !selected { "" } else { title };
-                if widgets::tab(ui, &th, Some(glyph), shown, badge, selected).on_hover_text(title).clicked() {
+                if widgets::tab(ui, &th, Some(glyph), shown, badge, selected).on_hover_text(tr(title)).clicked() {
                     self.nuget.view = view;
                 }
             }
@@ -525,13 +526,13 @@ impl App {
                 let checks = self.nuget.checks.clone();
                 let not_ready = checks.iter().filter(|c| c.state != RestoreState::Ready).count();
                 let summary = if self.nuget.checking && checks.is_empty() {
-                    "Checking the packages of every project…".to_string()
+                    tr("Checking the packages of every project…").to_string()
                 } else if checks.is_empty() {
-                    "No .NET project in this solution.".to_string()
+                    tr("No .NET project in this solution.").to_string()
                 } else if not_ready == 0 {
-                    format!("Every project is restored: its packages are downloaded and ready ({}).", checks.len())
+                    trf("Every project is restored: its packages are downloaded and ready ({0}).", &[&checks.len().to_string()])
                 } else {
-                    format!("{not_ready} of {} projects need their dependencies installed.", checks.len())
+                    trf("{0} of {1} projects need their dependencies installed.", &[&not_ready.to_string(), &checks.len().to_string()])
                 };
                 let wrapped = |ui: &mut Ui, indent: f32, text: String, font: egui::FontId, color: egui::Color32| {
                     ui.horizontal(|ui| {
@@ -547,7 +548,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.add_enabled_ui(self.build_cancel.is_none(), |ui| {
-                        if widgets::button(ui, &th, if not_ready > 0 { Btn::Filled } else { Btn::Tonal }, Some(icons::DOWNLOAD), "Install dependencies").on_hover_text("Restore every project (dotnet restore, npm install…)").clicked() {
+                        if widgets::button(ui, &th, if not_ready > 0 { Btn::Filled } else { Btn::Tonal }, Some(icons::DOWNLOAD), "Install dependencies").on_hover_text(tr("Restore every project (dotnet restore, npm install…)")).clicked() {
                             restore = Some(None);
                         }
                     });
@@ -561,8 +562,8 @@ impl App {
                 // Where the packages and NuGet caches are: all in the workspace folder.
                 let root = self.paths.root.clone();
                 let short = |p: &Path| p.strip_prefix(&root).map(|r| format!("workspace/{}", r.to_string_lossy().replace('\\', "/"))).unwrap_or_else(|_| p.to_string_lossy().to_string());
-                wrapped(ui, 12.0, format!("Packages: {}", short(&self.paths.nuget_packages)), widgets::small(), c.outline);
-                wrapped(ui, 12.0, format!("Caches: {}, {}, {}", short(&self.paths.nuget_http_cache), short(&self.paths.nuget_plugins_cache), short(&self.paths.nuget_scratch)), widgets::small(), c.outline);
+                wrapped(ui, 12.0, trf("Packages: {0}", &[&short(&self.paths.nuget_packages)]), widgets::small(), c.outline);
+                wrapped(ui, 12.0, trf("Caches: {0}, {1}, {2}", &[&short(&self.paths.nuget_http_cache), &short(&self.paths.nuget_plugins_cache), &short(&self.paths.nuget_scratch)]), widgets::small(), c.outline);
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().id_salt("nuget-check").auto_shrink([false, false]).show(ui, |ui| {
                     for check in &checks {
@@ -575,13 +576,13 @@ impl App {
                             ui.add_space(12.0);
                             widgets::icon(ui, glyph, 18.0, color);
                             ui.vertical(|ui| {
-                                widgets::text(ui, &check.name, widgets::label(), c.on_surface);
+                                ui.label(egui::RichText::new(&check.name).font(widgets::label()).color(c.on_surface));
                                 widgets::text(ui, check.summary(), widgets::small(), c.on_surface_variant);
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(8.0);
                                 ui.add_enabled_ui(self.build_cancel.is_none(), |ui| {
-                                    if widgets::icon_button(ui, &th, icons::DOWNLOAD, &format!("Install the dependencies of {}", check.name)).clicked() {
+                                    if widgets::icon_button(ui, &th, icons::DOWNLOAD, &trf("Install the dependencies of {0}", &[&check.name])).clicked() {
                                         restore = Some(Some(check.project.clone()));
                                     }
                                 });
@@ -590,13 +591,13 @@ impl App {
                         // What is wrong, under the project.
                         let mut details: Vec<(String, egui::Color32)> = Vec::new();
                         if let Some(folder) = &check.other_folder {
-                            details.push((format!("Restored by another tool into {}: install again to use the workspace folder.", folder.display()), c.warning));
+                            details.push((trf("Restored by another tool into {0}: install again to use the workspace folder.", &[&folder.display().to_string()]), c.warning));
                         }
                         for missing in check.missing.iter().take(8) {
-                            details.push((format!("Missing: {missing}"), c.error));
+                            details.push((trf("Missing: {0}", &[missing]), c.error));
                         }
                         if check.missing.len() > 8 {
-                            details.push((format!("… and {} more", check.missing.len() - 8), c.error));
+                            details.push((trf("… and {0} more", &[&(check.missing.len() - 8).to_string()]), c.error));
                         }
                         for message in check.messages.iter().take(5) {
                             let error = message.to_ascii_lowercase().starts_with("error");
@@ -633,22 +634,22 @@ impl App {
                                 ui.painter().circle_filled(button.center(), 13.0, Theme::alpha(c.tertiary, 0.16));
                             }
                             widgets::paint_icon(ui, button, icons::UPGRADE, 17.0, c.tertiary);
-                            if hit.on_hover_text(format!("Update to {}", available.latest)).clicked() {
+                            if hit.on_hover_text(trf("Update to {0}", &[&available.latest])).clicked() {
                                 update.push((available.id.clone(), available.latest.clone()));
                             }
                             right = button.left() - 4.0;
                             right -= widgets::paint_badge(ui, pos2(right, rect.center().y), &available.latest, c.tertiary_container, c.on_tertiary_container) + 4.0;
                         }
-                        right -= widgets::paint_badge(ui, pos2(right, rect.center().y), package.version.as_deref().unwrap_or("central"), c.surface_container_highest, c.on_surface_variant);
+                        right -= widgets::paint_badge(ui, pos2(right, rect.center().y), package.version.as_deref().unwrap_or(tr("central")), c.surface_container_highest, c.on_surface_variant);
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 36.0, rect.center().y), right - rect.left() - 44.0, &package.id, widgets::label(), c.on_surface);
                         let hit = ui.interact(delete, ui.scope_id().with(("remove", &package.id)), Sense::click());
                         widgets::paint_icon(ui, delete, icons::DELETE, 16.0, if hit.hovered() { c.error } else { c.outline });
-                        if hit.on_hover_text("Remove package").clicked() {
+                        if hit.on_hover_text(tr("Remove package")).clicked() {
                             remove = Some(package.id.clone());
                         }
                         response.context_menu(|ui| {
                             if let Some(available) = available {
-                                if widgets::menu_item(ui, &th, icons::UPGRADE, &format!("Update to {}", available.latest), "", true) {
+                                if widgets::menu_item(ui, &th, icons::UPGRADE, &trf("Update to {0}", &[&available.latest]), "", true) {
                                     update.push((available.id.clone(), available.latest.clone()));
                                 }
                             }
@@ -675,7 +676,7 @@ impl App {
                     } else if updates.is_empty() {
                         "Every package is up to date.".to_string()
                     } else {
-                        format!("{} package(s) can be updated.", updates.len())
+                        trf("{0} package(s) can be updated.", &[&updates.len().to_string()])
                     };
                     widgets::text(ui, summary, widgets::small(), c.on_surface_variant);
                     if !updates.is_empty() {
@@ -702,11 +703,11 @@ impl App {
                             ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(c.primary, 0.12));
                         }
                         widgets::paint_icon(ui, button, icons::DOWNLOAD, 19.0, c.primary);
-                        if hit.on_hover_text(format!("Update to {}", available.latest)).clicked() {
+                        if hit.on_hover_text(trf("Update to {0}", &[&available.latest])).clicked() {
                             update.push((available.id.clone(), available.latest.clone()));
                         }
                         response.context_menu(|ui| {
-                            if widgets::menu_item(ui, &th, icons::UPGRADE, &format!("Update to {}", available.latest), "", true) {
+                            if widgets::menu_item(ui, &th, icons::UPGRADE, &trf("Update to {0}", &[&available.latest]), "", true) {
                                 update.push((available.id.clone(), available.latest.clone()));
                             }
                             if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, "Release notes on nuget.org", "", true) {
@@ -745,7 +746,7 @@ impl App {
                     Some(Err(error)) => {
                         ui.horizontal(|ui| {
                             ui.add_space(14.0);
-                            ui.add(egui::Label::new(egui::RichText::new(format!("Search failed: {error}")).font(widgets::small()).color(c.error)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(trf("Search failed: {0}", &[&error.to_string()])).font(widgets::small()).color(c.error)).wrap());
                         });
                     }
                     Some(Ok(packages)) => {
@@ -766,18 +767,18 @@ impl App {
                                 ui.painter().text(pos2(x + 6.0, rect.top() + 14.0), Align2::CENTER_CENTER, icons::VERIFIED, widgets::icon_font(14.0), c.primary);
                             }
                             widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 32.0), text_width, &package.description.replace('\n', " "), widgets::small(), c.on_surface_variant);
-                            widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 49.0), text_width, &format!("{} · {} downloads · {}", package.version, package.downloads_display(), package.authors), widgets::small(), c.outline);
+                            widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 49.0), text_width, &trf("{0} · {1} downloads · {2}", &[&package.version, &package.downloads_display(), &package.authors]), widgets::small(), c.outline);
                             let hit = ui.interact(button, ui.scope_id().with(("add", &package.id)), Sense::click());
                             let (glyph, color) = if installed { (icons::CHECK_CIRCLE, c.success) } else { (icons::DOWNLOAD, c.primary) };
                             if hit.hovered() && !installed {
                                 ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(c.primary, 0.12));
                             }
                             widgets::paint_icon(ui, button, glyph, 19.0, color);
-                            if hit.on_hover_text(if installed { "Already referenced" } else { "Add to project" }).clicked() && !installed {
+                            if hit.on_hover_text(tr(if installed { "Already referenced" } else { "Add to project" })).clicked() && !installed {
                                 add = Some((package.id.clone(), package.version.clone()));
                             }
                             response.context_menu(|ui| {
-                                if widgets::menu_item(ui, &th, icons::ADD, &format!("Add {} to {}", package.version, project.name), "", !installed) {
+                                if widgets::menu_item(ui, &th, icons::ADD, &trf("Add {0} to {1}", &[&package.version, &project.name]), "", !installed) {
                                     add = Some((package.id.clone(), package.version.clone()));
                                 }
                                 if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, "Open on nuget.org", "", true) {
@@ -854,11 +855,11 @@ impl App {
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
                     let (text, fraction) = match progress {
-                        InstallProgress::Downloading { done, total } if *total > 0 => (format!("Downloading {title} — {} / {}", format_size(*done), format_size(*total)), Some(*done as f32 / *total as f32)),
-                        InstallProgress::Downloading { done, .. } if *done > 0 => (format!("Downloading {title} — {}", format_size(*done)), None),
-                        InstallProgress::Downloading { .. } => (format!("Installing {title}…"), None),
-                        InstallProgress::Verifying => (format!("Verifying {title}…"), None),
-                        InstallProgress::Extracting => (format!("Installing {title}…"), None),
+                        InstallProgress::Downloading { done, total } if *total > 0 => (trf("Downloading {0} — {1} / {2}", &[tr(title), &format_size(*done), &format_size(*total)]), Some(*done as f32 / *total as f32)),
+                        InstallProgress::Downloading { done, .. } if *done > 0 => (trf("Downloading {0} — {1}", &[tr(title), &format_size(*done)]), None),
+                        InstallProgress::Downloading { .. } => (trf("Installing {0}…", &[tr(title)]), None),
+                        InstallProgress::Verifying => (trf("Verifying {0}…", &[tr(title)]), None),
+                        InstallProgress::Extracting => (trf("Installing {0}…", &[tr(title)]), None),
                     };
                     widgets::text(ui, text, widgets::small(), c.on_surface);
                     widgets::progress(ui, &th, fraction, ui.available_width() - 14.0);
@@ -878,7 +879,7 @@ impl App {
 
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            let intro = format!("{} toolchains found on this machine are used as they are. Missing ones can be downloaded into the workspace folder next to NextIDE: nothing is installed system-wide.", toolchain.label());
+            let intro = trf("{0} toolchains found on this machine are used as they are. Missing ones can be downloaded into the workspace folder next to NextIDE: nothing is installed system-wide.", &[toolchain.label()]);
             ui.add(egui::Label::new(egui::RichText::new(intro).font(widgets::small()).color(c.on_surface_variant)).wrap());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 rescan = widgets::icon_button(ui, &th, icons::REFRESH, "Look for the tools again").clicked();
@@ -913,11 +914,11 @@ impl App {
             let detail = match (&tool.path, &tool.problem) {
                 (Some(path), _) => path.display().to_string(),
                 (None, Some(problem)) => problem.clone(),
-                (None, None) => "Not found".to_string(),
+                (None, None) => tr("Not found").to_string(),
             };
             widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.top() + 33.0), rect.width() - 140.0, &detail, widgets::mono(10.5), c.on_surface_variant);
             if tool.managed {
-                widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), "workspace", c.secondary_container, c.on_secondary_container);
+                widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), tr("workspace"), c.secondary_container, c.on_secondary_container);
             }
         };
         for tool in &status.tools {
@@ -938,7 +939,7 @@ impl App {
                     ui.set_width(ui.available_width() - 12.0);
                     ui.horizontal(|ui| {
                         widgets::icon(ui, icons::INFO, 17.0, c.primary);
-                        ui.add(egui::Label::new(egui::RichText::new(hint).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(tr(hint)).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     });
                 });
             });
@@ -951,8 +952,8 @@ impl App {
             let installed = component.is_installed(&self.paths);
             let busy = self.sdk.installs.contains_key(&component.title());
             let (rect, _) = widgets::row(ui, &th, ("component", component.title()), 50.0, false);
-            ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 16.0), Align2::LEFT_CENTER, component.title(), widgets::label(), c.on_surface);
-            widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 35.0), rect.width() - 130.0, component.description(), widgets::small(), c.on_surface_variant);
+            ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 16.0), Align2::LEFT_CENTER, tr(&component.title()), widgets::label(), c.on_surface);
+            widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 35.0), rect.width() - 130.0, tr(component.description()), widgets::small(), c.on_surface_variant);
             let mut right = rect.right() - 26.0;
             for (glyph, tip, action) in [(icons::DOWNLOAD, if installed { "Update" } else { "Download and install" }, 0), (icons::DELETE, "Remove from the workspace", 1)] {
                 if action == 1 && !installed {
@@ -965,13 +966,13 @@ impl App {
                 }
                 let color = if busy { c.outline } else if action == 1 { c.on_surface_variant } else { c.primary };
                 widgets::paint_icon(ui, button, if action == 0 && installed { icons::UPDATE } else { glyph }, 19.0, color);
-                if response.on_hover_text(tip).clicked() && !busy {
+                if response.on_hover_text(tr(tip)).clicked() && !busy {
                     if action == 0 { install = Some(*component) } else { remove = Some(*component) }
                 }
                 right -= 34.0;
             }
             if installed {
-                widgets::paint_badge(ui, pos2(right + 8.0, rect.center().y), "installed", c.secondary_container, c.on_secondary_container);
+                widgets::paint_badge(ui, pos2(right + 8.0, rect.center().y), tr("installed"), c.secondary_container, c.on_secondary_container);
             }
         }
 
@@ -980,22 +981,22 @@ impl App {
         for &kind in toolchain.servers() {
             let Some(server) = status.server_tool(kind).cloned() else { continue };
             ui.add_space(6.0);
-            widgets::section(ui, &th, &format!("Language server — {} ({})", kind.label(), kind.language_label()));
+            widgets::section(ui, &th, &trf("Language server — {0} ({1})", &[tr(kind.label()), kind.language_label()]));
             tool_row(ui, &server, "server");
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
                     let (state, line) = self.server_state(kind);
                     let (glyph, color, text) = match &state {
-                        LspState::Ready => (icons::AUTO_AWESOME, c.success, "Running — completion, diagnostics, navigation, rename and formatting are available".to_string()),
-                        LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.primary, if line.is_empty() { "Starting…".to_string() } else { line.clone() }),
-                        LspState::Off(reason) => (icons::INFO, c.outline, reason.clone()),
+                        LspState::Ready => (icons::AUTO_AWESOME, c.success, tr("Running — completion, diagnostics, navigation, rename and formatting are available").to_string()),
+                        LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.primary, if line.is_empty() { tr("Starting…").to_string() } else { tr(&line).to_string() }),
+                        LspState::Off(reason) => (icons::INFO, c.outline, tr(reason).to_string()),
                     };
                     ui.horizontal(|ui| {
                         widgets::icon(ui, glyph, 17.0, color);
                         ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     });
-                    ui.add(egui::Label::new(egui::RichText::new(ToolComponent::Server(kind).description()).font(widgets::small()).color(c.outline)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(tr(ToolComponent::Server(kind).description())).font(widgets::small()).color(c.outline)).wrap());
                     ui.horizontal(|ui| {
                         let component = ToolComponent::Server(kind);
                         let busy = self.sdk.installs.contains_key(&component.title());
@@ -1036,7 +1037,7 @@ impl App {
         let c = th.c;
         let mut reload = false;
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(egui::RichText::new("SDKs, runtimes and tools are downloaded into the workspace folder next to NextIDE.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(tr("SDKs, runtimes and tools are downloaded into the workspace folder next to NextIDE.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 reload = widgets::icon_button(ui, &th, icons::REFRESH, "Check for available versions").clicked();
             });
@@ -1082,7 +1083,7 @@ impl App {
                                     widgets::icon(ui, icons::WARNING, 18.0, c.warning);
                                     widgets::text(ui, "No .NET SDK found", widgets::label(), c.on_surface);
                                 });
-                                ui.add(egui::Label::new(egui::RichText::new("Install one below: it is downloaded into workspace/sdks next to NextIDE, nothing is installed system-wide.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(tr("Install one below: it is downloaded into workspace/sdks next to NextIDE, nothing is installed system-wide.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
                             }
                         }
                     });
@@ -1119,12 +1120,12 @@ impl App {
                     let delete = egui::Rect::from_center_size(pos2(right - 10.0, rect.center().y), egui::Vec2::splat(24.0));
                     let response = ui.interact(delete, ui.scope_id().with(("del-sdk", &sdk_version.text)), Sense::click());
                     widgets::paint_icon(ui, delete, icons::DELETE, 16.0, if response.hovered() { c.error } else { c.outline });
-                    if response.on_hover_text("Remove from the workspace").clicked() {
+                    if response.on_hover_text(tr("Remove from the workspace")).clicked() {
                         uninstall = Some(sdk_version.clone());
                     }
                     right -= 28.0;
                 }
-                widgets::paint_badge(ui, pos2(right, rect.center().y), if sdk_version.in_workspace { "workspace" } else { "system" }, if sdk_version.in_workspace { c.primary_container } else { c.surface_container_highest }, if sdk_version.in_workspace { c.on_primary_container } else { c.on_surface_variant });
+                widgets::paint_badge(ui, pos2(right, rect.center().y), tr(if sdk_version.in_workspace { "workspace" } else { "system" }), if sdk_version.in_workspace { c.primary_container } else { c.surface_container_highest }, if sdk_version.in_workspace { c.on_primary_container } else { c.on_surface_variant });
             }
 
             // Available channels.
@@ -1141,7 +1142,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
                         ui.vertical(|ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(format!("The release feed could not be reached: {error}")).font(widgets::small()).color(c.error)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(trf("The release feed could not be reached: {0}", &[&error.to_string()])).font(widgets::small()).color(c.error)).wrap());
                             widgets::text(ui, "You can still install a channel directly:", widgets::small(), c.on_surface_variant);
                             ui.horizontal_wrapped(|ui| {
                                 for major in [11, 10, 9, 8] {
@@ -1161,20 +1162,20 @@ impl App {
                         ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 17.0), Align2::LEFT_CENTER, format!(".NET {}", channel.major), widgets::title(), c.on_surface);
                         let lts = channel.support_label();
                         widgets::paint_badge(ui, pos2(rect.left() + 118.0, rect.top() + 17.0), lts, if lts == "LTS" { c.tertiary_container } else { c.surface_container_highest }, if lts == "LTS" { c.on_tertiary_container } else { c.on_surface_variant });
-                        let detail = if channel.eol_date.is_empty() { format!("SDK {}", channel.latest_sdk) } else { format!("SDK {} · supported until {}", channel.latest_sdk, channel.eol_date) };
+                        let detail = if channel.eol_date.is_empty() { format!("SDK {}", channel.latest_sdk) } else { trf("SDK {0} · supported until {1}", &[&channel.latest_sdk, &channel.eol_date]) };
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 37.0), rect.width() - 130.0, &detail, widgets::small(), c.on_surface_variant);
                         let sdk_button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(30.0));
                         let runtime_button = egui::Rect::from_center_size(pos2(rect.right() - 60.0, rect.center().y), egui::Vec2::splat(30.0));
                         if has_sdk {
                             widgets::paint_icon(ui, sdk_button, icons::CHECK_CIRCLE, 19.0, c.success);
-                            ui.interact(sdk_button, ui.scope_id().with(("ok", &channel.version)), Sense::hover()).on_hover_text("The latest SDK of this channel is installed");
+                            ui.interact(sdk_button, ui.scope_id().with(("ok", &channel.version)), Sense::hover()).on_hover_text(tr("The latest SDK of this channel is installed"));
                         } else {
                             let response = ui.interact(sdk_button, ui.scope_id().with(("get", &channel.version)), Sense::click());
                             if response.hovered() {
                                 ui.painter().circle_filled(sdk_button.center(), 15.0, Theme::alpha(c.primary, 0.12));
                             }
                             widgets::paint_icon(ui, sdk_button, if has_any { icons::UPDATE } else { icons::DOWNLOAD }, 19.0, c.primary);
-                            if response.on_hover_text(format!("Download SDK {} into the workspace", channel.latest_sdk)).clicked() {
+                            if response.on_hover_text(trf("Download SDK {0} into the workspace", &[&channel.latest_sdk])).clicked() {
                                 install = Some((channel.version.clone(), Component::Sdk));
                             }
                             let response = ui.interact(runtime_button, ui.scope_id().with(("rt", &channel.version)), Sense::click());
@@ -1182,7 +1183,7 @@ impl App {
                                 ui.painter().circle_filled(runtime_button.center(), 15.0, Theme::alpha(c.secondary, 0.12));
                             }
                             widgets::paint_icon(ui, runtime_button, icons::MEMORY, 18.0, c.secondary);
-                            if response.on_hover_text("Download only the runtime (to run apps targeting this version)").clicked() {
+                            if response.on_hover_text(tr("Download only the runtime (to run apps targeting this version)")).clicked() {
                                 install = Some((channel.version.clone(), Component::Runtime));
                             }
                         }
@@ -1198,12 +1199,12 @@ impl App {
                 ui.vertical(|ui| {
                     let server = sdk::language_server_executable(&self.paths);
                     let (glyph, color, text) = match (&self.lsp_state, &server) {
-                        (LspState::Ready, _) => (icons::CHECK_CIRCLE, c.success, "Running — code intelligence is available".to_string()),
-                        (LspState::Loading, _) | (LspState::Starting, _) => (icons::HOURGLASS_EMPTY, c.primary, if self.lsp_status.is_empty() { "Starting…".to_string() } else { self.lsp_status.clone() }),
-                        (LspState::Off(reason), _) => (icons::INFO, c.outline, reason.clone()),
+                        (LspState::Ready, _) => (icons::CHECK_CIRCLE, c.success, tr("Running — code intelligence is available").to_string()),
+                        (LspState::Loading, _) | (LspState::Starting, _) => (icons::HOURGLASS_EMPTY, c.primary, if self.lsp_status.is_empty() { tr("Starting…").to_string() } else { tr(&self.lsp_status).to_string() }),
+                        (LspState::Off(reason), _) => (icons::INFO, c.outline, tr(reason).to_string()),
                     };
                     let text = match sdk::language_server_version(&self.paths) {
-                        Some(version) => format!("{text} · version {version}"),
+                        Some(version) => trf("{0} · version {1}", &[&text, &version]),
                         None => text,
                     };
                     ui.horizontal(|ui| {
@@ -1232,7 +1233,7 @@ impl App {
                     let installed_debugger = sdk::debugger_executable(&self.paths).is_some();
                     ui.horizontal(|ui| {
                         widgets::icon(ui, if installed_debugger { icons::CHECK_CIRCLE } else { icons::INFO }, 17.0, if installed_debugger { c.success } else { c.outline });
-                        ui.add(egui::Label::new(egui::RichText::new(if installed_debugger { "netcoredbg is installed — breakpoints, stepping and variables are available" } else { "netcoredbg (open source) is downloaded from GitHub into workspace/tools" }).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(tr(if installed_debugger { "netcoredbg is installed — breakpoints, stepping and variables are available" } else { "netcoredbg (open source) is downloaded from GitHub into workspace/tools" })).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     });
                     ui.add_enabled_ui(!self.sdk.installs.contains_key(".NET debugger"), |ui| {
                         if widgets::button(ui, &th, Btn::Tonal, Some(icons::DOWNLOAD), if installed_debugger { "Update" } else { "Install" }).clicked() {
@@ -1252,8 +1253,8 @@ impl App {
             for (id, title, description) in KNOWN_WORKLOADS {
                 let has = workloads.iter().any(|w| w == id) || (id != "maui" && id.starts_with("maui") && workloads.iter().any(|w| w == "maui"));
                 let (rect, _) = widgets::row(ui, &th, ("workload", id), 46.0, false);
-                ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 15.0), Align2::LEFT_CENTER, title, widgets::label(), c.on_surface);
-                widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 33.0), rect.width() - 64.0, description, widgets::small(), c.on_surface_variant);
+                ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 15.0), Align2::LEFT_CENTER, tr(title), widgets::label(), c.on_surface);
+                widgets::paint_text_clipped(ui, pos2(rect.left() + 14.0, rect.top() + 33.0), rect.width() - 64.0, tr(description), widgets::small(), c.on_surface_variant);
                 let button = egui::Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(30.0));
                 if has {
                     widgets::paint_icon(ui, button, icons::CHECK_CIRCLE, 19.0, c.success);
@@ -1279,7 +1280,7 @@ impl App {
         if let Some(version) = uninstall {
             match sdk::uninstall_sdk(&version) {
                 Ok(()) => {
-                    self.toast(format!(".NET SDK {} removed.", version.text), None);
+                    self.toast(trf(".NET SDK {0} removed.", &[&version.text]), None);
                     self.refresh_resources(false);
                     self.refresh_storage();
                 }
@@ -1315,13 +1316,13 @@ impl App {
         let total: u64 = self.sdk.sizes.iter().map(|s| s.2).sum();
         for (title, folder, size) in &self.sdk.sizes {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            ui.painter().text(pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, title, widgets::small(), c.on_surface);
+            ui.painter().text(pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, tr(title), widgets::small(), c.on_surface);
             ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, format_size(*size), widgets::mono(11.0), c.on_surface_variant);
             ui.painter().text(pos2(rect.right() - 90.0, rect.center().y), Align2::RIGHT_CENTER, format!("workspace/{folder}"), widgets::mono(10.5), c.outline);
         }
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            ui.add(egui::Label::new(egui::RichText::new(format!("Total {} · {}", format_size(total), self.paths.root.display())).font(widgets::small()).color(c.outline)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(trf("Total {0} · {1}", &[&format_size(total), &self.paths.root.display().to_string()])).font(widgets::small()).color(c.outline)).wrap());
         });
     }
 
@@ -1439,12 +1440,12 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.add_space(10.0);
             let options = [
-                (ProblemsScope::File, "Current file", file_name.as_ref().map(|n| format!("Problems of {n}")).unwrap_or_else(|| "No file is open".into())),
-                (ProblemsScope::Project, "Project", project.map(|p| format!("Problems of the {} project", p.name)).unwrap_or_else(|| "The current file belongs to no project".into())),
-                (ProblemsScope::All, "All projects", "Problems of every project of the solution".into()),
+                (ProblemsScope::File, "Current file", file_name.as_ref().map(|n| trf("Problems of {0}", &[n])).unwrap_or_else(|| tr("No file is open").into())),
+                (ProblemsScope::Project, "Project", project.map(|p| trf("Problems of the {0} project", &[&p.name])).unwrap_or_else(|| tr("The current file belongs to no project").into())),
+                (ProblemsScope::All, "All projects", tr("Problems of every project of the solution").into()),
             ];
             for ((value, label, tip), count) in options.into_iter().zip(counts) {
-                let text = if count > 0 { format!("{label}  {count}") } else { label.to_string() };
+                let text = if count > 0 { format!("{}  {count}", tr(label)) } else { label.to_string() };
                 if widgets::chip(ui, &th, None, &text, scope == value).on_hover_text(tip).clicked() {
                     scope = value;
                 }
@@ -1453,7 +1454,7 @@ impl App {
             for ((bit, glyph, label), count) in [(1u8, icons::ERROR, "Errors"), (2, icons::WARNING, "Warnings"), (4, icons::INFO, "Infos")].into_iter().zip(by_severity) {
                 let on = severities & bit != 0;
                 let text = format!("{count}");
-                if widgets::chip(ui, &th, Some(glyph), &text, on).on_hover_text(if on { format!("Hide the {}", label.to_lowercase()) } else { format!("Show the {}", label.to_lowercase()) }).clicked() {
+                if widgets::chip(ui, &th, Some(glyph), &text, on).on_hover_text(if on { trf("Hide the {0}", &[&tr(label).to_lowercase()]) } else { trf("Show the {0}", &[&tr(label).to_lowercase()]) }).clicked() {
                     severities ^= bit;
                 }
             }
@@ -1471,16 +1472,16 @@ impl App {
         if problems.is_empty() {
             let detail = match scope {
                 ProblemsScope::File => match &file_name {
-                    Some(name) => format!("{name} has no errors or warnings."),
+                    Some(name) => trf("{0} has no errors or warnings.", &[name]),
                     None => "Open a file to see its problems.".into(),
                 },
                 ProblemsScope::Project => match project {
-                    Some(project) => format!("The {} project has no errors or warnings.", project.name),
+                    Some(project) => trf("The {0} project has no errors or warnings.", &[&project.name]),
                     None => "The current file belongs to no project.".into(),
                 },
                 ProblemsScope::All => "Errors and warnings of every project, from the editor, the language servers and builds, are listed here.".into(),
             };
-            let detail = if severities != 7 { format!("{detail} (Some severities are hidden: see the toggles above.)") } else { detail };
+            let detail = if severities != 7 { trf("{0} (Some severities are hidden: see the toggles above.)", &[tr(&detail)]) } else { detail };
             empty_state(ui, &th, icons::TASK_ALT, "No problems", &detail);
         } else {
             let root = self.solution.as_ref().map(|s| s.root.as_path());
@@ -1522,7 +1523,7 @@ impl App {
                         if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy with code and location", "", true) {
                             ui.ctx().copy_text(format!("{} {}: {}", location, problem.code, problem.message));
                         }
-                        if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, &format!("Look up {} online", problem.code), "", !problem.code.is_empty()) {
+                        if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, &trf("Look up {0} online", &[problem.code]), "", !problem.code.is_empty()) {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://www.bing.com/search?q={}+C%23", problem.code)));
                         }
                         if let Some(action) = super::inspections::problem_menu(ui, &th, problem.path, problem.code, problem.line) {
@@ -1641,7 +1642,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(14.0);
             // Code Vision titles say what they list ("Shape — 2 inheritors").
-            let header = if self.usages.0.contains(" — ") { self.usages.0.clone() } else { format!("{} usage(s) of “{}”", self.usages.1.len(), self.usages.0) };
+            let header = if self.usages.0.contains(" — ") { self.usages.0.clone() } else { trf("{0} usage(s) of “{1}”", &[&self.usages.1.len().to_string(), &self.usages.0]) };
             widgets::text(ui, header, widgets::small(), c.on_surface_variant);
         });
         let mut open: Option<Usage> = None;

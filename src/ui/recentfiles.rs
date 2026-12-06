@@ -141,9 +141,9 @@ impl App {
                     widgets::icon(ui, icons::HISTORY, 18.0, c.primary);
                     widgets::text(ui, "Recent files", widgets::title(), c.on_surface);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let tip = if shortcut.is_empty() { "Show the edited files only".to_string() } else { format!("Show the edited files only ({shortcut})") };
+                        let tip = if shortcut.is_empty() { crate::core::i18n::tr("Show the edited files only").to_string() } else { crate::core::i18n::trf("Show the edited files only ({0})", &[&shortcut]) };
                         let mut on = popup.edited_only;
-                        if ui.checkbox(&mut on, egui::RichText::new("Edited only").font(widgets::small()).color(c.on_surface_variant)).on_hover_text(tip).changed() {
+                        if ui.checkbox(&mut on, egui::RichText::new(crate::core::i18n::tr("Edited only")).font(widgets::small()).color(c.on_surface_variant)).on_hover_text(tip).changed() {
                             popup.edited_only = on;
                             popup.selected = 0;
                             popup.focus = true;

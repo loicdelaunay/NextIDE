@@ -10,6 +10,7 @@ use super::theme::{self, Theme, ThemePreset};
 use crate::core::buffer::Buffer;
 use crate::core::build::{self, BuildAction, BuildResult, Diagnostic, OutputKind, Severity};
 use crate::core::db::{Database, SavedTab, keys};
+use crate::core::i18n::{tr, trf};
 use crate::core::index::{CodeIndex, FileHit, IndexStats, SymbolHit, TextHit, TextSearchOptions};
 use crate::core::lsp::{self, LspClient, LspEvent, LspLaunch, LspPosition};
 use crate::core::nuget::{self, Package};
@@ -528,7 +529,7 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context, paths: WorkspacePaths, startup: Startup) -> Result<Self, String> {
-        paths.ensure_created().map_err(|e| format!("Cannot create the workspace folder {}: {e}", paths.root.display()))?;
+        paths.ensure_created().map_err(|e| trf("Cannot create the workspace folder {0}: {1}", &[&paths.root.display().to_string(), &e.to_string()]))?;
         super::shell::install_crash_log(paths.logs.clone());
         let db = Database::open(&paths.database)?;
         let mut env = DotnetEnv::new(paths.clone());
@@ -741,7 +742,7 @@ impl App {
     pub(super) fn set_font(&mut self, key: &str, path: Option<&Path>) {
         if let Some(path) = path {
             if crate::core::fonts::load(path).is_none() {
-                self.error(format!("{} is not a usable font.", path.display()));
+                self.error(trf("{0} is not a usable font.", &[&path.display().to_string()]));
                 return;
             }
         }
@@ -900,8 +901,8 @@ impl App {
     pub(super) fn open_in_new_window(&mut self, path: &Path) {
         let result = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--open").arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
         match result {
-            Ok(_) => self.toast(format!("Opening {} in a new window…", path.file_name().and_then(|n| n.to_str()).unwrap_or("the solution")), Some(Severity::Info)),
-            Err(error) => self.error(format!("Could not start a new window: {error}")),
+            Ok(_) => self.toast(trf("Opening {0} in a new window…", &[path.file_name().and_then(|n| n.to_str()).unwrap_or(tr("the solution"))]), Some(Severity::Info)),
+            Err(error) => self.error(trf("Could not start a new window: {0}", &[&error.to_string()])),
         }
     }
 
@@ -982,7 +983,7 @@ impl App {
         }
         self.db.set_setting(&format!("{}{}", keys::RESTORED_PREFIX, solution.path.to_string_lossy()), "1");
         if (dotnet_needed || native_needed) && self.build_cancel.is_none() {
-            self.toast(format!("Installing the dependencies of {} (first opening)…", solution.name), None);
+            self.toast(trf("Installing the dependencies of {0} (first opening)…", &[&solution.name]), None);
             self.build(BuildAction::Restore);
         }
     }
@@ -1491,7 +1492,7 @@ impl App {
                         if !word.is_empty() && kind.map(|k| self.server_ready(k)).unwrap_or(false) {
                             self.dialog = Some(Dialog::rename(doc.path.clone(), word.start, doc.buffer.slice(word)));
                         } else if let Some(kind) = kind {
-                            self.toast(format!("Rename needs the {} language server (still loading or not installed).", kind.language_label()), None);
+                            self.toast(trf("Rename needs the {0} language server (still loading or not installed).", &[kind.language_label()]), None);
                         }
                     }
                 }
@@ -1511,7 +1512,7 @@ impl App {
                     if (size - self.th.editor_font_size).abs() > 0.01 {
                         self.th.editor_font_size = size;
                         self.db.set_setting(keys::EDITOR_FONT_SIZE, &format!("{size:.1}"));
-                        self.toast(format!("Editor font size: {size:.1} (Ctrl + mouse wheel)"), None);
+                        self.toast(trf("Editor font size: {0} (Ctrl + mouse wheel)", &[&format!("{size:.1}")]), None);
                     }
                 }
                 EditorAction::OpenPreview => {
@@ -1530,7 +1531,7 @@ impl App {
                     let Some(kind) = kind.filter(|k| self.client(*k).is_some()) else {
                         if matches!(other, EditorAction::FindReferences { .. }) {
                             match kind.and_then(ServerKind::toolchain) {
-                                Some(toolchain) => self.toast(format!("Navigation needs {}: install it from Settings > SDKs > {}.", toolchain.server().label(), toolchain.short()), None),
+                                Some(toolchain) => self.toast(trf("Navigation needs {0}: install it from Settings > SDKs > {1}.", &[tr(toolchain.server().label()), toolchain.short()]), None),
                                 None => self.toast("Navigation needs a language server for this file type.", None),
                             }
                         }
@@ -1671,8 +1672,8 @@ impl App {
         let note = match self.server_kind(index) {
             Some(kind) => match self.server_state(kind).0 {
                 LspState::Ready => None,
-                LspState::Loading | LspState::Starting => Some(format!("Basic completion: {} is still loading the projects", kind.label())),
-                LspState::Off(_) => Some(format!("Basic completion: {} is not running (Settings > SDKs)", kind.label())),
+                LspState::Loading | LspState::Starting => Some(trf("Basic completion: {0} is still loading the projects", &[tr(kind.label())])),
+                LspState::Off(_) => Some(trf("Basic completion: {0} is not running (Settings > SDKs)", &[tr(kind.label())])),
             },
             None => None,
         };
@@ -1994,7 +1995,7 @@ impl App {
                     many => {
                         let items = self.to_usages(many);
                         let word = self.doc_index(&path).map(|i| { let d = &self.docs[i]; d.buffer.slice(d.buffer.word_range(at)) }).unwrap_or_default();
-                        self.show_usages(format!("{word} — {} definitions", items.len()), items, None);
+                        self.show_usages(trf("{0} — {1} definitions", &[&word, &items.len().to_string()]), items, None);
                     }
                 }
             }
@@ -2012,7 +2013,7 @@ impl App {
                 let locations = lsp::parse_locations(&value);
                 let items = self.to_usages(&locations);
                 let word = self.usages.0.clone();
-                let title = format!("{word} — {}", match items.len() { 1 => "1 usage".to_string(), n => format!("{n} usages") });
+                let title = format!("{word} — {}", match items.len() { 1 => tr("1 usage").to_string(), n => trf("{0} usages", &[&n.to_string()]) });
                 self.show_usages(title, items, None);
             }
             Pending::Format { path, version, save } => {
@@ -2039,7 +2040,7 @@ impl App {
                     self.toast("Nothing was renamed.", None);
                     return;
                 }
-                self.toast(format!("Renamed {count} occurrence(s) in {files} file(s)."), None);
+                self.toast(trf("Renamed {0} occurrence(s) in {1} file(s).", &[&count.to_string(), &files.to_string()]), None);
             }
             Pending::CodeActions { path, version, at } => {
                 if let Some(index) = self.doc_index(&path) {
@@ -2095,7 +2096,7 @@ impl App {
                 let length = hit.name.chars().count();
                 self.open_at(&hit.path, hit.line, hit.column.saturating_sub(1), length);
             }
-            None => self.toast(format!("{} has no source in the solution.", label.trim_start_matches(':').trim()), None),
+            None => self.toast(trf("{0} has no source in the solution.", &[label.trim_start_matches(':').trim()]), None),
         }
     }
 
@@ -2224,7 +2225,7 @@ impl App {
                 self.pending.insert((kind, id), Pending::Command);
             }
         } else if applied == 0 {
-            self.toast(format!("“{title}” changed nothing."), None);
+            self.toast(trf("“{0}” changed nothing.", &[&title]), None);
         }
     }
 
@@ -2417,7 +2418,7 @@ impl App {
             return;
         }
         let Some(project) = solution.projects.iter().find(|x| x.path == config.project).cloned() else {
-            self.toast(format!("The project of the run configuration \"{}\" is not in the solution.", config.name), None);
+            self.toast(trf("The project of the run configuration \"{0}\" is not in the solution.", &[&config.name]), None);
             return;
         };
         if project.is_dotnet() && self.env.active().is_none() {
@@ -2503,7 +2504,7 @@ impl App {
                 let resolved = match known {
                     Some(known) => sdk::resolve_download(&known, component),
                     None => sdk::fetch_channels().and_then(|list| {
-                        let found = list.into_iter().find(|c| c.version == channel).ok_or_else(|| format!(".NET {channel} is not published in the release feed."))?;
+                        let found = list.into_iter().find(|c| c.version == channel).ok_or_else(|| trf(".NET {0} is not published in the release feed.", &[&channel]))?;
                         sdk::resolve_download(&found, component)
                     }),
                 };
@@ -2560,11 +2561,11 @@ impl App {
 
     pub(super) fn install_workload(&mut self, id: &str) {
         let id = id.to_string();
-        self.run_tool(&format!("Install workload {id}"), false, move |env, sink| {
+        self.run_tool(&trf("Install workload {0}", &[&id]), false, move |env, sink| {
             let spec = env.dotnet(&["workload", "install", &id], None)?;
             match crate::core::process::run(&spec, &CancelToken::new(), sink)? {
                 Some(0) => Ok(()),
-                Some(code) => Err(format!("dotnet workload install exited with code {code}.")),
+                Some(code) => Err(trf("dotnet workload install exited with code {0}.", &[&code.to_string()])),
                 None => Err("Cancelled.".into()),
             }
         });
@@ -2585,7 +2586,7 @@ impl App {
         }
         // Stay in the editor: progress is shown in the status bar (and in Settings › SDKs & tools).
         let count = resources.len();
-        self.toast(format!("Downloading {count} component(s) into the workspace — progress is shown in the status bar."), None);
+        self.toast(trf("Downloading {0} component(s) into the workspace — progress is shown in the status bar.", &[&count.to_string()]), None);
     }
 
     pub(super) fn install_grpcurl(&mut self) {
@@ -2673,19 +2674,19 @@ impl App {
     }
 
     pub(super) fn add_package(&mut self, project: PathBuf, id: String, version: Option<String>) {
-        let title = format!("Add {id} to {}", project.file_stem().and_then(|s| s.to_str()).unwrap_or("project"));
+        let title = trf("Add {0} to {1}", &[&id, project.file_stem().and_then(|s| s.to_str()).unwrap_or("project")]);
         self.run_tool(&title, true, move |env, sink| match nuget::add_package(env, &project, &id, version.as_deref(), &CancelToken::new(), sink)? {
             Some(0) => Ok(()),
-            Some(code) => Err(format!("dotnet add package exited with code {code}.")),
+            Some(code) => Err(trf("dotnet add package exited with code {0}.", &[&code.to_string()])),
             None => Err("Cancelled.".into()),
         });
     }
 
     pub(super) fn remove_package(&mut self, project: PathBuf, id: String) {
-        let title = format!("Remove {id}");
+        let title = trf("Remove {0}", &[&id]);
         self.run_tool(&title, true, move |env, sink| match nuget::remove_package(env, &project, &id, &CancelToken::new(), sink)? {
             Some(0) => Ok(()),
-            Some(code) => Err(format!("dotnet remove package exited with code {code}.")),
+            Some(code) => Err(trf("dotnet remove package exited with code {0}.", &[&code.to_string()])),
             None => Err("Cancelled.".into()),
         });
     }
@@ -2716,14 +2717,14 @@ impl App {
     }
 
     pub(super) fn update_packages(&mut self, project: PathBuf, packages: Vec<(String, String)>) {
-        let title = if packages.len() == 1 { format!("Update {} to {}", packages[0].0, packages[0].1) } else { format!("Update {} packages", packages.len()) };
+        let title = if packages.len() == 1 { trf("Update {0} to {1}", &[&packages[0].0, &packages[0].1]) } else { trf("Update {0} packages", &[&packages.len().to_string()]) };
         self.run_tool(&title, true, move |env, sink| {
             let sink: std::sync::Arc<dyn Fn(&str, bool) + Send + Sync> = std::sync::Arc::from(sink);
             for (id, version) in &packages {
                 let line_sink = sink.clone();
                 match nuget::add_package(env, &project, id, Some(version), &CancelToken::new(), move |line, error| line_sink(line, error))? {
                     Some(0) => {}
-                    Some(code) => return Err(format!("dotnet add package {id} exited with code {code}.")),
+                    Some(code) => return Err(trf("dotnet add package {0} exited with code {1}.", &[&id, &code.to_string()])),
                     None => return Err("Cancelled.".into()),
                 }
             }
@@ -2804,12 +2805,12 @@ impl App {
                             if result.cancelled {
                                 self.toast("Build cancelled.", None);
                             } else if result.success {
-                                self.toast(format!("{} succeeded in {:.1}s", result.action.label(), result.seconds), Some(Severity::Info));
+                                self.toast(trf("{0} succeeded in {1}s", &[tr(result.action.label()), &format!("{:.1}", result.seconds)]), Some(Severity::Info));
                                 if warnings == 0 && self.layout.visible(Tool::Build) && self.startup.screenshot.is_none() {
                                     // Leave the log visible; nothing to fix.
                                 }
                             } else {
-                                self.toast(format!("{} failed: {errors} error(s), {warnings} warning(s)", result.action.label()), Some(Severity::Error));
+                                self.toast(trf("{0} failed: {1} error(s), {2} warning(s)", &[tr(result.action.label()), &errors.to_string(), &warnings.to_string()]), Some(Severity::Error));
                                 self.show_tool(Tool::Problems);
                             }
                             self.explorer.refresh();
@@ -2828,7 +2829,7 @@ impl App {
                     self.index_progress = None;
                     match result {
                         Ok(stats) => self.index_stats = Some(stats),
-                        Err(error) if error != "Cancelled." => self.error(format!("Indexing failed: {error}")),
+                        Err(error) if error != "Cancelled." => self.error(trf("Indexing failed: {0}", &[&error])),
                         Err(_) => {}
                     }
                 }
@@ -2866,12 +2867,12 @@ impl App {
                             self.refresh_storage();
                         }
                         Ok(()) => {
-                            self.toast(format!("{key} installed in the workspace."), Some(Severity::Info));
+                            self.toast(trf("{0} installed in the workspace.", &[tr(&key)]), Some(Severity::Info));
                             self.refresh_resources(false);
                             self.refresh_storage();
                             self.prepare_language_server();
                         }
-                        Err(error) => self.error(format!("{key}: {error}")),
+                        Err(error) => self.error(trf("{0}: {1}", &[tr(&key), tr(&error)])),
                     }
                 }
                 Msg::Workloads(list) => {
@@ -2888,7 +2889,7 @@ impl App {
                     self.sdk.busy_tool = None;
                     match result {
                         Ok(()) => {
-                            self.toast(format!("{title}: done."), Some(Severity::Info));
+                            self.toast(trf("{0}: done.", &[&title]), Some(Severity::Info));
                             self.refresh_workloads();
                             self.refresh_storage();
                             if reload_solution {
@@ -2905,7 +2906,7 @@ impl App {
                             }
                         }
                         Err(error) => {
-                            self.error(format!("{title}: {error}"));
+                            self.error(trf("{0}: {1}", &[&title, tr(&error)]));
                             self.show_tool(Tool::Tools);
                         }
                     }
@@ -2993,8 +2994,8 @@ impl App {
                                 self.dialog = Some(Dialog::Update);
                             }
                         }
-                        Ok(None) if manual => self.toast(format!("NextIDE {} is up to date.", update::CURRENT_VERSION), Some(Severity::Info)),
-                        Err(error) if manual => self.error(format!("Could not check for updates: {error}")),
+                        Ok(None) if manual => self.toast(trf("NextIDE {0} is up to date.", &[update::CURRENT_VERSION]), Some(Severity::Info)),
+                        Err(error) if manual => self.error(trf("Could not check for updates: {0}", &[&error.to_string()])),
                         _ => {}
                     }
                 }
@@ -3014,7 +3015,7 @@ impl App {
                         }
                         (Err(error), release) => {
                             self.update = release.map(UpdateState::Available).unwrap_or_default();
-                            self.error(format!("Update failed: {error}"));
+                            self.error(trf("Update failed: {0}", &[&error.to_string()]));
                         }
                         _ => {}
                     }

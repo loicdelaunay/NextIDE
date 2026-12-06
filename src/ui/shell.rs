@@ -13,6 +13,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::build::{BuildAction, Severity};
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::syntax::SymbolKind;
 use egui::{Align, Align2, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use std::path::PathBuf;
@@ -103,7 +104,7 @@ impl App {
         }
         self.quick = None;
         let crash = self.paths.logs.join("crash.log");
-        self.error(format!("An internal error occurred; the IDE kept running. Details in {}", crash.display()));
+        self.error(trf("An internal error occurred; the IDE kept running. Details in {0}", &[&crash.display().to_string()]));
         self.ctx.request_repaint();
     }
 
@@ -334,13 +335,13 @@ impl App {
     }
 
     pub(super) fn pick_folder(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new().set_title("Open a solution folder").pick_folder() {
+        if let Some(folder) = rfd::FileDialog::new().set_title(tr("Open a solution folder")).pick_folder() {
             self.request_open_solution(&folder);
         }
     }
 
     pub(super) fn pick_solution(&mut self) {
-        if let Some(file) = rfd::FileDialog::new().set_title("Open a solution or project").add_filter("Solutions and projects", &["sln", "slnx", "csproj", "fsproj", "vbproj"]).pick_file() {
+        if let Some(file) = rfd::FileDialog::new().set_title(tr("Open a solution or project")).add_filter(tr("Solutions and projects"), &["sln", "slnx", "csproj", "fsproj", "vbproj"]).pick_file() {
             self.request_open_solution(&file);
         }
     }
@@ -378,7 +379,7 @@ impl App {
             // The solution name opens a quick project switcher.
             ui.add_space(8.0);
             let name = self.solution.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| "Open a project".to_string());
-            let switcher = widgets::chip(ui, th, Some(icons::ACCOUNT_TREE), &name, self.solution.is_some()).on_hover_text("Switch project");
+            let switcher = widgets::chip(ui, th, Some(icons::ACCOUNT_TREE), &name, self.solution.is_some()).on_hover_text(tr("Switch project"));
             let mut switch_to: Option<PathBuf> = None;
             let mut switch_other: Option<&'static str> = None;
             egui::Popup::menu(&switcher).width(360.0).show(|ui| {
@@ -436,9 +437,9 @@ impl App {
                 }
                 // A new version: the green download button, as in Discord.
                 let update_tip = match &self.update {
-                    super::app::UpdateState::Available(release) => Some(format!("NextIDE {} is available — update now", release.version)),
-                    super::app::UpdateState::Downloading(release, fraction) => Some(format!("Downloading NextIDE {} — {:.0}%", release.version, fraction * 100.0)),
-                    super::app::UpdateState::Ready(release) => Some(format!("NextIDE {} is installed — restart to use it", release.version)),
+                    super::app::UpdateState::Available(release) => Some(trf("NextIDE {0} is available — update now", &[&release.version])),
+                    super::app::UpdateState::Downloading(release, fraction) => Some(trf("Downloading NextIDE {0} — {1}%", &[&release.version, &format!("{:.0}", fraction * 100.0)])),
+                    super::app::UpdateState::Ready(release) => Some(trf("NextIDE {0} is installed — restart to use it", &[&release.version])),
                     _ => None,
                 };
                 if let Some(update_tip) = update_tip {
@@ -490,7 +491,7 @@ impl App {
                     let runnable = solution.projects.iter().any(|p| p.is_runnable());
                     if runnable || !self.run_configs.configs.is_empty() {
                         let current = self.run_configs.selected().map(|c| c.name.clone());
-                        let shown = current.clone().unwrap_or_else(|| "Add configuration…".into());
+                        let shown = current.clone().unwrap_or_else(|| tr("Add configuration…").into());
                         let mut choose: Option<String> = None;
                         let mut edit = false;
                         let kind_of = |config: &crate::core::runconfig::RunConfig| solution.projects.iter().find(|p| p.path == config.project).map(|p| super::explorer::project_icon(p.kind)).unwrap_or_else(|| super::compound::config_icon(config));
@@ -512,7 +513,7 @@ impl App {
                             }
                         })
                         .response
-                        .on_hover_text("Run configuration: what Run and Debug start");
+                        .on_hover_text(tr("Run configuration: what Run and Debug start"));
                         if let Some(name) = choose {
                             self.select_run_config(&name);
                         }
@@ -807,7 +808,7 @@ impl App {
                 })
                 .response
                 .interact(Sense::click());
-            if problems.on_hover_text("Open the problems list").clicked() {
+            if problems.on_hover_text(tr("Open the problems list")).clicked() {
                 self.toggle_tool(Tool::Problems);
             }
             ui.add_space(8.0);
@@ -820,11 +821,11 @@ impl App {
             } else if self.run_cancel.is_some() {
                 Some("Running".to_string())
             } else if let Some((done, total)) = self.index_progress {
-                Some(if total > 0 { format!("Indexing {done}/{total}") } else { "Indexing…".to_string() })
+                Some(if total > 0 { trf("Indexing {0}/{1}", &[&done.to_string(), &total.to_string()]) } else { "Indexing…".to_string() })
             } else if let Some(tool) = &self.sdk.busy_tool {
                 Some(format!("{tool}…"))
             } else if !self.sdk.installs.is_empty() {
-                Some(format!("Downloading {}…", self.sdk.installs.keys().next().cloned().unwrap_or_default()))
+                Some(trf("Downloading {0}…", &[tr(&self.sdk.installs.keys().next().cloned().unwrap_or_default())]))
             } else if matches!(self.lsp_state, LspState::Starting | LspState::Loading) {
                 Some(if self.lsp_status.is_empty() { "Loading projects…".to_string() } else { self.lsp_status.clone() })
             } else if let Some(server) = self.servers.values().find(|s| s.client.is_some() && s.state == LspState::Starting) {
@@ -848,12 +849,12 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 match &self.update {
                     super::app::UpdateState::Available(release) | super::app::UpdateState::Ready(release) => {
-                        if widgets::chip(ui, th, Some(icons::SYSTEM_UPDATE_ALT), &format!("Update {}", release.version), true).clicked() {
+                        if widgets::chip(ui, th, Some(icons::SYSTEM_UPDATE_ALT), &trf("Update {0}", &[&release.version]), true).clicked() {
                             self.dialog = Some(Dialog::Update);
                         }
                     }
                     super::app::UpdateState::Downloading(_, fraction) => {
-                        widgets::text(ui, format!("Updating… {:.0}%", fraction * 100.0), widgets::small(), c.primary);
+                        widgets::text(ui, trf("Updating… {0}%", &[&format!("{:.0}", fraction * 100.0)]), widgets::small(), c.primary);
                     }
                     _ => {}
                 }
@@ -868,7 +869,7 @@ impl App {
                     Some(toolchain) => match self.toolchains.get(&toolchain) {
                         Some(status) => {
                             let main = status.tools.iter().find(|t| t.found());
-                            (main.map(|t| format!("{} {}", t.name, t.version.clone().unwrap_or_default())).unwrap_or_else(|| format!("No {} toolchain", toolchain.short())), status.is_ready())
+                            (main.map(|t| format!("{} {}", t.name, t.version.clone().unwrap_or_default())).unwrap_or_else(|| trf("No {0} toolchain", &[toolchain.short()])), status.is_ready())
                         }
                         None => (toolchain.short().to_string(), true),
                     },
@@ -878,7 +879,7 @@ impl App {
                     },
                 };
                 let response = widgets::text(ui, sdk_text, widgets::small(), if sdk_ok { c.on_surface_variant } else { c.error }).interact(Sense::click());
-                if response.on_hover_text("Manage SDKs and toolchains").clicked() {
+                if response.on_hover_text(tr("Manage SDKs and toolchains")).clicked() {
                     if let Some(toolchain) = toolchain {
                         self.sdk.lang = super::app::SdkLang::Toolchain(toolchain);
                     }
@@ -887,9 +888,9 @@ impl App {
                 let (state, _) = self.server_state(kind);
                 let language = kind.language_label();
                 let (glyph, color, tip) = match &state {
-                    LspState::Ready => (icons::AUTO_AWESOME, c.primary, format!("{language} code intelligence is ready ({})", kind.label())),
-                    LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.on_surface_variant, format!("{language} code intelligence is loading")),
-                    LspState::Off(reason) => (icons::AUTO_AWESOME, c.outline, reason.clone()),
+                    LspState::Ready => (icons::AUTO_AWESOME, c.primary, trf("{0} code intelligence is ready ({1})", &[language, tr(kind.label())])),
+                    LspState::Starting | LspState::Loading => (icons::HOURGLASS_EMPTY, c.on_surface_variant, trf("{0} code intelligence is loading", &[language])),
+                    LspState::Off(reason) => (icons::AUTO_AWESOME, c.outline, tr(reason).to_string()),
                 };
                 widgets::icon(ui, glyph, 14.0, color).on_hover_text(tip);
                 if let Some(doc) = self.docs.get(self.active) {
@@ -898,26 +899,26 @@ impl App {
                     widgets::text(ui, match doc.buffer.line_ending { "\r\n" => "CRLF", "\r" => "CR", _ => "LF" }, widgets::small(), c.on_surface_variant);
                     widgets::text(ui, if doc.bom { "UTF-8 BOM" } else { "UTF-8" }, widgets::small(), c.on_surface_variant);
                     // Indentation, and where it comes from (.editorconfig or the default).
-                    let indent = if doc.indent == "\t" { format!("Tab {}", doc.config.tab_width()) } else { format!("Spaces {}", doc.indent.len()) };
+                    let indent = if doc.indent == "\t" { trf("Tab {0}", &[&doc.config.tab_width().to_string()]) } else { trf("Spaces {0}", &[&doc.indent.len().to_string()]) };
                     let source = if doc.config.files.is_empty() {
-                        "Default indentation (no .editorconfig applies to this file)".to_string()
+                        tr("Default indentation (no .editorconfig applies to this file)").to_string()
                     } else {
                         let files: Vec<String> = doc.config.files.iter().map(|f| f.display().to_string()).collect();
-                        format!("From .editorconfig:\n{}", files.join("\n"))
+                        trf("From .editorconfig:\n{0}", &[&files.join("\n")])
                     };
                     let color = if doc.config.files.is_empty() { c.on_surface_variant } else { c.primary };
                     widgets::text(ui, indent, widgets::small(), color).on_hover_text(source);
                     let selected = doc.sel.range().len();
-                    let mut position = if selected > 0 { format!("Ln {}, Col {} ({selected} selected)", line + 1, column + 1) } else { format!("Ln {}, Col {}", line + 1, column + 1) };
+                    let mut position = if selected > 0 { trf("Ln {0}, Col {1} ({2} selected)", &[&(line + 1).to_string(), &(column + 1).to_string(), &selected.to_string()]) } else { trf("Ln {0}, Col {1}", &[&(line + 1).to_string(), &(column + 1).to_string()]) };
                     // Multiple carets: how many, and what they select together.
                     if doc.caret_count() > 1 {
                         let selected: usize = doc.all_carets().0.iter().map(|s| s.range().len()).sum();
-                        position = if selected > 0 { format!("{} carets ({selected} selected)", doc.caret_count()) } else { format!("{} carets", doc.caret_count()) };
+                        position = if selected > 0 { trf("{0} carets ({1} selected)", &[&doc.caret_count().to_string(), &selected.to_string()]) } else { trf("{0} carets", &[&doc.caret_count().to_string()]) };
                     }
                     widgets::text(ui, position, widgets::small(), c.on_surface_variant);
                 }
                 if let Some(stats) = &self.index_stats {
-                    widgets::text(ui, format!("{} files · {} symbols", stats.files, stats.symbols), widgets::small(), c.outline).on_hover_text(format!("Code index up to date ({:.2}s, {} file(s) re-indexed)", stats.seconds, stats.updated));
+                    widgets::text(ui, trf("{0} files · {1} symbols", &[&stats.files.to_string(), &stats.symbols.to_string()]), widgets::small(), c.outline).on_hover_text(trf("Code index up to date ({0}s, {1} file(s) re-indexed)", &[&format!("{:.2}", stats.seconds), &stats.updated.to_string()]));
                 }
             });
         });
@@ -1010,7 +1011,7 @@ impl App {
                             None => break,
                         };
                         painter.rect(zone.shrink(4.0), CornerRadius::same(10), Theme::alpha(c.primary_container, 0.55), egui::Stroke::new(2.0, c.primary), egui::StrokeKind::Inside);
-                        painter.text(zone.center(), Align2::CENTER_CENTER, label, egui::FontId::new(14.0, super::theme::medium()), c.on_primary_container);
+                        painter.text(zone.center(), Align2::CENTER_CENTER, tr(label), egui::FontId::new(14.0, super::theme::medium()), c.on_primary_container);
                         drop = Some(action);
                         break;
                     }
@@ -1023,7 +1024,7 @@ impl App {
         if let Some(p) = pointer {
             let name = self.docs[from].name.clone();
             let hint = match drop {
-                Some(TabDrop::Float) => format!("  {name}  ·  new window  "),
+                Some(TabDrop::Float) => trf("  {0}  ·  new window  ", &[&name]),
                 _ => format!("  {name}  "),
             };
             let galley = painter.layout_no_wrap(hint, widgets::label(), c.on_primary);
@@ -1342,28 +1343,28 @@ impl App {
                         let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                         super::fileicons::paint(ui.painter(), rect.center(), 12.5, &doc_path, false);
                     }
-                    widgets::text(ui, text, widgets::small(), c.on_surface_variant);
+                    ui.label(egui::RichText::new(text.as_str()).font(widgets::small()).color(c.on_surface_variant)); // names: not translated
                 }
                 if read_only {
                     ui.add_space(8.0);
-                    widgets::badge(ui, "read-only", c.tertiary_container, c.on_tertiary_container);
+                    widgets::badge(ui, tr("read-only"), c.tertiary_container, c.on_tertiary_container);
                     // Metadata of a framework or package type: ILSpy's decompilation instead.
-                    if doc_path.extension().is_some_and(|e| e == "cs") && widgets::chip(ui, th, Some(icons::LIBRARY_BOOKS), "Decompile with ILSpy", false).on_hover_text("Decompile this type with ILSpy (Assembly Explorer)").clicked() {
+                    if doc_path.extension().is_some_and(|e| e == "cs") && widgets::chip(ui, th, Some(icons::LIBRARY_BOOKS), "Decompile with ILSpy", false).on_hover_text(tr("Decompile this type with ILSpy (Assembly Explorer)")).clicked() {
                         decompile = true;
                     }
                 }
                 if http_file {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.http_editor_bar(ui, th, &doc_path);
-                        if widgets::chip(ui, th, Some(icons::SEND), "Send", false).on_hover_text("Send the request under the caret (Ctrl+Enter)").clicked() {
+                        if widgets::chip(ui, th, Some(icons::SEND), "Send", false).on_hover_text(tr("Send the request under the caret (Ctrl+Enter)")).clicked() {
                             send = true;
                         }
                         let label = match &environment {
-                            Some(name) => format!("Env: {name}"),
+                            Some(name) => trf("Env: {0}", &[name]),
                             None => "No environment".to_string(),
                         };
                         let response = widgets::chip(ui, th, Some(icons::TUNE), &label, environment.is_some())
-                            .on_hover_text("The variables of http-client.env.json (and http-client.private.env.json) used by {{name}}");
+                            .on_hover_text(tr("The variables of http-client.env.json (and http-client.private.env.json) used by {{name}}"));
                         egui::Popup::menu(&response).show(|ui| {
                             ui.set_min_width(200.0);
                             if widgets::menu_check(ui, th, environment.is_none(), "No environment") {
@@ -1375,7 +1376,7 @@ impl App {
                                 }
                             }
                             if environments.is_empty() {
-                                ui.add(egui::Label::new(egui::RichText::new("Add an http-client.env.json next to the file:\n{ \"dev\": { \"host\": \"http://localhost:5000\" } }").font(widgets::small()).color(c.outline)));
+                                ui.add(egui::Label::new(egui::RichText::new(tr("Add an http-client.env.json next to the file:\n{ \"dev\": { \"host\": \"http://localhost:5000\" } }")).font(widgets::small()).color(c.outline)));
                             }
                         });
                     });
@@ -1383,7 +1384,7 @@ impl App {
                 // A web page: its live preview in the browser.
                 if previewable {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::chip(ui, th, Some(icons::OPEN_IN_BROWSER), "Preview", false).on_hover_text("Open the page in the browser; it reloads as you type").clicked() {
+                        if widgets::chip(ui, th, Some(icons::OPEN_IN_BROWSER), "Preview", false).on_hover_text(tr("Open the page in the browser; it reloads as you type")).clicked() {
                             preview = true;
                         }
                     });
@@ -1535,7 +1536,7 @@ impl App {
                         if recent.pinned {
                             widgets::paint_icon(ui, egui::Rect::from_center_size(pos2(rect.right() - 54.0, rect.center().y), vec2(20.0, 20.0)), icons::PUSH_PIN, 15.0, c.primary);
                         }
-                        if remove_response.on_hover_text("Remove from the list").clicked() {
+                        if remove_response.on_hover_text(tr("Remove from the list")).clicked() {
                             forget = Some(recent.path.clone());
                         } else if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             if exists {
@@ -1555,7 +1556,7 @@ impl App {
                             widgets::icon(ui, icons::STORAGE, 20.0, c.secondary);
                             ui.vertical(|ui| {
                                 widgets::text(ui, "Everything stays next to the executable", widgets::label(), c.on_surface);
-                                ui.add(egui::Label::new(egui::RichText::new(format!("SDKs, NuGet packages, the language server and caches are downloaded on demand into\n{}\nSettings, history and the code index live in {}", self.paths.root.display(), self.paths.database.display())).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(trf("SDKs, NuGet packages, the language server and caches are downloaded on demand into\n{0}\nSettings, history and the code index live in {1}", &[&self.paths.root.display().to_string(), &self.paths.database.display().to_string()])).font(widgets::small()).color(c.on_surface_variant)).wrap());
                             });
                         });
                     });
@@ -1804,7 +1805,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
                         widgets::icon(ui, icons::TIPS_AND_UPDATES, 14.0, c.tertiary);
-                        widgets::text(ui, format!("No exact match — showing results for “{near}”"), widgets::small(), c.on_surface_variant);
+                        widgets::text(ui, trf("No exact match — showing results for “{0}”", &[near]), widgets::small(), c.on_surface_variant);
                     });
                 }
                 let message = if self.solution.is_none() && quick.tab != QuickTab::Actions {
@@ -1823,7 +1824,7 @@ impl App {
                 if let Some(message) = message {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
-                        ui.add(egui::Label::new(egui::RichText::new(message).font(widgets::small()).color(c.outline)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(tr(&message)).font(widgets::small()).color(c.outline)).wrap());
                     });
                 }
 
@@ -1835,7 +1836,7 @@ impl App {
                     for (index, row) in rows.iter().enumerate() {
                         if let QuickRow::Header(tab, count) = row {
                             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-                            ui.painter().text(pos2(rect.left() + 10.0, rect.center().y + 2.0), Align2::LEFT_CENTER, tab.title().to_uppercase(), widgets::label_small(), c.primary);
+                            ui.painter().text(pos2(rect.left() + 10.0, rect.center().y + 2.0), Align2::LEFT_CENTER, tr(tab.title()).to_uppercase(), widgets::label_small(), c.primary);
                             ui.painter().text(pos2(rect.right() - 10.0, rect.center().y + 2.0), Align2::RIGHT_CENTER, count.to_string(), widgets::label_small(), c.outline);
                             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 switch_to = Some(*tab);
@@ -1853,7 +1854,7 @@ impl App {
                                 let symbol = if matches!(row, QuickRow::Type(_)) { &quick.types[*i] } else { &quick.members[*i] };
                                 widgets::paint_icon(ui, icon_rect, symbol_icon(symbol.kind), 18.0, if selected { fg } else { c.primary });
                                 let name_width = widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() * 0.45, &symbol.name, widgets::label(), fg);
-                                let kind_width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), symbol.kind.label(), c.surface_container_highest, c.on_surface_variant);
+                                let kind_width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), tr(symbol.kind.label()), c.surface_container_highest, c.on_surface_variant);
                                 let file = symbol.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                                 let location = if symbol.container.is_empty() { format!("{file}:{}", symbol.line) } else { format!("{} · {file}:{}", symbol.container, symbol.line) };
                                 widgets::paint_text_clipped(ui, pos2(rect.left() + 52.0 + name_width, rect.center().y), rect.width() - name_width - kind_width - 76.0, &location, widgets::small(), muted);
@@ -1884,7 +1885,7 @@ impl App {
                             }
                             QuickRow::More(tab, count) => {
                                 widgets::paint_icon(ui, icon_rect, if *tab == QuickTab::Text { icons::MANAGE_SEARCH } else { icons::EXPAND_MORE }, 18.0, c.primary);
-                                let text = if *tab == QuickTab::Text { format!("Search “{query}” in the content of every file") } else { format!("Show all {count} {}", tab.title().to_lowercase()) };
+                                let text = if *tab == QuickTab::Text { trf("Search “{0}” in the content of every file", &[&query]) } else { trf("Show all {0} {1}", &[&count.to_string(), &tr(tab.title()).to_lowercase()]) };
                                 widgets::paint_text_clipped(ui, pos2(rect.left() + 42.0, rect.center().y), rect.width() - 56.0, &text, widgets::label(), c.primary);
                             }
                             QuickRow::Header(..) => {}
@@ -1983,7 +1984,7 @@ impl App {
                     ui.vertical(|ui| {
                         let title = if ready { "Update ready" } else if progress.is_some() { "Downloading the update…" } else { "Update available" };
                         widgets::text(ui, title, egui::FontId::new(15.0, super::theme::medium()), c.on_surface);
-                        let detail = if ready { format!("NextIDE {} is installed. Restart to use it.", release.version) } else { format!("NextIDE {} (you have {}).", release.version, crate::core::update::CURRENT_VERSION) };
+                        let detail = if ready { trf("NextIDE {0} is installed. Restart to use it.", &[&release.version]) } else { trf("NextIDE {0} (you have {1}).", &[&release.version, crate::core::update::CURRENT_VERSION]) };
                         widgets::text(ui, detail, widgets::small(), c.on_surface_variant);
                     });
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -2008,7 +2009,7 @@ impl App {
                             let label = if ready { "Restart now" } else { "Update now" };
                             let glyph = if ready { icons::RESTART_ALT } else { icons::DOWNLOAD };
                             let icon = egui::RichText::new(glyph).font(widgets::icon_font(17.0)).color(egui::Color32::WHITE);
-                            let button = egui::Button::new((icon, egui::RichText::new(label).font(widgets::label()).color(egui::Color32::WHITE))).fill(c.success).corner_radius(CornerRadius::same(18)).min_size(vec2(140.0, 34.0));
+                            let button = egui::Button::new((icon, egui::RichText::new(tr(label)).font(widgets::label()).color(egui::Color32::WHITE))).fill(c.success).corner_radius(CornerRadius::same(18)).min_size(vec2(140.0, 34.0));
                             if ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 action = Some(if ready { "restart" } else { "update" });
                             }
@@ -2047,7 +2048,7 @@ impl App {
                         _ => {}
                     }
                     ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr(&snackbar.text)).font(widgets::body()).color(c.inverse_on_surface)).wrap());
-                    if ui.add(egui::Button::new(egui::RichText::new("Dismiss").font(widgets::label()).color(c.inverse_primary)).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new(tr("Dismiss")).font(widgets::label()).color(c.inverse_primary)).frame(false)).clicked() {
                         dismiss = true;
                     }
                 });
@@ -2219,7 +2220,7 @@ fn window_buttons(ui: &mut Ui, th: &Theme, maximized: bool) {
     let height = ui.max_rect().height();
     for (index, tip) in [(0, "Close"), (1, if maximized { "Restore" } else { "Maximize" }), (2, "Minimize")] {
         let (rect, response) = ui.allocate_exact_size(vec2(46.0, height), Sense::click());
-        let response = response.on_hover_text(tip);
+        let response = response.on_hover_text(tr(tip));
         let close = index == 0;
         let hovered = response.hovered();
         if hovered || response.is_pointer_button_down_on() {

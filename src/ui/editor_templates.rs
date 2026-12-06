@@ -77,7 +77,7 @@ pub fn ranking_bonus(item: &CompletionItem, typed: &str) -> i32 {
 /// What the completion list shows at the right of a template.
 pub fn description(item: &CompletionItem) -> Option<String> {
     template_of(item)?;
-    Some(item.raw.get("description").and_then(|v| v.as_str()).unwrap_or("Live template").to_string())
+    Some(crate::core::i18n::tr(item.raw.get("description").and_then(|v| v.as_str()).unwrap_or("Live template")).to_string())
 }
 
 impl Doc {
@@ -255,7 +255,7 @@ impl App {
         let c = th.c;
         ui.add_space(14.0);
         widgets::text(ui, "Live templates", egui::FontId::new(14.0, super::theme::medium()), c.primary);
-        ui.add(egui::Label::new(egui::RichText::new("Type an abbreviation and press Tab (or pick it in the completion list, where templates have their own icon): the code is written with placeholders to fill, Tab goes to the next one, Enter or Escape ends.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr("Type an abbreviation and press Tab (or pick it in the completion list, where templates have their own icon): the code is written with placeholders to fill, Tab goes to the next one, Enter or Escape ends.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
         ui.add_space(8.0);
         let mut enabled = LIVE_TEMPLATES.load(Ordering::Relaxed);
         setting_row(ui, "Live templates", "prop, ctor, for, foreach, if, try, test… in C#; fn, log, for in JavaScript; def in Python; and your own.", &mut |ui| {
@@ -302,7 +302,7 @@ impl App {
                     }
                 } else {
                     ui.add_space(4.0);
-                    widgets::icon(ui, icons::PERSON, 16.0, c.tertiary).on_hover_text("Your template");
+                    widgets::icon(ui, icons::PERSON, 16.0, c.tertiary).on_hover_text(crate::core::i18n::tr("Your template"));
                 }
                 ui.add_space(4.0);
                 // The abbreviation, what it is, and the first line of the code (all on hover).
@@ -310,7 +310,7 @@ impl App {
                 let y = rect.center().y;
                 let abbreviation_width = widgets::paint_text_clipped(ui, egui::pos2(rect.left(), y), 110.0, &template.abbreviation, widgets::mono(13.0), if on { c.primary } else { c.outline });
                 let left = rect.left() + abbreviation_width.max(70.0) + 10.0;
-                let description_width = widgets::paint_text_clipped(ui, egui::pos2(left, y), 230.0, &template.description, widgets::small(), c.on_surface_variant);
+                let description_width = widgets::paint_text_clipped(ui, egui::pos2(left, y), 230.0, crate::core::i18n::tr(&template.description), widgets::small(), c.on_surface_variant);
                 let preview = livetemplates::expand(&template.body, &Context { indent: String::new(), unit: "    ".into(), class_name: None, test_attribute: String::new() }).text;
                 let first = preview.lines().next().unwrap_or("").to_string();
                 let more = if preview.lines().count() > 1 { " …" } else { "" };
@@ -340,7 +340,7 @@ impl App {
         ui.add_space(6.0);
         match &mut editor.editing {
             None => {
-                if widgets::button(ui, th, widgets::Btn::Tonal, Some(icons::ADD), &format!("New {language_title} template")).clicked() {
+                if widgets::button(ui, th, widgets::Btn::Tonal, Some(icons::ADD), &crate::core::i18n::trf("New {0} template", &[language_title])).clicked() {
                     editor.editing = Some((None, Template { abbreviation: String::new(), description: String::new(), body: String::new(), language: language.to_string(), user: true }));
                 }
             }
@@ -355,7 +355,7 @@ impl App {
                     });
                     ui.add_space(4.0);
                     ui.add(egui::TextEdit::multiline(&mut template.body).font(widgets::mono(12.5)).desired_rows(5).desired_width(f32::INFINITY).hint_text("for (var $i$ = 0; $i$ < $n=10$; $i$++)\n{\n\t$END$\n}"));
-                    ui.add(egui::Label::new(egui::RichText::new("$name$ is a placeholder (its default text is its name), $name=text$ one with another default; the same name twice is edited in both places. $END$ is where the caret ends, $CLASS$ the enclosing type, a tab one indentation step.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr("$name$ is a placeholder (its default text is its name), $name=text$ one with another default; the same name twice is edited in both places. $END$ is where the caret ends, $CLASS$ the enclosing type, a tab one indentation step.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     let valid = !template.abbreviation.is_empty() && template.abbreviation.chars().all(|c| c.is_alphanumeric() || c == '_') && !template.body.is_empty();
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(valid, |ui| {

@@ -180,16 +180,16 @@ impl App {
                 let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
                 ui.painter().rect_stroke(rect, CornerRadius::same(widgets::RADIUS_S), egui::Stroke::new(2.0, c.primary), egui::StrokeKind::Inside);
                 ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), Align2::CENTER_CENTER, icons::KEYBOARD, widgets::icon_font(18.0), c.primary);
-                let text = if editor.find.is_empty() { "Press a shortcut to find its command…".to_string() } else { editor.find.iter().map(|s| keymap::display_shortcut(s)).collect::<Vec<_>>().join(", ") };
+                let text = if editor.find.is_empty() { crate::core::i18n::tr("Press a shortcut to find its command…").to_string() } else { editor.find.iter().map(|s| keymap::display_shortcut(s)).collect::<Vec<_>>().join(", ") };
                 let color = if editor.find.is_empty() { c.on_surface_variant } else { c.on_surface };
                 widgets::paint_text_clipped(ui, pos2(rect.left() + 38.0, rect.center().y), rect.width() - 46.0, &text, widgets::body(), color);
-                let _ = response.on_hover_text("Every key goes here while this is on, Escape too.");
+                let _ = response.on_hover_text(crate::core::i18n::tr("Every key goes here while this is on, Escape too."));
             } else {
                 widgets::text_field(ui, th, &mut editor.query, "Search commands", Some(icons::SEARCH), width, false);
             }
             ui.add_space(6.0);
             let tip = if editor.find_mode { "Back to searching by name" } else { "Find by shortcut: press the keys" };
-            if widgets::chip(ui, th, Some(icons::KEYBOARD), "Find by shortcut", editor.find_mode).on_hover_text(tip).clicked() {
+            if widgets::chip(ui, th, Some(icons::KEYBOARD), "Find by shortcut", editor.find_mode).on_hover_text(crate::core::i18n::tr(tip)).clicked() {
                 editor.find_mode = !editor.find_mode;
                 editor.find.clear();
                 editor.capture = None;
@@ -198,7 +198,7 @@ impl App {
                 editor.find.clear();
             }
             ui.add_enabled_ui(overridden, |ui| {
-                if widgets::button(ui, th, Btn::Text, Some(icons::RESTART_ALT), "Reset all").on_hover_text(format!("Every shortcut back to the {} keymap", self.keymap.preset.title())).clicked() {
+                if widgets::button(ui, th, Btn::Text, Some(icons::RESTART_ALT), "Reset all").on_hover_text(crate::core::i18n::trf("Every shortcut back to the {0} keymap", &[self.keymap.preset.title()])).clicked() {
                     reset_all = true;
                 }
             });
@@ -206,7 +206,7 @@ impl App {
         if reset_all {
             editor.capture = None;
             self.save_key_overrides(KeyOverrides::default());
-            self.toast(format!("Shortcuts reset to the {} keymap", self.keymap.preset.title()), None);
+            self.toast(crate::core::i18n::trf("Shortcuts reset to the {0} keymap", &[self.keymap.preset.title()]), None);
         }
         ui.add_space(6.0);
 
@@ -231,7 +231,7 @@ impl App {
                         widgets::badge(ui, &keymap::display_shortcut(stroke), c.primary_container, c.on_primary_container);
                     }
                 });
-                ui.add(egui::Label::new(egui::RichText::new("One key with its modifiers, or two in a row for a chord (Ctrl+K Ctrl+D). Escape, Enter and Backspace are keys too: finish with the buttons.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr("One key with its modifiers, or two in a row for a chord (Ctrl+K Ctrl+D). Escape, Enter and Backspace are keys too: finish with the buttons.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
                 if already {
                     widgets::text(ui, "This command already has this shortcut.", widgets::small(), c.on_surface_variant);
                 }
@@ -245,7 +245,7 @@ impl App {
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ok = if conflicts.is_empty() { "Add" } else { "Reassign" };
                     let tip = if conflicts.is_empty() { "Add this shortcut" } else { "Take the shortcut from the other commands and give it to this one" };
-                    if ui.add_enabled_ui(!strokes.is_empty() && !already, |ui| widgets::button(ui, th, Btn::Filled, None, ok)).inner.on_hover_text(tip).clicked() {
+                    if ui.add_enabled_ui(!strokes.is_empty() && !already, |ui| widgets::button(ui, th, Btn::Filled, None, ok)).inner.on_hover_text(crate::core::i18n::tr(tip)).clicked() {
                         finish = Some(true);
                     }
                     if widgets::button(ui, th, Btn::Text, None, "Cancel").clicked() {
@@ -325,7 +325,7 @@ impl App {
                         let mut right = rect.right() - 6.0;
                         let button = |ui: &mut Ui, right: f32, glyph: &str, tip: &str| {
                             let button_rect = egui::Rect::from_center_size(pos2(right - 13.0, rect.center().y), vec2(26.0, 26.0));
-                            let response = ui.interact(button_rect, ui.scope_id().with((action.id(), glyph)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+                            let response = ui.interact(button_rect, ui.scope_id().with((action.id(), glyph)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::core::i18n::tr(tip));
                             if response.hovered() {
                                 ui.painter().rect_filled(button_rect, CornerRadius::same(13), Theme::alpha(c.on_surface, 0.08));
                             }
@@ -361,7 +361,7 @@ impl App {
                         let left = rect.left() + 36.0;
                         widgets::paint_text_clipped(ui, pos2(left, rect.center().y), (right - left - 8.0).max(40.0), &title, widgets::body(), title_color);
                         let scope = if editor_only { "Works while the code editor has the keyboard focus." } else { "Works everywhere in the IDE." };
-                        let tip = if modified { format!("{scope}\nChanged from the keymap's shortcuts.") } else { scope.to_string() };
+                        let tip = if modified { crate::core::i18n::trf("{0}\nChanged from the keymap's shortcuts.", &[crate::core::i18n::tr(scope)]) } else { crate::core::i18n::tr(scope).to_string() };
                         let _ = response.on_hover_text(tip);
                     }
                 }

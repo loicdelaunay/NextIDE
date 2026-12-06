@@ -15,6 +15,7 @@ use super::theme::{Roles, Theme};
 use super::toolwin::ToolAction;
 use super::widgets;
 use crate::core::db::{Database, keys};
+use crate::core::i18n::{tr, trf};
 use crate::core::terminal::{self as term, CursorShape, LinkTarget, Mods, MouseAction, MouseButton, MouseEvent, Session, Shell, SpawnOptions};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Color32, CornerRadius, Event, FontId, Galley, Id, Layout, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
@@ -846,14 +847,14 @@ impl App {
                     painter.circle_filled(close_rect.center(), 9.0, Theme::alpha(c.on_surface, 0.1));
                 }
                 painter.text(close_rect.center(), Align2::CENTER_CENTER, icons::CLOSE, widgets::icon_font(14.0), fg);
-                if close.on_hover_text("Close").clicked() || response.middle_clicked() {
+                if close.on_hover_text(tr("Close")).clicked() || response.middle_clicked() {
                     actions.push(Action::Close(*id, false));
                 } else if response.double_clicked() {
                     actions.push(Action::Rename(*id));
                 } else if response.clicked() {
                     actions.push(Action::Select(index));
                 }
-                let response = response.on_hover_text(format!("{title}\nDouble click to rename"));
+                let response = response.on_hover_text(trf("{0}\nDouble click to rename", &[&title]));
                 response.context_menu(|ui| {
                     if widgets::menu_item(ui, th, icons::EDIT, "Rename…", "", true) {
                         actions.push(Action::Rename(*id));
@@ -902,7 +903,7 @@ impl App {
                 widgets::text(ui, "Close the terminal?", widgets::title_large(), th.c.on_surface);
             });
             ui.add_space(6.0);
-            ui.add(egui::Label::new(egui::RichText::new(format!("A program is still running in “{title}”. Closing the terminal ends it.")).font(widgets::body()).color(th.c.on_surface_variant)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(trf("A program is still running in “{0}”. Closing the terminal ends it.", &[&title])).font(widgets::body()).color(th.c.on_surface_variant)).wrap());
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button(ui, th, widgets::Btn::Danger, None, "Close").clicked() {
@@ -1527,7 +1528,7 @@ impl App {
                     ui.set_width(270.0);
                     widgets::text(ui, title, widgets::label(), c.on_surface);
                     if !detail.is_empty() {
-                        ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(tr(detail)).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
@@ -1540,17 +1541,17 @@ impl App {
         let default = shells.first().cloned().unwrap_or_else(Shell::default_shell);
 
         widgets::text(ui, "Shell", egui::FontId::new(14.0, super::theme::medium()), c.primary);
-        ui.add(egui::Label::new(egui::RichText::new("Used by new terminals. They start in the solution's folder, with the workspace's .NET SDK, toolchains and proxy settings in their environment.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(tr("Used by new terminals. They start in the solution's folder, with the workspace's .NET SDK, toolchains and proxy settings in their environment.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
         ui.add_space(8.0);
         let current = settings.shell.clone();
         let label = match &current {
-            None => format!("Default ({})", default.name),
-            Some(shell) => shells.iter().find(|s| s.program == shell.program && s.args == shell.args).map(|s| s.name.clone()).unwrap_or_else(|| "Custom".to_string()),
+            None => trf("Default ({0})", &[&default.name]),
+            Some(shell) => shells.iter().find(|s| s.program == shell.program && s.args == shell.args).map(|s| s.name.clone()).unwrap_or_else(|| tr("Custom").to_string()),
         };
         let mut choice: Option<Option<Shell>> = None;
         row(ui, "Shell", "Detected on this machine, or any program below.", &mut |ui| {
             egui::ComboBox::from_id_salt("terminal-shell").selected_text(label.clone()).width(240.0).show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_none(), format!("Default ({})", default.name)).clicked() {
+                if ui.selectable_label(current.is_none(), trf("Default ({0})", &[&default.name])).clicked() {
                     choice = Some(None);
                 }
                 for shell in &shells {
@@ -1591,7 +1592,7 @@ impl App {
         });
         let mut lines = settings.scrollback as f32;
         row(ui, "Scrollback", "Lines kept above the screen (new terminals).", &mut |ui| {
-            ui.add(egui::Slider::new(&mut lines, 1000.0..=100_000.0).logarithmic(true).step_by(500.0).suffix(" lines"));
+            ui.add(egui::Slider::new(&mut lines, 1000.0..=100_000.0).logarithmic(true).step_by(500.0).suffix(tr(" lines")));
         });
         settings.scrollback = lines.round() as usize;
         row(ui, "Blinking cursor", "While the terminal has the keyboard focus.", &mut |ui| {
@@ -1601,7 +1602,7 @@ impl App {
         ui.add_space(10.0);
         widgets::text(ui, "Keyboard", egui::FontId::new(14.0, super::theme::medium()), c.primary);
         let toggle = self.keymap.label(Command::ToggleTerminal);
-        ui.add(egui::Label::new(egui::RichText::new(format!("While a terminal has the keyboard focus, keys go to the shell (Esc too). {toggle} always shows / hides the terminal; the shortcuts switched on below reach the IDE as well (only with Ctrl or Alt: function keys always go to the program). Copy: Ctrl+Shift+C, or Ctrl+C when text is selected (otherwise Ctrl+C interrupts the program). Paste: Ctrl+Shift+V, Ctrl+V, Shift+Insert or a middle click.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(trf("While a terminal has the keyboard focus, keys go to the shell (Esc too). {0} always shows / hides the terminal; the shortcuts switched on below reach the IDE as well (only with Ctrl or Alt: function keys always go to the program). Copy: Ctrl+Shift+C, or Ctrl+C when text is selected (otherwise Ctrl+C interrupts the program). Paste: Ctrl+Shift+V, Ctrl+V, Shift+Insert or a middle click.", &[&toggle])).font(widgets::small()).color(c.on_surface_variant)).wrap());
         ui.add_space(6.0);
         for command in PASSTHROUGH_CHOICES {
             let shortcuts = self.keymap.labels(command).into_iter().filter(|l| !l.contains(' ')).collect::<Vec<_>>().join(", ");

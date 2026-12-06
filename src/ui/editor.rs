@@ -9,6 +9,7 @@ use super::widgets::{self, RADIUS_S};
 use super::icons;
 use crate::core::buffer::{Buffer, Selection};
 use crate::core::build::Severity;
+use crate::core::i18n::{tr, trf};
 use crate::core::lsp::{CompletionItem, LspDiagnostic, LspPosition, LspRange, SignatureHelp, completion_kind_label};
 use crate::core::syntax::{Language, Symbol, Syntax, Token};
 use egui::text::{CCursor, LayoutJob, TextFormat};
@@ -621,7 +622,7 @@ impl Doc {
         if self.bom {
             text.insert(0, '\u{feff}');
         }
-        std::fs::write(&self.path, text).map_err(|e| format!("Could not save {}: {e}", self.name))?;
+        std::fs::write(&self.path, text).map_err(|e| trf("Could not save {0}: {1}", &[&self.name, &e.to_string()]))?;
         self.buffer.mark_saved();
         Ok(())
     }
@@ -727,7 +728,7 @@ impl Doc {
     /// Re-indents a JSON document (two spaces, keys in their original order).
     pub fn format_json(&mut self) -> Result<(), String> {
         let text = self.buffer.text();
-        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("The JSON could not be formatted: {e}"))?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| trf("The JSON could not be formatted: {0}", &[&e.to_string()]))?;
         let mut formatted = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
         if text.ends_with('\n') {
             formatted.push('\n');
@@ -2103,7 +2104,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         };
         if let Some((_, _, _, name)) = &chip_hover {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            response.clone().on_hover_text_at_pointer(format!("Go to {name}"));
+            response.clone().on_hover_text_at_pointer(trf("Go to {0}", &[name]));
         }
         // Ctrl held over a word: it becomes a link (Ctrl+click goes to its declaration, or shows
         // the documentation of a keyword).
@@ -2213,13 +2214,13 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let offered = doc.code_actions.as_ref().filter(|c| c.version == doc.buffer.version);
             match offered.and_then(|c| c.items.as_ref()) {
                 None if problem_here && offered.is_some() => {
-                    ui.add_enabled(false, egui::Label::new(egui::RichText::new("  Looking for fixes…").font(widgets::small()).color(th.c.outline)));
+                    ui.add_enabled(false, egui::Label::new(egui::RichText::new(tr("  Looking for fixes…")).font(widgets::small()).color(th.c.outline)));
                     ui.separator();
                 }
                 Some(items) if !items.is_empty() => {
                     let fixes: Vec<&crate::core::lsp::CodeAction> = items.iter().take(3).collect();
                     let title = if fixes.iter().any(|a| a.is_fix()) { "QUICK FIXES" } else { "SUGGESTIONS" };
-                    ui.label(egui::RichText::new(format!("  {title}")).font(widgets::label_small()).color(th.c.primary));
+                    ui.label(egui::RichText::new(format!("  {}", tr(title))).font(widgets::label_small()).color(th.c.primary));
                     let previews = doc.code_actions.as_ref().map(|c| c.previews.clone()).unwrap_or_default();
                     for action in fixes {
                         let glyph = if action.is_fix() { icons::LIGHTBULB } else { icons::AUTO_FIX_HIGH };
@@ -2318,13 +2319,13 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let ai_icon = egui::RichText::new(icons::SMART_TOY).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
             ui.menu_button((ai_icon, egui::RichText::new(crate::core::i18n::tr("AI chat")).font(widgets::body())), |ui| {
                 ui.set_min_width(230.0);
-                let what = if has_selection { "the selection" } else { "this file" };
+                let what = tr(if has_selection { "the selection" } else { "this file" });
                 for (glyph, text, command) in [
-                    (icons::LIGHTBULB, format!("Explain {what}"), "explain"),
-                    (icons::BUG_REPORT, format!("Fix {what}"), "fix"),
+                    (icons::LIGHTBULB, trf("Explain {0}", &[what]), "explain"),
+                    (icons::BUG_REPORT, trf("Fix {0}", &[what]), "fix"),
                     (icons::SCIENCE, "Generate unit tests".to_string(), "tests"),
                     (icons::ARTICLE, "Add documentation comments".to_string(), "doc"),
-                    (icons::SPEED, format!("Optimize {what}"), "optimize"),
+                    (icons::SPEED, trf("Optimize {0}", &[what]), "optimize"),
                 ] {
                     if widgets::menu_item(ui, th, glyph, &text, "", true) {
                         actions.push(EditorAction::AskAi { command });
@@ -2748,7 +2749,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                         painter.text(pos2(x + 6.0, band.center().y), Align2::CENTER_CENTER, "·", lens_font.clone(), Theme::alpha(c.outline, 0.8));
                         x += 12.0;
                     }
-                    let label = item.label();
+                    let label = lens_label(&item.label());
                     let galley = painter.layout_no_wrap(label.clone(), lens_font.clone(), c.outline);
                     let item_rect = Rect::from_min_size(pos2(x, band.center().y - galley.size().y / 2.0), galley.size());
                     let hit = ui.interact(item_rect.expand2(vec2(2.0, 1.0)), editor_id.with(("lens", line, index)), Sense::click());
@@ -2877,8 +2878,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 let color = if hit.hovered() { c.success } else { color };
                 painter.text(center, Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), color);
                 let tip = match mark.outcome {
-                    crate::core::unittest::Outcome::NotRun => format!("Run '{}'", mark.title),
-                    outcome => format!("Run '{}'  ·  last result: {}", mark.title, outcome.label().to_lowercase()),
+                    crate::core::unittest::Outcome::NotRun => trf("Run '{0}'", &[&mark.title]),
+                    outcome => trf("Run '{0}'  ·  last result: {1}", &[&mark.title, &tr(outcome.label()).to_lowercase()]),
                 };
                 super::debug_editor::test_mark_menu(&hit, th, &mark.ids, doc.is_csharp(), &mut actions);
                 if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
@@ -2897,9 +2898,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                     painter.rect_filled(rect.expand(1.0), 5.0, Theme::alpha(c.on_surface, 0.10));
                 }
                 let (glyph, color, tip) = if mark.rpc {
-                    (icons::API, c.primary, format!("New gRPC request for {}", mark.title))
+                    (icons::API, c.primary, trf("New gRPC request for {0}", &[&mark.title]))
                 } else {
-                    (icons::PLAY_ARROW, c.success, format!("Send '{}'{}", mark.title, if doc.language == Language::Http { " (Ctrl+Enter)" } else { "" }))
+                    (icons::PLAY_ARROW, c.success, trf("Send '{0}'{1}", &[&mark.title, if doc.language == Language::Http { " (Ctrl+Enter)" } else { "" }]))
                 };
                 painter.text(center, Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), color);
                 if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
@@ -3871,6 +3872,14 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
     actions
 }
 
+/// A Code Vision label in the interface language ("3 usages" → "3 utilisations").
+fn lens_label(label: &str) -> String {
+    match label.split_once(' ') {
+        Some((count, rest)) if count.parse::<usize>().is_ok_and(|n| n > 1) => trf(&format!("{{0}} {rest}"), &[count]),
+        _ => tr(label).to_string(),
+    }
+}
+
 /// What the completion list shows at the right of an item: its type once the server described
 /// it, else what the item says, else its kind.
 fn completion_type(item: &CompletionItem, resolved: Option<&crate::core::lsp::ResolvedCompletion>) -> String {
@@ -3883,7 +3892,7 @@ fn completion_type(item: &CompletionItem, resolved: Option<&crate::core::lsp::Re
             return text;
         }
     }
-    if item.detail.is_empty() { completion_kind_label(item.kind).to_string() } else { item.detail.clone() }
+    if item.detail.is_empty() { tr(completion_kind_label(item.kind)).to_string() } else { item.detail.clone() }
 }
 
 /// Colour of an item's icon by kind, as the code shows it (types, methods, members).

@@ -277,9 +277,9 @@ impl App {
             // A built-in or framework type without its source: its documentation.
             self.hover_at(index, word_range.start, true);
         } else if symbols.iter().any(|s| s.name == word && s.line == line) {
-            self.toast(format!("This is the declaration of {word}."), None);
+            self.toast(crate::core::i18n::trf("This is the declaration of {0}.", &[&word]), None);
         } else {
-            self.toast(format!("No declaration of {word} found."), None);
+            self.toast(crate::core::i18n::trf("No declaration of {0} found.", &[&word]), None);
         }
     }
 }

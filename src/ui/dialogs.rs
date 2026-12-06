@@ -8,6 +8,7 @@ use super::keymap::Command;
 use super::theme::{self, Theme, ThemePreset};
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::paths::format_size;
 use crate::core::runconfig::{self, RunConfig, RunConfigs};
 use crate::core::sdk::{MissingResource, ResourceKind};
@@ -169,18 +170,18 @@ impl Dialog {
     pub fn confirm_close(index: usize, name: &str) -> Self {
         Self::Confirm {
             title: "Unsaved changes".into(),
-            message: format!("{name} has unsaved changes. Close it and lose them?"),
+            message: trf("{0} has unsaved changes. Close it and lose them?", &[name]),
             confirm: "Discard changes".into(),
             action: ConfirmAction::CloseDoc(index),
         }
     }
 
     pub fn confirm_delete(path: &Path) -> Self {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("this item");
-        let what = if path.is_dir() { "the folder and everything in it" } else { "the file" };
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(tr("this item"));
+        let what = tr(if path.is_dir() { "the folder and everything in it" } else { "the file" });
         Self::Confirm {
-            title: format!("Delete {name}?"),
-            message: format!("This permanently deletes {what} from disk."),
+            title: trf("Delete {0}?", &[name]),
+            message: trf("This permanently deletes {0} from disk.", &[what]),
             confirm: "Delete".into(),
             action: ConfirmAction::DeletePath(path.to_path_buf()),
         }
@@ -248,7 +249,7 @@ impl App {
                     ui.set_width(560.0);
                     dialog_title(ui, &th, icons::CLOUD_DOWNLOAD, "Resources needed");
                     let workspace = self.paths.root.display().to_string();
-                    ui.add(egui::Label::new(egui::RichText::new(format!("This solution needs components that are not on this machine. NextIDE can download them into its workspace folder:\n{workspace}")).font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(trf("This solution needs components that are not on this machine. NextIDE can download them into its workspace folder:\n{0}", &[&workspace])).font(widgets::body()).color(c.on_surface_variant)).wrap());
                     ui.add_space(4.0);
                     for (resource, checked) in items.iter_mut() {
                         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
@@ -260,9 +261,9 @@ impl App {
                         let box_glyph = if *checked { icons::CHECK_BOX } else { icons::CHECK_BOX_OUTLINE_BLANK };
                         painter.text(pos2(rect.left() + 24.0, rect.center().y), egui::Align2::CENTER_CENTER, box_glyph, widgets::icon_font(22.0), if *checked { c.primary } else { c.outline });
                         painter.text(pos2(rect.left() + 58.0, rect.center().y), egui::Align2::CENTER_CENTER, resource_icon(&resource.kind), widgets::icon_font(22.0), c.secondary);
-                        painter.text(pos2(rect.left() + 82.0, rect.top() + 19.0), egui::Align2::LEFT_CENTER, &resource.title, widgets::title(), c.on_surface);
-                        widgets::paint_text_clipped(ui, pos2(rect.left() + 82.0, rect.top() + 40.0), rect.width() - 94.0, &resource.reason, widgets::small(), c.on_surface_variant);
-                        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&resource.reason).clicked() {
+                        painter.text(pos2(rect.left() + 82.0, rect.top() + 19.0), egui::Align2::LEFT_CENTER, tr(&resource.title), widgets::title(), c.on_surface);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 82.0, rect.top() + 40.0), rect.width() - 94.0, tr(&resource.reason), widgets::small(), c.on_surface_variant);
+                        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(&resource.reason)).clicked() {
                             *checked = !*checked;
                         }
                     }
@@ -308,10 +309,10 @@ impl App {
                             let (rect, response) = widgets::row(ui, &th, ("template", template.id), 52.0, state.template == index);
                             let fg = if state.template == index { c.on_secondary_container } else { c.on_surface };
                             ui.painter().text(pos2(rect.left() + 30.0, rect.center().y), egui::Align2::CENTER_CENTER, project_icon(template.kind), widgets::icon_font(24.0), if state.template == index { fg } else { c.primary });
-                            ui.painter().text(pos2(rect.left() + 58.0, rect.top() + 17.0), egui::Align2::LEFT_CENTER, template.title, widgets::title(), fg);
-                            ui.painter().text(pos2(rect.left() + 58.0, rect.top() + 36.0), egui::Align2::LEFT_CENTER, template.description, widgets::small(), Theme::alpha(fg, 0.75));
+                            ui.painter().text(pos2(rect.left() + 58.0, rect.top() + 17.0), egui::Align2::LEFT_CENTER, tr(template.title), widgets::title(), fg);
+                            ui.painter().text(pos2(rect.left() + 58.0, rect.top() + 36.0), egui::Align2::LEFT_CENTER, tr(template.description), widgets::small(), Theme::alpha(fg, 0.75));
                             if let Some(workload) = template.workload {
-                                widgets::paint_badge(ui, pos2(rect.right() - 16.0, rect.center().y), &format!("needs {workload} workload"), c.tertiary_container, c.on_tertiary_container);
+                                widgets::paint_badge(ui, pos2(rect.right() - 16.0, rect.center().y), &trf("needs {0} workload", &[workload]), c.tertiary_container, c.on_tertiary_container);
                             }
                             if response.clicked() {
                                 state.template = index;
@@ -341,7 +342,7 @@ impl App {
                     if let Some(solution) = &in_solution {
                         ui.horizontal(|ui| {
                             widgets::switch(ui, &th, &mut state.add_to_solution);
-                            widgets::text(ui, format!("Add to solution '{}'", solution.name), widgets::body(), c.on_surface);
+                            widgets::text(ui, trf("Add to solution '{0}'", &[&solution.name]), widgets::body(), c.on_surface);
                         });
                     }
                     if in_solution.is_none() || !state.add_to_solution {
@@ -366,7 +367,7 @@ impl App {
                     } else if newest_sdk == 0 {
                         Some("No .NET SDK is installed yet — install one from the SDK panel first.".to_string())
                     } else if major > newest_sdk {
-                        Some(format!("{framework} needs the .NET {major} SDK (newest installed: {newest_sdk}). Install it from the SDK panel."))
+                        Some(trf("{0} needs the .NET {1} SDK (newest installed: {2}). Install it from the SDK panel.", &[framework, &major.to_string(), &newest_sdk.to_string()]))
                     } else {
                         None
                     };
@@ -401,7 +402,7 @@ impl App {
 
                 Dialog::Rename { path, at, original, name, focus } => {
                     ui.set_width(420.0);
-                    dialog_title(ui, &th, icons::EDIT, &format!("Rename '{original}'"));
+                    dialog_title(ui, &th, icons::EDIT, &trf("Rename '{0}'", &[original]));
                     widgets::text(ui, "Every usage in the solution is updated.", widgets::body(), c.on_surface_variant);
                     let response = widgets::text_field(ui, &th, name, "New name", None, 0.0, false);
                     if *focus {
@@ -449,7 +450,7 @@ impl App {
                 Dialog::Confirm { title, message, confirm, action } => {
                     ui.set_width(400.0);
                     dialog_title(ui, &th, icons::WARNING, title);
-                    ui.add(egui::Label::new(egui::RichText::new(message.as_str()).font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(tr(message)).font(widgets::body()).color(c.on_surface_variant)).wrap());
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, &th, Btn::Danger, None, confirm).clicked() {
@@ -465,7 +466,7 @@ impl App {
                                             }
                                             self.files_changed(std::slice::from_ref(path));
                                         }
-                                        Err(error) => self.error(format!("Could not delete: {error}")),
+                                        Err(error) => self.error(trf("Could not delete: {0}", &[&error.to_string()])),
                                     }
                                 }
                             }
@@ -480,7 +481,7 @@ impl App {
                 Dialog::References { project, others } => {
                     ui.set_width(520.0);
                     let name = project.file_stem().and_then(|n| n.to_str()).unwrap_or("project").to_string();
-                    dialog_title(ui, &th, icons::HUB, &format!("References of {name}"));
+                    dialog_title(ui, &th, icons::HUB, &trf("References of {0}", &[&name]));
                     ui.add(egui::Label::new(egui::RichText::new(crate::core::i18n::tr("The projects of the solution it uses (ProjectReference). NuGet packages are managed in the Libs window.")).font(widgets::body()).color(c.on_surface_variant)).wrap());
                     ui.add_space(4.0);
                     if others.is_empty() {
@@ -493,7 +494,7 @@ impl App {
                                 widgets::switch(ui, &th, on);
                                 ui.add_space(6.0);
                                 let label = other.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                                widgets::text(ui, &label, widgets::label(), c.on_surface);
+                                ui.label(egui::RichText::new(&label).font(widgets::label()).color(c.on_surface));
                                 let shown = root.as_ref().and_then(|r| other.strip_prefix(r).ok()).unwrap_or(other).display().to_string();
                                 widgets::text(ui, shown, widgets::small(), c.outline);
                             });
@@ -504,7 +505,7 @@ impl App {
                     let mut edit = false;
                     let mut packages = false;
                     ui.horizontal(|ui| {
-                        if widgets::button(ui, &th, Btn::Text, Some(icons::EDIT), &format!("Edit {}", project.file_name().and_then(|n| n.to_str()).unwrap_or("project"))).clicked() {
+                        if widgets::button(ui, &th, Btn::Text, Some(icons::EDIT), &trf("Edit {0}", &[project.file_name().and_then(|n| n.to_str()).unwrap_or("project")])).clicked() {
                             edit = true;
                         }
                         if widgets::button(ui, &th, Btn::Text, Some(icons::PACKAGE_2), "Packages").clicked() {
@@ -540,7 +541,7 @@ impl App {
                         let add: Vec<PathBuf> = others.iter().filter(|(_, on, was)| *on && !*was).map(|(p, ..)| p.clone()).collect();
                         let remove: Vec<PathBuf> = others.iter().filter(|(_, on, was)| !*on && *was).map(|(p, ..)| p.clone()).collect();
                         let project = project.clone();
-                        self.run_tool(&format!("References of {name}"), true, move |env, sink| {
+                        self.run_tool(&trf("References of {0}", &[&name]), true, move |env, sink| {
                             let sink: std::sync::Arc<dyn Fn(&str, bool) + Send + Sync> = std::sync::Arc::from(sink);
                             crate::core::nuget::set_references(env, &project, &add, &remove, &crate::core::process::CancelToken::new(), move |line: &str, error: bool| sink(line, error))
                         });
@@ -553,10 +554,10 @@ impl App {
 
                 Dialog::OpenWhere { path, remember } => {
                     ui.set_width(460.0);
-                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("the solution").to_string();
-                    dialog_title(ui, &th, icons::FOLDER_OPEN, &format!("Open {name}"));
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(tr("the solution")).to_string();
+                    dialog_title(ui, &th, icons::FOLDER_OPEN, &trf("Open {0}", &[&name]));
                     let current = self.solution.as_ref().map(|s| s.name.clone()).unwrap_or_default();
-                    ui.add(egui::Label::new(egui::RichText::new(format!("{current} is open. Open {name} in this window (closing {current}) or in a new window?")).font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(trf("{0} is open. Open {1} in this window (closing {0}) or in a new window?", &[&current, &name])).font(widgets::body()).color(c.on_surface_variant)).wrap());
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         widgets::switch(ui, &th, remember);
@@ -650,8 +651,8 @@ impl App {
                     let state = self.update.clone();
                     match state {
                         UpdateState::Available(release) => {
-                            dialog_title(ui, &th, icons::SYSTEM_UPDATE_ALT, &format!("NextIDE {} is available", release.version));
-                            widgets::text(ui, format!("You are using version {}.", crate::core::update::CURRENT_VERSION), widgets::body(), c.on_surface_variant);
+                            dialog_title(ui, &th, icons::SYSTEM_UPDATE_ALT, &trf("NextIDE {0} is available", &[&release.version]));
+                            widgets::text(ui, trf("You are using version {0}.", &[crate::core::update::CURRENT_VERSION]), widgets::body(), c.on_surface_variant);
                             if !release.notes.trim().is_empty() {
                                 widgets::card(ui, c.surface_container, |ui| {
                                     ui.set_width(ui.available_width());
@@ -676,9 +677,9 @@ impl App {
                             });
                         }
                         UpdateState::Downloading(release, fraction) => {
-                            dialog_title(ui, &th, icons::SYSTEM_UPDATE_ALT, &format!("Downloading NextIDE {}", release.version));
+                            dialog_title(ui, &th, icons::SYSTEM_UPDATE_ALT, &trf("Downloading NextIDE {0}", &[&release.version]));
                             widgets::progress(ui, &th, if fraction > 0.0 { Some(fraction) } else { None }, 0.0);
-                            widgets::text(ui, format!("{:.0}% of {}", fraction * 100.0, format_size(release.asset_size)), widgets::small(), c.on_surface_variant);
+                            widgets::text(ui, trf("{0}% of {1}", &[&format!("{:.0}", fraction * 100.0), &format_size(release.asset_size)]), widgets::small(), c.on_surface_variant);
                             ui.add_space(8.0);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if widgets::button(ui, &th, Btn::Text, None, "Hide").clicked() {
@@ -687,7 +688,7 @@ impl App {
                             });
                         }
                         UpdateState::Ready(release) => {
-                            dialog_title(ui, &th, icons::CHECK_CIRCLE, &format!("NextIDE {} is installed", release.version));
+                            dialog_title(ui, &th, icons::CHECK_CIRCLE, &trf("NextIDE {0} is installed", &[&release.version]));
                             widgets::text(ui, "Restart to start using the new version. Unsaved files are saved first.", widgets::body(), c.on_surface_variant);
                             ui.add_space(8.0);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -761,7 +762,7 @@ impl App {
                 if color == seed {
                     ui.painter().circle_stroke(rect.center(), 13.0, egui::Stroke::new(2.0, c.on_surface));
                 }
-                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*name).clicked() {
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(name)).clicked() {
                     seed = color;
                 }
             }
@@ -782,22 +783,22 @@ impl App {
             let current_name = current
                 .as_ref()
                 .map(|path| fonts.iter().find(|f| f.path.to_string_lossy() == path.as_str()).map(|f| f.family.clone()).unwrap_or_else(|| std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()))
-                .unwrap_or_else(|| builtin.to_string());
+                .unwrap_or_else(|| tr(builtin).to_string());
             let mut chosen: Option<Option<std::path::PathBuf>> = None;
             setting_row(ui, title, detail, &mut |ui| {
                 egui::ComboBox::from_id_salt(("font", key)).width(240.0).selected_text(egui::RichText::new(&current_name).font(widgets::body())).height(420.0).show_ui(ui, |ui| {
-                    if ui.selectable_label(current.is_none(), builtin).clicked() {
+                    if ui.selectable_label(current.is_none(), tr(builtin)).clicked() {
                         chosen = Some(None);
                     }
                     if self.fonts_scanning {
-                        ui.label(egui::RichText::new("Looking for installed fonts…").font(widgets::small()).color(c.outline));
+                        ui.label(egui::RichText::new(tr("Looking for installed fonts…")).font(widgets::small()).color(c.outline));
                     }
                     let mut list: Vec<&crate::core::fonts::SystemFont> = fonts.iter().collect();
                     if monospace_only {
                         list.sort_by_key(|f| (!f.monospace, f.family.to_lowercase()));
                     }
                     for font in list {
-                        let label = if monospace_only && font.monospace { format!("{}  ·  monospace", font.family) } else { font.family.clone() };
+                        let label = if monospace_only && font.monospace { trf("{0}  ·  monospace", &[&font.family]) } else { font.family.clone() };
                         let selected = current.as_deref() == Some(font.path.to_string_lossy().as_ref());
                         if ui.selectable_label(selected, label).clicked() {
                             chosen = Some(Some(font.path.clone()));
@@ -817,16 +818,16 @@ impl App {
             let before = settings;
             let system = crate::core::textrender::system_smoothing();
             let system_name = match system {
-                Some(SystemSmoothing::ClearType { contrast }) => format!("Windows: ClearType, contrast {contrast}"),
-                Some(SystemSmoothing::Standard) => "Windows: standard smoothing".to_string(),
-                Some(SystemSmoothing::Off) => "Windows: smoothing off".to_string(),
-                None => "ClearType-like on this system".to_string(),
+                Some(SystemSmoothing::ClearType { contrast }) => trf("Windows: ClearType, contrast {0}", &[&contrast.to_string()]),
+                Some(SystemSmoothing::Standard) => tr("Windows: standard smoothing").to_string(),
+                Some(SystemSmoothing::Off) => tr("Windows: smoothing off").to_string(),
+                None => tr("ClearType-like on this system").to_string(),
             };
-            let detail = if settings.mode == Mode::System { format!("{} ({system_name}).", settings.mode.description().trim_end_matches('.')) } else { settings.mode.description().to_string() };
+            let detail = if settings.mode == Mode::System { format!("{} ({system_name}).", tr(settings.mode.description()).trim_end_matches('.')) } else { settings.mode.description().to_string() };
             setting_row(ui, "Text rendering", &detail, &mut |ui| {
-                egui::ComboBox::from_id_salt("text-rendering").width(240.0).selected_text(egui::RichText::new(settings.mode.title()).font(widgets::body())).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("text-rendering").width(240.0).selected_text(egui::RichText::new(tr(settings.mode.title())).font(widgets::body())).show_ui(ui, |ui| {
                     for mode in Mode::ALL {
-                        if ui.selectable_label(settings.mode == mode, mode.title()).on_hover_text(mode.description()).clicked() {
+                        if ui.selectable_label(settings.mode == mode, tr(mode.title())).on_hover_text(tr(mode.description())).clicked() {
                             settings.mode = mode;
                         }
                     }
@@ -971,7 +972,7 @@ impl App {
         let mut enabled = saved > 0;
         let mut delay = if saved > 0 { saved } else { self.db.setting(keys::EDITOR_HOVER_DELAY_LAST).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600) } as f32;
         let quick = self.keymap.label(Command::QuickDocumentation);
-        setting_row(ui, "Documentation on hover", &format!("Shows the documentation card when the pointer rests on a word. Always available with {quick}."), &mut |ui| {
+        setting_row(ui, "Documentation on hover", &trf("Shows the documentation card when the pointer rests on a word. Always available with {0}.", &[&quick]), &mut |ui| {
             widgets::switch(ui, th, &mut enabled);
         });
         if enabled {
@@ -994,7 +995,7 @@ impl App {
             use crate::core::completion::Options;
             use std::sync::atomic::Ordering;
             widgets::text(ui, "Completion", egui::FontId::new(14.0, super::theme::medium()), c.primary);
-            ui.add(egui::Label::new(egui::RichText::new("What NextIDE adds after the item you accept with Enter or Tab, as in Rider. Nothing is added in the middle of a line.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(tr("What NextIDE adds after the item you accept with Enter or Tab, as in Rider. Nothing is added in the middle of a line.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
             ui.add_space(8.0);
             let before = Options::from_bits(super::editor::COMPLETION_SUFFIX.load(Ordering::Relaxed));
             let mut options = before;
@@ -1019,7 +1020,7 @@ impl App {
             use crate::core::inlay::InlayOptions;
             ui.add_space(14.0);
             widgets::text(ui, "Inlay hints", egui::FontId::new(14.0, super::theme::medium()), c.primary);
-            ui.add(egui::Label::new(egui::RichText::new("Types and parameter names shown inside the code by the language server (C#, TypeScript, Go, Rust, C/C++), dimmed. They are not part of the file.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(tr("Types and parameter names shown inside the code by the language server (C#, TypeScript, Go, Rust, C/C++), dimmed. They are not part of the file.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
             ui.add_space(8.0);
             let before = InlayOptions::from_bits(super::editor::INLAY_HINTS.load(Ordering::Relaxed));
             let mut inlay = before;
@@ -1054,7 +1055,7 @@ impl App {
             // Dependencies of the projects.
             ui.add_space(14.0);
             widgets::text(ui, "Dependencies", egui::FontId::new(14.0, super::theme::medium()), c.primary);
-            ui.add(egui::Label::new(egui::RichText::new("NuGet packages, npm modules and Python environments of the projects. They can always be installed from a project's right-click menu or the NuGet window (Check).").font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(tr("NuGet packages, npm modules and Python environments of the projects. They can always be installed from a project's right-click menu or the NuGet window (Check).")).font(widgets::small()).color(c.on_surface_variant)).wrap());
             ui.add_space(8.0);
             let mut auto = self.db.setting_bool(keys::AUTO_RESTORE, true);
             let was = auto;
@@ -1069,7 +1070,7 @@ impl App {
         if page == SettingsTab::Updates {
             let mut auto_update = self.db.setting_bool(keys::UPDATE_AUTO_CHECK, true);
             let mut check_now = false;
-            setting_row(ui, "Check for updates automatically", &format!("NextIDE {} — new versions are downloaded from GitHub releases.", crate::core::update::CURRENT_VERSION), &mut |ui| {
+            setting_row(ui, "Check for updates automatically", &trf("NextIDE {0} — new versions are downloaded from GitHub releases.", &[crate::core::update::CURRENT_VERSION]), &mut |ui| {
                 widgets::switch(ui, th, &mut auto_update);
                 if widgets::button(ui, th, Btn::Text, None, if self.update == UpdateState::Checking { "Checking…" } else { "Check now" }).clicked() {
                     check_now = true;
@@ -1111,7 +1112,7 @@ impl App {
 
             ui.add_space(4.0);
             let database_size = std::fs::metadata(self.db.path()).map(|m| m.len()).unwrap_or(0);
-            ui.add(egui::Label::new(egui::RichText::new(format!("Workspace: {}\nDatabase: {} ({})", self.paths.root.display(), self.db.path().display(), format_size(database_size))).font(widgets::small()).color(c.outline)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(trf("Workspace: {0}\nDatabase: {1} ({2})", &[&self.paths.root.display().to_string(), &self.db.path().display().to_string(), &format_size(database_size)])).font(widgets::small()).color(c.outline)).wrap());
         }
         if page == SettingsTab::Workspace {
                 ui.add_space(8.0);
@@ -1130,7 +1131,7 @@ impl App {
                 let path = directory.join(value);
                 match std::fs::create_dir_all(&path) {
                     Ok(()) => self.files_changed(&[path]),
-                    Err(error) => self.error(format!("Could not create the folder: {error}")),
+                    Err(error) => self.error(trf("Could not create the folder: {0}", &[&error.to_string()])),
                 }
             }
             InputKind::NewClass(directory) | InputKind::NewFile(directory) => {
@@ -1143,7 +1144,7 @@ impl App {
                 };
                 let path = directory.join(file_name);
                 if path.exists() {
-                    self.error(format!("{} already exists.", path.display()));
+                    self.error(trf("{0} already exists.", &[&path.display().to_string()]));
                     return;
                 }
                 match std::fs::write(&path, content) {
@@ -1157,13 +1158,13 @@ impl App {
                             }
                         }
                     }
-                    Err(error) => self.error(format!("Could not create the file: {error}")),
+                    Err(error) => self.error(trf("Could not create the file: {0}", &[&error.to_string()])),
                 }
             }
             InputKind::RenamePath(path) => {
                 let target = path.with_file_name(value);
                 if target.exists() {
-                    self.error(format!("{value} already exists."));
+                    self.error(trf("{0} already exists.", &[value]));
                     return;
                 }
                 match std::fs::rename(path, &target) {
@@ -1179,7 +1180,7 @@ impl App {
                         self.analysis_file_renamed(path, &target);
                         self.files_changed(&[path.clone(), target]);
                     }
-                    Err(error) => self.error(format!("Could not rename: {error}")),
+                    Err(error) => self.error(trf("Could not rename: {0}", &[&error.to_string()])),
                 }
             }
         }
@@ -1213,12 +1214,12 @@ impl App {
                         let fg = if selected { c.on_secondary_container } else { c.on_surface };
                         let kind = state.projects.iter().find(|p| p.path == config.project).map(|p| project_icon(p.kind)).unwrap_or_else(|| super::compound::config_icon(config));
                         ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, kind, widgets::icon_font(18.0), if selected { fg } else { c.primary });
-                        let name = if config.name.trim().is_empty() { "(no name)" } else { config.name.as_str() };
+                        let name = if config.name.trim().is_empty() { tr("(no name)") } else { config.name.as_str() };
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 38.0, rect.top() + 13.0), rect.width() - 46.0, name, widgets::label(), fg);
                         let detail = match config.kind {
-                            runconfig::RunKind::Compound => format!("compound of {}", config.members.len()),
-                            runconfig::RunKind::Executable => Path::new(&config.program).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "program".into()),
-                            runconfig::RunKind::Project => config.launch_profile.as_ref().map(|p| format!("profile {p}")).unwrap_or_else(|| config.project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                            runconfig::RunKind::Compound => trf("compound of {0}", &[&config.members.len().to_string()]),
+                            runconfig::RunKind::Executable => Path::new(&config.program).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| tr("program").into()),
+                            runconfig::RunKind::Project => config.launch_profile.as_ref().map(|p| trf("profile {0}", &[p])).unwrap_or_else(|| config.project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
                         };
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 38.0, rect.top() + 29.0), rect.width() - 46.0, &detail, widgets::small(), Theme::alpha(fg, 0.7));
                         if response.clicked() {
@@ -1242,14 +1243,14 @@ impl App {
                         ui.separator();
                         let names = RunConfigs { configs: state.configs.clone(), selected: String::new() };
                         if widgets::menu_item(ui, th, icons::PLAYLIST_PLAY, "Compound (several together)", "", true) {
-                            add = Some(RunConfig::compound(&names.unique_name("Compound"), vec![]));
+                            add = Some(RunConfig::compound(&names.unique_name(tr("Compound")), vec![]));
                         }
                         if widgets::menu_item(ui, th, icons::TERMINAL, "Program", "", true) {
-                            add = Some(RunConfig { name: names.unique_name("Program"), kind: runconfig::RunKind::Executable, build_before: false, ..Default::default() });
+                            add = Some(RunConfig { name: names.unique_name(tr("Program")), kind: runconfig::RunKind::Executable, build_before: false, ..Default::default() });
                         }
                     })
                     .response
-                    .on_hover_text("Add a configuration");
+                    .on_hover_text(tr("Add a configuration"));
                     let has = state.current < state.configs.len();
                     ui.add_enabled_ui(has, |ui| {
                         if widgets::icon_button(ui, th, icons::CONTENT_COPY, "Copy this configuration").clicked() {
@@ -1279,7 +1280,7 @@ impl App {
                 let field = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(label_width, 32.0), Sense::hover());
-                        ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, widgets::body(), c.on_surface_variant);
+                        ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, tr(label), widgets::body(), c.on_surface_variant);
                         add(ui);
                     });
                 };
@@ -1292,7 +1293,7 @@ impl App {
                 }
                 let project = state.projects.iter().find(|p| p.path == config.project);
                 field(ui, "Project", &mut |ui| {
-                    let shown = project.map(|p| p.name.clone()).unwrap_or_else(|| format!("{} (not in the solution)", config.project.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                    let shown = project.map(|p| p.name.clone()).unwrap_or_else(|| trf("{0} (not in the solution)", &[&config.project.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]));
                     egui::ComboBox::from_id_salt("run-config-project").width(field_width - 8.0).selected_text(shown).show_ui(ui, |ui| {
                         for candidate in &state.projects {
                             if ui.selectable_label(candidate.path == config.project, &candidate.name).clicked() && candidate.path != config.project {
@@ -1306,9 +1307,9 @@ impl App {
                 if project.is_some_and(|p| p.dotnet) {
                     let profiles = state.profiles.get(&config.project).cloned().unwrap_or_default();
                     field(ui, "Launch profile", &mut |ui| {
-                        let shown = config.launch_profile.clone().unwrap_or_else(|| "None".into());
+                        let shown = config.launch_profile.clone().unwrap_or_else(|| tr("None").into());
                         egui::ComboBox::from_id_salt("run-config-profile").width(field_width - 8.0).selected_text(shown).show_ui(ui, |ui| {
-                            if ui.selectable_label(config.launch_profile.is_none(), "None").clicked() {
+                            if ui.selectable_label(config.launch_profile.is_none(), tr("None")).clicked() {
                                 config.launch_profile = None;
                             }
                             for profile in &profiles {
@@ -1326,9 +1327,9 @@ impl App {
                 }
                 if let Some(project) = project.filter(|p| p.frameworks.len() > 1) {
                     field(ui, "Target framework", &mut |ui| {
-                        let shown = config.framework.clone().unwrap_or_else(|| "Default".into());
+                        let shown = config.framework.clone().unwrap_or_else(|| tr("Default").into());
                         egui::ComboBox::from_id_salt("run-config-framework").width(field_width - 8.0).selected_text(shown).show_ui(ui, |ui| {
-                            if ui.selectable_label(config.framework.is_none(), "Default").clicked() {
+                            if ui.selectable_label(config.framework.is_none(), tr("Default")).clicked() {
                                 config.framework = None;
                             }
                             for framework in &project.frameworks {
@@ -1349,8 +1350,8 @@ impl App {
                 let environment = &mut state.environments[state.current];
                 ui.horizontal_top(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(label_width, 32.0), Sense::hover());
-                    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, "Environment", widgets::body(), c.on_surface_variant);
-                    ui.add(egui::TextEdit::multiline(environment).font(widgets::mono(13.0)).desired_rows(4).desired_width(field_width - 8.0).hint_text("NAME=value, one per line"));
+                    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, tr("Environment"), widgets::body(), c.on_surface_variant);
+                    ui.add(egui::TextEdit::multiline(environment).font(widgets::mono(13.0)).desired_rows(4).desired_width(field_width - 8.0).hint_text(tr("NAME=value, one per line")));
                 });
                 field(ui, "Build before launch", &mut |ui| {
                     widgets::switch(ui, th, &mut config.build_before);

@@ -185,7 +185,7 @@ impl App {
                 widgets::divider(ui, th);
                 ui.add_space(4.0);
                 if rows.is_empty() {
-                    let hint = if toggle_key.is_empty() { "No bookmark. Toggle one on a line from the editor's menu.".to_string() } else { format!("No bookmark. Toggle one on the caret's line with {toggle_key}.") };
+                    let hint = if toggle_key.is_empty() { crate::core::i18n::tr("No bookmark. Toggle one on a line from the editor's menu.").to_string() } else { crate::core::i18n::trf("No bookmark. Toggle one on the caret's line with {0}.", &[&toggle_key]) };
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
                         widgets::text(ui, hint, widgets::small(), c.outline);
@@ -220,8 +220,8 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
-                let next = if next_key.is_empty() { String::new() } else { format!(" · {next_key}: next bookmark") };
-                widgets::text(ui, format!("  Enter goes there · Delete removes · Esc closes{next}"), widgets::small(), c.outline);
+                let next = if next_key.is_empty() { String::new() } else { crate::core::i18n::trf(" · {0}: next bookmark", &[&next_key]) };
+                widgets::text(ui, crate::core::i18n::trf("  Enter goes there · Delete removes · Esc closes{0}", &[&next]), widgets::small(), c.outline);
             });
         });
 

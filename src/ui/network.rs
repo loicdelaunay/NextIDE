@@ -6,6 +6,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::net::{self, CertMode, NetworkSettings};
 use egui::{Align, Layout, Sense, Ui, pos2, vec2};
 use std::path::PathBuf;
@@ -70,7 +71,7 @@ impl App {
         let before = settings.clone();
 
         widgets::text(ui, "HTTPS CERTIFICATES", widgets::label_small(), c.primary);
-        ui.add(egui::Label::new(egui::RichText::new("Used for SDK and tool downloads, NuGet, updates and the AI provider. Behind a company proxy or an antivirus that inspects HTTPS, servers are signed by an authority that only this computer knows: that is what \"invalid peer certificate\" means.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(tr("Used for SDK and tool downloads, NuGet, updates and the AI provider. Behind a company proxy or an antivirus that inspects HTTPS, servers are signed by an authority that only this computer knows: that is what \"invalid peer certificate\" means.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
         ui.add_space(6.0);
         for mode in CertMode::ALL {
             let selected = settings.certs == mode;
@@ -81,12 +82,12 @@ impl App {
             let accent = if danger && selected { c.error } else if selected { c.primary } else { c.on_surface_variant };
             widgets::paint_icon(ui, egui::Rect::from_center_size(pos2(rect.left() + 20.0, rect.top() + 18.0), vec2(20.0, 20.0)), glyph, 20.0, accent);
             let title_color = if danger { c.error } else { c.on_surface };
-            ui.painter().text(pos2(rect.left() + 40.0, rect.top() + 18.0), egui::Align2::LEFT_CENTER, mode.title(), widgets::label(), title_color);
+            ui.painter().text(pos2(rect.left() + 40.0, rect.top() + 18.0), egui::Align2::LEFT_CENTER, tr(mode.title()), widgets::label(), title_color);
             if mode == CertMode::System {
-                let width = ui.painter().layout_no_wrap(mode.title().to_string(), widgets::label(), c.on_surface).size().x;
-                widgets::paint_badge(ui, pos2(rect.left() + 40.0 + width + 8.0 + 80.0, rect.top() + 18.0), "recommended", c.secondary_container, c.on_secondary_container);
+                let width = ui.painter().layout_no_wrap(tr(mode.title()).to_string(), widgets::label(), c.on_surface).size().x;
+                widgets::paint_badge(ui, pos2(rect.left() + 40.0 + width + 8.0 + 80.0, rect.top() + 18.0), tr("recommended"), c.secondary_container, c.on_secondary_container);
             }
-            let galley = ui.painter().layout(mode.description().to_string(), widgets::small(), c.on_surface_variant, rect.width() - 52.0);
+            let galley = ui.painter().layout(tr(mode.description()).to_string(), widgets::small(), c.on_surface_variant, rect.width() - 52.0);
             ui.painter().galley(pos2(rect.left() + 40.0, rect.top() + 29.0), galley, c.on_surface_variant);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 settings.certs = mode;
@@ -96,7 +97,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(40.0);
-                    let label = settings.cert_file.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "No file selected".into());
+                    let label = settings.cert_file.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| tr("No file selected").into());
                     widgets::icon(ui, icons::VERIFIED, 18.0, c.primary);
                     widgets::paint_text_clipped(ui, ui.cursor().min + vec2(4.0, 10.0), ui.available_width() - 260.0, &label, widgets::mono(11.5), c.on_surface);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -104,7 +105,7 @@ impl App {
                             settings.cert_file = None;
                         }
                         if widgets::button(ui, th, Btn::Tonal, Some(icons::FILE_OPEN), "Choose a certificate…").clicked() {
-                            if let Some(file) = rfd::FileDialog::new().set_title("Root certificate of the proxy").add_filter("Certificates", &["pem", "crt", "cer", "der"]).add_filter("All files", &["*"]).pick_file() {
+                            if let Some(file) = rfd::FileDialog::new().set_title(tr("Root certificate of the proxy")).add_filter(tr("Certificates"), &["pem", "crt", "cer", "der"]).add_filter(tr("All files"), &["*"]).pick_file() {
                                 settings.cert_file = Some(file);
                             }
                         }
@@ -112,7 +113,7 @@ impl App {
                 });
                 if let Some(file) = &settings.cert_file {
                     let (glyph, color, text) = match net::load_certificates(file) {
-                        Ok(certificates) => (icons::CHECK_CIRCLE, c.success, format!("{} certificate(s) read from the file.", certificates.len())),
+                        Ok(certificates) => (icons::CHECK_CIRCLE, c.success, trf("{0} certificate(s) read from the file.", &[&certificates.len().to_string()])),
                         Err(error) => (icons::ERROR, c.error, error),
                     };
                     ui.horizontal(|ui| {
@@ -123,7 +124,7 @@ impl App {
                 } else {
                     ui.horizontal(|ui| {
                         ui.add_space(40.0);
-                        ui.add(egui::Label::new(egui::RichText::new("Ask IT for the root certificate of the proxy, or export it from your browser: padlock > certificate > the top of the chain > Export (Base-64 / PEM).").font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(tr("Ask IT for the root certificate of the proxy, or export it from your browser: padlock > certificate > the top of the chain > Export (Base-64 / PEM).")).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     });
                 }
             }
@@ -133,7 +134,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         widgets::icon(ui, icons::WARNING, 18.0, c.on_error_container);
-                        ui.add(egui::Label::new(egui::RichText::new("Certificates are not checked: anyone on the network path can impersonate the servers. Prefer the certificates of this computer or the certificate file of your proxy.").font(widgets::small()).color(c.on_error_container)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(tr("Certificates are not checked: anyone on the network path can impersonate the servers. Prefer the certificates of this computer or the certificate file of your proxy.")).font(widgets::small()).color(c.on_error_container)).wrap());
                     });
                 });
             }
@@ -145,7 +146,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(270.0);
                 widgets::text(ui, "Proxy server", widgets::label(), c.on_surface);
-                ui.add(egui::Label::new(egui::RichText::new(if cfg!(windows) { "Empty: HTTPS_PROXY, else the proxy of the Windows settings." } else { "Empty: the HTTPS_PROXY / HTTP_PROXY variables." }).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr(if cfg!(windows) { "Empty: HTTPS_PROXY, else the proxy of the Windows settings." } else { "Empty: the HTTPS_PROXY / HTTP_PROXY variables." })).font(widgets::small()).color(c.on_surface_variant)).wrap());
             });
             let draft = self.network.proxy.get_or_insert_with(|| settings.proxy.clone());
             if widgets::text_field(ui, th, draft, "http://proxy.company:3128", Some(icons::DNS), ui.available_width(), false).changed() {

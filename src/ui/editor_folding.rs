@@ -384,7 +384,7 @@ impl Doc {
         let indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| c.is_whitespace()).count()).min().unwrap_or(0);
         let mut text: Vec<String> = lines.iter().map(|l| l.chars().skip(indent).collect()).collect();
         if end > start + max {
-            text.push(format!("… {} more lines", end - start - max));
+            text.push(crate::core::i18n::trf("… {0} more lines", &[&(end - start - max).to_string()]));
         }
         text.join("\n")
     }
