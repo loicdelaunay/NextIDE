@@ -206,7 +206,7 @@ mod tests {
         let digest: String = sha2::Sha256::digest(&new_program).iter().map(|b| format!("{b:02x}")).collect();
         let url = format!("{}/NextIDE.exe", serve(new_program.clone()));
 
-        let mut release = parse_release(&release_json("9.9.9", &url, new_program.len() as u64, &digest), asset_name().unwrap_or("NextIDE-linux-x64")).unwrap();
+        let mut release = parse_release(&release_json("9.9.9", &url, new_program.len() as u64, &digest), "NextIDE-linux-x64").unwrap();
         install(&release, &executable, &CancelToken::new(), &|_| {}).unwrap();
         assert_eq!(std::fs::read(&executable).unwrap(), new_program);
         assert_eq!(std::fs::read_to_string(dir.0.join("NextIDE.exe.old")).unwrap(), "old program");

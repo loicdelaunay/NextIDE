@@ -191,23 +191,9 @@ Téléchargez `NextIDE-windows-x64.exe` depuis les
 accessible en écriture et lancez-le. Au premier projet ouvert, l'IDE propose de télécharger
 le SDK .NET et le serveur de langage nécessaires. Linux : `NextIDE-linux-x64` (`chmod +x`).
 
-macOS (Apple silicon, macOS 11 ou plus) : `NextIDE-macos-arm64.app.zip` (application, ses
-données vont dans `~/Library/Application Support/NextIDE`) ou `NextIDE-macos-arm64` (exécutable
-seul, portable : données à côté de lui comme sous Windows). Ils ne sont pas signés ni notariés :
-après le téléchargement, retirer l'attribut de quarantaine, sinon macOS refuse de les ouvrir
-(« endommagé » ou « développeur non identifié ») :
-
-```bash
-xattr -dr com.apple.quarantine NextIDE.app      # ou : xattr -d com.apple.quarantine NextIDE-macos-arm64
-chmod +x NextIDE-macos-arm64                     # l'exécutable seul
-```
-
-(ou clic droit > Ouvrir, puis « Ouvrir quand même » dans Réglages Système > Confidentialité et
-sécurité). Raccourcis : les préréglages restent ceux de Windows / Linux, avec `Cmd` à la place de
-`Ctrl` (les deux touches marchent, les libellés affichent `Cmd`), sauf là où macOS garde `Cmd`
-pour lui (`Ctrl+Tab`, `Ctrl+Espace`, ``Ctrl+` ``, `Ctrl+H`, `Ctrl+M`, `Ctrl+Q` restent avec
-`Ctrl`). Pas de build Intel (x64) ; netcoredbg n'existe qu'en x64 pour macOS (il tourne sous
-Rosetta mais ne débogue pas les processus .NET arm64).
+macOS : pas d'exécutable publié pour le moment. Le code prévoit macOS (libellés `Cmd`, données
+dans `~/Library/Application Support/NextIDE` quand l'exécutable est dans un `.app`, terminal
+zsh), mais rien n'a été lancé sur un Mac : compiler soi-même avec `cargo build --release`.
 
 ## Compiler
 
@@ -391,5 +377,5 @@ assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécut
   cible ; les fichiers distants sont des copies locales (pas de surveillance des changements faits
   sur la cible) ; SSH demande une authentification par clé ou agent pour lire les fichiers ; WSL n'a
   été que compilé (Windows), Docker n'a pas été essayé ici (pas de démon).
-- macOS : build Apple silicon fait par la CI (job `build-macos`), jamais lancé sur un Mac pendant
-  le développement ; exécutable non signé ni notarié.
+- macOS : aucun exécutable publié (le job de CI a été retiré) ; le code macOS n'a jamais été
+  lancé sur un Mac, seulement compilé et testé une fois par la CI.

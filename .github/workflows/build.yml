@@ -1,11 +1,8 @@
 name: build
 
 # Every push is tested. A push whose commit message contains "[release]" is also built
-# for Windows and Linux (and macOS on Apple silicon) and published as the GitHub release
-# "v<version in Cargo.toml>", which is what the in-app updater looks for.
-#
-# The macOS build is optional: when it fails, the release is still published with the
-# Windows and Linux executables only (their asset names never change).
+# for Windows and Linux and published as the GitHub release "v<version in Cargo.toml>",
+# which is what the in-app updater looks for.
 
 on:
   push:
@@ -56,57 +53,9 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
-  # Apple silicon. Its artifacts are uploaded only once the build and the tests passed, so a
-  # failure here leaves nothing for the release job to pick up.
-  build-macos:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --release --locked
-      - name: Test
-        run: cargo test --locked
-      - name: Package
-        shell: bash
-        run: |
-          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
-          cp target/release/NextIDE NextIDE-macos-arm64
-          # A minimal application bundle (unsigned, ad-hoc signature of the linker).
-          mkdir -p NextIDE.app/Contents/MacOS NextIDE.app/Contents/Resources
-          cp target/release/NextIDE NextIDE.app/Contents/MacOS/NextIDE
-          cat > NextIDE.app/Contents/Info.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key><string>NextIDE</string>
-            <key>CFBundleIdentifier</key><string>io.github.loicdelaunay.nextide</string>
-            <key>CFBundleName</key><string>NextIDE</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>${version}</string>
-            <key>CFBundleVersion</key><string>${version}</string>
-            <key>LSMinimumSystemVersion</key><string>11.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict>
-          </plist>
-          EOF
-          plutil -lint NextIDE.app/Contents/Info.plist
-          ditto -c -k --keepParent NextIDE.app NextIDE-macos-arm64.app.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: NextIDE-macos-arm64
-          path: |
-            NextIDE-macos-arm64
-            NextIDE-macos-arm64.app.zip
-          if-no-files-found: error
-
   release:
-    needs: [test, build, build-macos]
-    # Runs whatever became of the macOS build; the Windows and Linux builds and the tests must pass.
-    if: ${{ !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' && github.event_name == 'push' && contains(github.event.head_commit.message, '[release]') }}
+    needs: [test, build]
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,7 +66,6 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          MACOS_RESULT: ${{ needs.build-macos.result }}
         run: |
           version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
           tag="v$version"
@@ -126,12 +74,5 @@ jobs:
             exit 1
           fi
           chmod +x dist/NextIDE-linux-x64
-          assets=(dist/NextIDE-windows-x64.exe dist/NextIDE-linux-x64)
-          if [ "$MACOS_RESULT" = "success" ] && [ -f dist/NextIDE-macos-arm64 ] && [ -f dist/NextIDE-macos-arm64.app.zip ]; then
-            chmod +x dist/NextIDE-macos-arm64
-            assets+=(dist/NextIDE-macos-arm64 dist/NextIDE-macos-arm64.app.zip)
-          else
-            echo "::warning::The macOS build did not succeed ($MACOS_RESULT): released without it."
-          fi
-          gh release create "$tag" "${assets[@]}" \
+          gh release create "$tag" dist/NextIDE-windows-x64.exe dist/NextIDE-linux-x64 \
             --target "$GITHUB_SHA" --title "NextIDE $version" --generate-notes
