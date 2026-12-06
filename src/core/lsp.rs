@@ -716,6 +716,8 @@ struct Shared {
     /// Settings by section (`python`, `json`…): answers `workspace/configuration`, and is sent
     /// with `workspace/didChangeConfiguration` once initialized.
     settings: Mutex<Value>,
+    /// What the server said it can do, in its answer to `initialize`.
+    capabilities: Mutex<Value>,
     /// How the server numbers its semantic tokens, once it said it gives them.
     semantic: Mutex<Option<super::semantic::Legend>>,
 }
@@ -794,6 +796,7 @@ impl LspClient {
             workspace_pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
             settings: Mutex::new(launch.settings.clone()),
+            capabilities: Mutex::new(Value::Null),
             semantic: Mutex::new(None),
         });
 
@@ -852,8 +855,10 @@ impl LspClient {
                         "rename": { "prepareSupport": false },
                         "formatting": {},
                         "inlayHint": { "dynamicRegistration": false },
+                        "typeHierarchy": { "dynamicRegistration": false },
+                        "callHierarchy": { "dynamicRegistration": false },
                         "codeAction": {
-                            "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"] } },
+                            "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] } },
                             "isPreferredSupport": true,
                             "disabledSupport": true,
                             "dataSupport": true,
@@ -1066,6 +1071,12 @@ impl LspClient {
         self.request("textDocument/inlayHint", json!({ "textDocument": { "uri": path_to_uri(path) }, "range": { "start": { "line": 0, "character": 0 }, "end": { "line": end.0, "character": end.1 } } }))
     }
 
+    /// The server's capabilities (`typeHierarchyProvider`, `callHierarchyProvider`…), null until
+    /// it answered `initialize`.
+    pub fn capabilities(&self) -> Value {
+        self.shared.capabilities.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// New settings (an option changed): kept for the server's next questions and announced.
     pub fn change_settings(&self, settings: Value) {
         *self.shared.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings.clone();
@@ -1204,6 +1215,7 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                 }
                 // `initialize` answered: finish the handshake and release the queue.
                 let capabilities = result.as_ref().ok().and_then(|r| r.get("capabilities")).cloned().unwrap_or(Value::Null);
+                *shared.capabilities.lock().unwrap_or_else(|p| p.into_inner()) = capabilities.clone();
                 if let Some(legend) = capabilities.get("semanticTokensProvider").and_then(super::semantic::Legend::from_provider) {
                     *shared.semantic.lock().unwrap_or_else(|p| p.into_inner()) = Some(legend);
                 }
@@ -1429,6 +1441,7 @@ mod tests {
             workspace_pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
             settings: Mutex::new(json!({ "python": { "pythonPath": "/venv/bin/python", "analysis": { "autoSearchPaths": true } }, "csharp|inlay_hints": { "csharp_enable_inlay_hints_for_types": "true" } })),
+            capabilities: Mutex::new(Value::Null),
             semantic: Mutex::new(None),
         };
         let settings = shared.settings.lock().unwrap().clone();

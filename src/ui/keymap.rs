@@ -39,6 +39,10 @@ pub enum Command {
     ToggleTerminal,
     /// The Git window, its commit message focused.
     GitCommit,
+    /// The TODO tool window.
+    ShowTodo,
+    /// The code cleanup dialog (current file, a project or the solution).
+    CodeCleanup,
     // Editor
     Undo,
     Redo,
@@ -65,16 +69,23 @@ pub enum Command {
     ToggleBookmark,
     RunToCursor,
     ShowActions,
+    /// Rider's "Refactor This": the refactorings available at the caret.
+    RefactorThis,
+    /// Rider's "Generate": constructors, members, overrides… for the type at the caret.
+    Generate,
+    TypeHierarchy,
+    CallHierarchy,
 }
 
 impl Command {
-    pub const ALL: [Command; 56] = [
+    pub const ALL: [Command; 62] = [
         Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::RecentFiles, Command::FindInFiles, Command::ReplaceInFiles, Command::GoToLine, Command::Build, Command::Run,
         Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NavigateBack, Command::NavigateForward, Command::NextBookmark, Command::PreviousBookmark, Command::ShowBookmarks, Command::NewProject, Command::OpenFolder, Command::Settings,
-        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::Evaluate, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::Undo, Command::Redo, Command::SelectAll, Command::ExtendSelection, Command::ShrinkSelection, Command::DuplicateLine,
+        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::Evaluate, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::ShowTodo, Command::CodeCleanup, Command::Undo, Command::Redo, Command::SelectAll, Command::ExtendSelection, Command::ShrinkSelection, Command::DuplicateLine,
         Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::Replace, Command::FindNext,
         Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
         Command::Rename, Command::ToggleBreakpoint, Command::RunToCursor, Command::ToggleBookmark, Command::ShowActions,
+        Command::RefactorThis, Command::Generate, Command::TypeHierarchy, Command::CallHierarchy,
     ];
 
     /// Editor commands only fire while the code editor has keyboard focus, so that text
@@ -118,6 +129,8 @@ impl Command {
             Command::ToggleChat => SMART_TOY,
             Command::ToggleTerminal => TERMINAL,
             Command::GitCommit => ACCOUNT_TREE,
+            Command::ShowTodo => CHECKLIST,
+            Command::CodeCleanup => CLEANING_SERVICES,
             Command::Undo => UNDO,
             Command::Redo => REDO,
             Command::SelectAll => SELECT_ALL,
@@ -142,6 +155,9 @@ impl Command {
             Command::ToggleBreakpoint => FIBER_MANUAL_RECORD,
             Command::RunToCursor => REDO,
             Command::ShowActions => LIGHTBULB,
+            Command::RefactorThis => AUTO_FIX_HIGH,
+            Command::Generate => NOTE_ADD,
+            Command::TypeHierarchy | Command::CallHierarchy => SCHEMA,
         }
     }
 
@@ -181,6 +197,8 @@ impl Command {
             Command::ToggleChat => "Show / hide the AI chat",
             Command::ToggleTerminal => "Show / hide the terminal",
             Command::GitCommit => "Git: commit",
+            Command::ShowTodo => "TODO comments",
+            Command::CodeCleanup => "Code cleanup…",
             Command::Undo => "Undo",
             Command::Redo => "Redo",
             Command::SelectAll => "Select all",
@@ -203,6 +221,10 @@ impl Command {
             Command::FindUsages => "Find usages",
             Command::Rename => "Rename symbol",
             Command::ShowActions => "Show context actions (fixes)",
+            Command::RefactorThis => "Refactor this…",
+            Command::Generate => "Generate…",
+            Command::TypeHierarchy => "Type hierarchy",
+            Command::CallHierarchy => "Call hierarchy",
         }
     }
 }
@@ -256,6 +278,8 @@ impl Preset {
                 ("Ctrl+F", Find), ("Ctrl+H", Replace), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
                 ("Ctrl+K Ctrl+I", QuickDocumentation), ("Shift+Alt+F", Format), ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("F2", Rename),
                 ("Ctrl+.", ShowActions), ("Alt+Enter", ShowActions),
+                ("Ctrl+Shift+R", RefactorThis), ("Alt+Insert", Generate), ("Ctrl+K Ctrl+E", CodeCleanup), ("Ctrl+Alt+H", TypeHierarchy), ("Shift+Alt+H", CallHierarchy),
+                ("Ctrl+Shift+Alt+T", ShowTodo),
                 ("Ctrl+K Ctrl+K", ToggleBookmark), ("Ctrl+K Ctrl+N", NextBookmark), ("Ctrl+K Ctrl+P", PreviousBookmark), ("Ctrl+K Ctrl+W", ShowBookmarks),
             ],
             Preset::VisualStudio => &[
@@ -272,6 +296,8 @@ impl Preset {
                 ("Ctrl+Space", Complete), ("Ctrl+J", Complete), ("Ctrl+Shift+Space", ParameterInfo), ("Ctrl+K Ctrl+I", QuickDocumentation), ("Ctrl+K Ctrl+D", Format),
                 ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("Ctrl+R Ctrl+R", Rename), ("F2", Rename),
                 ("Ctrl+.", ShowActions), ("Alt+Enter", ShowActions),
+                ("Ctrl+Shift+R", RefactorThis), ("Alt+Insert", Generate), ("Ctrl+K Ctrl+E", CodeCleanup), ("Ctrl+Alt+H", TypeHierarchy), ("Ctrl+K Ctrl+T", CallHierarchy),
+                ("Ctrl+Alt+K", ShowTodo),
                 ("Ctrl+K Ctrl+K", ToggleBookmark), ("Ctrl+K Ctrl+N", NextBookmark), ("Ctrl+K Ctrl+P", PreviousBookmark), ("Ctrl+K Ctrl+W", ShowBookmarks),
             ],
             Preset::Rider => &[
@@ -282,12 +308,13 @@ impl Preset {
                 ("Ctrl+F8", ToggleBreakpoint), ("Alt+F9", RunToCursor), ("Alt+F8", Evaluate), ("Ctrl+F2", Stop), ("Shift+F5", Stop),
                 ("Ctrl+F4", CloseTab), ("Alt+Right", NextTab), ("Alt+Left", PreviousTab), ("Ctrl+-", NavigateBack), ("Ctrl+Alt+Left", NavigateBack),
                 ("Ctrl+Shift+-", NavigateForward), ("Ctrl+Alt+Right", NavigateForward), ("Ctrl+Alt+Insert", NewProject),
-                ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Alt+F12", ToggleTerminal), ("Ctrl+K", GitCommit), ("Alt+0", GitCommit),
+                ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ShowTodo), ("Ctrl+Alt+I", ToggleChat), ("Alt+F12", ToggleTerminal), ("Ctrl+K", GitCommit), ("Alt+0", GitCommit),
                 ("Ctrl+Z", Undo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+W", ExtendSelection), ("Ctrl+Shift+W", ShrinkSelection), ("Ctrl+D", DuplicateLine), ("Ctrl+Y", DeleteLine),
                 ("Ctrl+/", ToggleComment), ("Alt+Shift+Up", MoveLineUp), ("Alt+Shift+Down", MoveLineDown), ("Ctrl+F", Find),
                 ("Ctrl+R", Replace), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Q", QuickDocumentation), ("Ctrl+Alt+L", Format),
                 ("Ctrl+B", GoToDefinition), ("F12", GoToDefinition), ("Alt+F7", FindUsages), ("Shift+F12", FindUsages), ("Shift+F6", Rename),
                 ("F2", Rename), ("Alt+Enter", ShowActions),
+                ("Ctrl+Alt+Shift+T", RefactorThis), ("Alt+Insert", Generate), ("Ctrl+Alt+F", CodeCleanup), ("Ctrl+H", TypeHierarchy), ("Ctrl+Alt+H", CallHierarchy),
                 ("F11", ToggleBookmark), ("Shift+F11", ShowBookmarks), ("Alt+F11", NextBookmark), ("Alt+Shift+F11", PreviousBookmark),
             ],
         }
@@ -505,9 +532,11 @@ impl Keymap {
             let (commands, consumed) = self.resolve(&strokes, now, editor_focused);
             let remove: Vec<usize> = pressed.iter().zip(&consumed).filter(|(_, c)| **c).map(|(p, _)| p.0).collect();
             let chord_completed = had_pending && consumed.first().copied().unwrap_or(false);
+            // An Alt+letter shortcut also comes as typed text on some systems: it is not typed.
+            let alt_shortcut = strokes.iter().zip(&consumed).any(|(s, c)| *c && s.alt && !s.ctrl);
             let mut index = 0;
             input.events.retain(|event| {
-                let keep = !remove.contains(&index) && !(chord_completed && matches!(event, Event::Text(_)));
+                let keep = !remove.contains(&index) && !((chord_completed || alt_shortcut) && matches!(event, Event::Text(_)));
                 index += 1;
                 keep
             });

@@ -176,6 +176,10 @@ pub enum EditorAction {
     /// The overloads of a method of the completion list: the parameter info of a call to it,
     /// asked on the text with the call written (`text`, `position` after its `(`).
     CompletionOverloads { id: u64, item: usize, text: String, position: LspPosition },
+    /// "Refactor" entries of the context menu: Refactor This, Generate, hierarchies, cleanup.
+    Analysis { command: Command },
+    /// A typo of the context menu: replaced (`Some`), or its word added to a dictionary.
+    Spelling { range: Range<usize>, replacement: Option<String>, solution: bool },
 }
 
 /// What a fix would change, shown beside the menu while it is hovered.
@@ -398,6 +402,8 @@ pub struct Doc {
     pub lenses: Arc<Vec<crate::core::codevision::Lens>>,
     pub lenses_version: Option<u64>,
     pub lenses_requested: Option<u64>,
+    /// TODO comments and spelling mistakes (refactoring and analysis), drawn over the text.
+    pub marks: Arc<Vec<super::analysis::TextMark>>,
     hover_probe: Option<HoverProbe>,
     /// The word last clicked: no documentation pops up on it until the pointer leaves it
     /// (the user is editing there, not reading).
@@ -524,6 +530,7 @@ impl Doc {
             lenses: Arc::new(Vec::new()),
             lenses_version: None,
             lenses_requested: None,
+            marks: Arc::new(Vec::new()),
             hover_probe: None,
             hover_suppressed: None,
             last_key_time: 0.0,
@@ -2064,6 +2071,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 }
                 _ => {}
             }
+            super::spell::context_menu(ui, th, doc, &mut actions);
             // Navigation needs a language server (C#, C/C++, Rust, Go, JavaScript/TypeScript).
             let csharp = lsp_ready || doc.is_csharp();
             if widgets::menu_item(ui, th, icons::OPEN_IN_NEW, "Go to definition", "", csharp) {
@@ -2078,6 +2086,15 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if widgets::menu_item(ui, th, icons::EDIT_NOTE, "Rename…", "", csharp && !doc.read_only) {
                 actions.push(EditorAction::Rename { at: doc.sel.head });
             }
+            let refactor_icon = egui::RichText::new(icons::AUTO_FIX_HIGH).font(widgets::icon_font(17.0)).color(th.c.on_surface_variant);
+            ui.menu_button((refactor_icon, egui::RichText::new("Refactor").font(widgets::body())), |ui| {
+                ui.set_min_width(240.0);
+                for command in super::analysis::CONTEXT_COMMANDS {
+                    if widgets::menu_item(ui, th, command.icon(), command.title(), "", !doc.read_only || !super::analysis::edits(command)) {
+                        actions.push(EditorAction::Analysis { command });
+                    }
+                }
+            });
             ui.separator();
             if widgets::menu_item(ui, th, icons::CONTENT_CUT, "Cut", "", has_selection && !doc.read_only) {
                 ui.ctx().copy_text(doc.selected_text());
@@ -2423,6 +2440,12 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 let left = x0 + column_x(&galley, to_display(start, &hints));
                 let right = (x0 + column_x(&galley, to_display(end, &hints))).max(left + char_width);
                 squiggle(&painter, left, right, top + row_height - 2.5, th.severity(diagnostic.severity));
+            }
+            for mark in doc.marks.iter().filter(|m| m.range.start < line_range.end && m.range.end > line_range.start) {
+                let start = mark.range.start.max(line_range.start) - line_range.start;
+                let end = (mark.range.end.min(line_range.end) - line_range.start).max(start);
+                let (left, right) = (x0 + column_x(&galley, to_display(start, &hints)), x0 + column_x(&galley, to_display(end, &hints)));
+                super::analysis::paint_mark(&painter, th, mark.kind, Rect::from_min_max(pos2(left, top), pos2(right, top + row_height)));
             }
 
             if line == caret_line {
@@ -3851,7 +3874,7 @@ mod tests {
 
 /// The lines a fix changes, beside the context menu: removed ones in red, added ones in
 /// green, with the lines around, coloured like the code.
-fn show_code_preview(ctx: &egui::Context, th: &Theme, at: Pos2, preview: &CodePreview, language: Language) {
+pub(super) fn show_code_preview(ctx: &egui::Context, th: &Theme, at: Pos2, preview: &CodePreview, language: Language) {
     let c = th.c;
     egui::Area::new(egui::Id::unique("code-action-preview")).order(egui::Order::Tooltip).fixed_pos(at).interactable(false).show(ctx, |ui| {
         widgets::popup_frame(th).inner_margin(egui::Margin::same(10)).show(ui, |ui| {

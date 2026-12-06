@@ -415,6 +415,25 @@ pub mod keys {
     pub const PROBLEMS_SCOPE: &str = "ui.problems.scope";
     /// Severities the Problems window shows (bits: 1 errors, 2 warnings, 4 infos).
     pub const PROBLEMS_SEVERITIES: &str = "ui.problems.severities";
+    /// Words of the TODO window ("TODO, FIXME, HACK, BUG, NOTE").
+    pub const TODO_PATTERNS: &str = "analysis.todoPatterns";
+    /// File ⇄ type renames and namespaces of moved files: "ask", "always" or "never".
+    pub const RENAME_TYPE_WITH_FILE: &str = "analysis.renameTypeWithFile";
+    pub const RENAME_FILE_WITH_TYPE: &str = "analysis.renameFileWithType";
+    pub const NAMESPACE_ON_MOVE: &str = "analysis.namespaceOnMove";
+    /// Code cleanup: the user's profiles (JSON), the profile used last, the one run on save.
+    pub const CLEANUP_PROFILES: &str = "analysis.cleanupProfiles";
+    pub const CLEANUP_LAST_PROFILE: &str = "analysis.cleanupLastProfile";
+    pub const CLEANUP_ON_SAVE: &str = "analysis.cleanupOnSave";
+    /// Roslyn's background analysis scopes ("openFiles", "fullSolution", "none") and NextIDE's
+    /// inspections switched off (bits).
+    pub const ANALYZER_SCOPE: &str = "analysis.analyzerScope";
+    pub const COMPILER_SCOPE: &str = "analysis.compilerScope";
+    pub const DISABLED_INSPECTIONS: &str = "analysis.disabledInspections";
+    /// Spell checker: on, identifiers too, the user's words (one per line).
+    pub const SPELL_CHECK: &str = "analysis.spellCheck";
+    pub const SPELL_IDENTIFIERS: &str = "analysis.spellIdentifiers";
+    pub const SPELL_WORDS: &str = "analysis.spellWords";
     pub const EDITOR_HOVER_DELAY_LAST: &str = "editor.hover.lastDelayMs";
     pub const TEXT_CONTRAST: &str = "text.contrast";
     pub const AI_ENABLED: &str = "ai.enabled";

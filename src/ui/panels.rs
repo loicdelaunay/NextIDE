@@ -1265,6 +1265,7 @@ impl App {
 
             ui.add_space(16.0);
         });
+        self.decompiler_settings(ui, &th);
 
         if let Some((channel, component)) = install {
             self.install_component(&channel, component);
@@ -1457,6 +1458,7 @@ impl App {
         problems.retain(|p| severities & severity_bit(p.severity) != 0);
 
         let mut open: Option<(PathBuf, usize, usize, usize)> = None;
+        let mut analysis_action: Option<super::inspections::ProblemAction> = None;
         if problems.is_empty() {
             let detail = match scope {
                 ProblemsScope::File => match &file_name {
@@ -1514,6 +1516,9 @@ impl App {
                         if widgets::menu_item(ui, &th, icons::OPEN_IN_BROWSER, &format!("Look up {} online", problem.code), "", !problem.code.is_empty()) {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://www.bing.com/search?q={}+C%23", problem.code)));
                         }
+                        if let Some(action) = super::inspections::problem_menu(ui, &th, problem.path, problem.code, problem.line) {
+                            analysis_action = Some(action);
+                        }
                     });
                 }
             });
@@ -1529,6 +1534,9 @@ impl App {
         }
         if let Some((path, line, column, length)) = open {
             self.open_at(&path, line, column, length);
+        }
+        if let Some(action) = analysis_action {
+            self.apply_problem_action(action);
         }
     }
 

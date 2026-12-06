@@ -25,6 +25,12 @@ pub enum Tool {
     Git,
     /// Shells running in the solution's folder.
     Terminal,
+    /// TODO / FIXME / HACK… comments of the solution.
+    Todo,
+    /// Type hierarchy and call hierarchy of a symbol.
+    Hierarchy,
+    /// The assemblies a .NET project references, decompiled with ILSpy.
+    Assemblies,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,16 +61,19 @@ impl Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 19] = [
         Tool::Explorer,
         Tool::Search,
         Tool::Git,
         Tool::NuGet,
+        Tool::Assemblies,
         Tool::Problems,
         Tool::Build,
         Tool::Run,
         Tool::Debug,
         Tool::Usages,
+        Tool::Todo,
+        Tool::Hierarchy,
         Tool::Tests,
         Tool::Security,
         Tool::Tools,
@@ -92,12 +101,15 @@ impl Tool {
             Tool::Http => "HTTP Client",
             Tool::Git => "Git",
             Tool::Terminal => "Terminal",
+            Tool::Todo => "TODO",
+            Tool::Hierarchy => "Hierarchy",
+            Tool::Assemblies => "Assemblies",
         }
     }
 
     pub fn default_anchor(self) -> Anchor {
         match self {
-            Tool::Explorer | Tool::Search | Tool::NuGet | Tool::Git => Anchor::Left,
+            Tool::Explorer | Tool::Search | Tool::NuGet | Tool::Git | Tool::Assemblies => Anchor::Left,
             Tool::Chat => Anchor::Right,
             _ => Anchor::Bottom,
         }

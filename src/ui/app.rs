@@ -108,6 +108,8 @@ pub enum Msg {
     DbFound(Vec<PathBuf>),
     /// Git: the result of work done off the UI thread, applied to the app.
     Git(super::git::GitApply),
+    /// Refactoring and code analysis: work done off the UI thread, applied to the app.
+    Analysis(super::analysis::AnalysisApply),
 }
 
 /// Where the self-update stands.
@@ -169,6 +171,8 @@ pub(super) enum Pending {
     /// The semantic tokens of a version of a document.
     SemanticTokens { path: PathBuf, version: u64 },
     Command,
+    /// The answer goes to a callback (refactoring and analysis features).
+    Then(super::analysis::LspCallback),
 }
 
 #[derive(Default)]
@@ -494,6 +498,8 @@ pub struct App {
     pub(super) media: super::mediaview::MediaCache,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
+    /// Refactoring and code analysis (TODO window, Refactor This, Generate, hierarchies…).
+    pub(super) analysis: super::analysis::AnalysisState,
 }
 
 impl App {
@@ -523,6 +529,8 @@ impl App {
         super::widgets::DENSITY.store(db.setting(keys::UI_DENSITY).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(super::widgets::SUPER_COMPACT), std::sync::atomic::Ordering::Relaxed);
         let inlay = db.setting(keys::INLAY_HINTS).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::inlay::InlayOptions::ALL_ON.to_bits());
         super::editor::INLAY_HINTS.store(inlay, std::sync::atomic::Ordering::Relaxed);
+        super::inspections::load_settings(&db);
+        super::spell::load_settings(&db);
         let suffix = db.setting(keys::COMPLETION_SUFFIX).and_then(|v| v.parse::<u8>().ok()).unwrap_or(crate::core::completion::Options::ALL_ON.to_bits());
         super::editor::COMPLETION_SUFFIX.store(suffix, std::sync::atomic::Ordering::Relaxed);
         super::editor::HOVER_DELAY_MS.store(db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600), std::sync::atomic::Ordering::Relaxed);
@@ -638,6 +646,7 @@ impl App {
             terminal: Default::default(),
             media: Default::default(),
             pending_open: None,
+            analysis: Default::default(),
             startup: startup.clone(),
             paths,
             db,
@@ -808,6 +817,7 @@ impl App {
             Command::ToggleChat => self.toggle_chat(),
             Command::ToggleTerminal => self.toggle_terminal(),
             Command::GitCommit => self.git_commit_shortcut(),
+            Command::ShowTodo | Command::CodeCleanup | Command::RefactorThis | Command::Generate | Command::TypeHierarchy | Command::CallHierarchy => self.analysis_command(command),
             editor_command => {
                 let action = self.docs.get_mut(self.active).and_then(|doc| doc.command(editor_command));
                 if let Some(action) = action {
@@ -1139,6 +1149,9 @@ impl App {
     }
 
     pub(super) fn save_doc(&mut self, index: usize) {
+        if self.cleanup_on_save(index) {
+            return;
+        }
         let format = self.db.setting_bool(keys::EDITOR_FORMAT_ON_SAVE, false);
         let Some(doc) = self.docs.get(index) else { return };
         let formats = ServerKind::for_language(doc.language).map(|k| self.server_ready(k)).unwrap_or(false) || doc.language == crate::core::syntax::Language::Json;
@@ -1149,7 +1162,7 @@ impl App {
         self.write_doc(index);
     }
 
-    fn write_doc(&mut self, index: usize) {
+    pub(super) fn write_doc(&mut self, index: usize) {
         let Some(doc) = self.docs.get_mut(index) else { return };
         if doc.read_only {
             return;
@@ -1189,6 +1202,7 @@ impl App {
                     }
                 }
                 self.git_file_saved(&path);
+                self.analysis_file_saved(&path);
             }
             Err(error) => self.error(error),
         }
@@ -1417,6 +1431,8 @@ impl App {
                     }
                 }
                 EditorAction::CodeActions { at } => self.request_code_actions(index, at),
+                EditorAction::Analysis { command } => self.analysis_command(command),
+                EditorAction::Spelling { range, replacement, solution } => self.spelling_editor_action(index, range, replacement, solution),
                 EditorAction::GitHistory => self.git_editor_history(index),
                 EditorAction::GitBlame => self.git_editor_blame(index),
                 EditorAction::GitMark { line } => self.git_mark_clicked(index, line),
@@ -1647,6 +1663,7 @@ impl App {
     }
 
     pub(super) fn rename_symbol(&mut self, path: &Path, at: usize, new_name: &str) {
+        self.analysis_symbol_renamed(path, at, new_name);
         let Some(index) = self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path)) else { return };
         self.sync_doc(index);
         let Some(kind) = self.server_kind(index) else { return };
@@ -1712,8 +1729,9 @@ impl App {
         let client = self.server_kind(index).filter(|k| self.client(*k).is_some());
         let Some(kind) = client else {
             // No server to ask: nothing to offer (the Alt+Enter list says so).
+            let own = self.own_code_actions(index, at);
             if let Some(actions) = self.docs.get_mut(index).and_then(|d| d.code_actions.as_mut()) {
-                actions.items = Some(Vec::new());
+                actions.items = Some(own);
             }
             return;
         };
@@ -1827,6 +1845,10 @@ impl App {
                 }
                 LspEvent::Response { id, result } => {
                     let Some(pending) = self.pending.remove(&(kind, id)) else { continue };
+                    if let Pending::Then(callback) = pending {
+                        callback(self, result);
+                        continue;
+                    }
                     let value = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -1977,9 +1999,12 @@ impl App {
             }
             Pending::CodeActions { path, version, at } => {
                 if let Some(index) = self.doc_index(&path) {
+                    let own = self.own_code_actions(index, at);
                     let doc = &mut self.docs[index];
                     if doc.code_actions.as_ref().is_some_and(|c| c.at == at && c.version == version) {
-                        doc.code_actions = Some(super::editor::CodeActions { at, version, items: Some(lsp::parse_code_actions(&value)), previews: HashMap::new() });
+                        let mut items = lsp::parse_code_actions(&value);
+                        items.extend(own);
+                        doc.code_actions = Some(super::editor::CodeActions { at, version, items: Some(items), previews: HashMap::new() });
                     }
                 }
             }
@@ -1998,7 +2023,7 @@ impl App {
             }
             Pending::DocumentHighlight { path, version, at } => self.apply_document_highlights(&path, version, at, &value),
             Pending::SemanticTokens { path, version } => self.apply_semantic_tokens(&path, version, &value),
-            Pending::Command => {}
+            Pending::Command | Pending::Then(_) => {}
         }
     }
 
@@ -2063,6 +2088,12 @@ impl App {
     /// A fix hovered in the context menu: its edit (resolved first when the server sends it
     /// later), turned into the changed lines shown beside the menu.
     pub(super) fn preview_code_action(&mut self, index: usize, action: lsp::CodeAction) {
+        if let Some(preview) = Self::own_action_preview(&action) {
+            if let Some(actions) = self.docs.get_mut(index).and_then(|d| d.code_actions.as_mut()) {
+                actions.previews.insert(action.title.clone(), preview);
+            }
+            return;
+        }
         let Some(kind) = self.server_kind(index) else { return };
         let Some(doc) = self.docs.get_mut(index) else { return };
         let Some(actions) = doc.code_actions.as_mut() else { return };
@@ -2081,7 +2112,7 @@ impl App {
         }
     }
 
-    fn store_code_preview(&mut self, path: &Path, title: &str, resolved: &serde_json::Value) {
+    pub(super) fn store_code_preview(&mut self, path: &Path, title: &str, resolved: &serde_json::Value) {
         let Some(index) = self.doc_index(path) else { return };
         let preview = match resolved.get("edit") {
             Some(edit) => {
@@ -2111,6 +2142,9 @@ impl App {
     /// A code action chosen in the context menu: its edit, else resolved first (Roslyn), and
     /// its command if it has one.
     pub(super) fn apply_code_action(&mut self, index: usize, action: lsp::CodeAction) {
+        if self.apply_own_action(index, &action) {
+            return;
+        }
         let Some(kind) = self.server_kind(index) else { return };
         // Already resolved for its preview: applied as is.
         let resolved = self.docs.get(index).and_then(|d| d.code_actions.as_ref()).and_then(|c| match c.previews.get(&action.title) {
@@ -2133,7 +2167,7 @@ impl App {
         self.run_code_action(kind, &raw, &action.title);
     }
 
-    fn run_code_action(&mut self, kind: ServerKind, action: &serde_json::Value, title: &str) {
+    pub(super) fn run_code_action(&mut self, kind: ServerKind, action: &serde_json::Value, title: &str) {
         let mut applied = 0;
         if let Some(edit) = action.get("edit") {
             applied = self.apply_workspace_edit(edit).0;
@@ -2771,6 +2805,7 @@ impl App {
                 Msg::DbScript { generation, path, changed, result } => self.on_database_script(generation, path, changed, result),
                 Msg::DbFound(found) => self.database.found = Some(found),
                 Msg::Git(apply) => apply(self),
+                Msg::Analysis(apply) => apply(self),
                 Msg::ToolchainInstalled(component, result) => self.on_component_installed(component, result),
                 Msg::InstallDone(key, result) => {
                     self.sdk.installs.remove(&key);
@@ -2953,6 +2988,7 @@ impl App {
         self.pump_workspace_diagnostics(now);
         self.pump_preview(now);
         self.pump_git(now);
+        self.pump_analysis(now);
         if self.snackbar.as_ref().map(|s| now > s.until).unwrap_or(false) {
             self.snackbar = None;
         }

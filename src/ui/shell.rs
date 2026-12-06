@@ -121,6 +121,7 @@ impl App {
         self.track_templates();
         self.shortcuts(ui);
         self.usages_popup_keys(&ui.ctx().clone());
+        self.analysis_keys(&ui.ctx().clone());
         let th = self.th.clone();
         let c = th.c;
 
@@ -209,6 +210,7 @@ impl App {
         self.show_dialog(ui);
         self.git_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
+        self.analysis_ui(ui, &th);
         self.debug_overlays(ui, &th);
         self.update_notice(ui, &th);
         self.snackbar_ui(ui, &th);
@@ -592,6 +594,9 @@ impl App {
             entry(ui, has_doc, "Go to line…", Command::GoToLine);
             ui.separator();
             entry(ui, has_doc, "Format document", Command::Format);
+            entry(ui, has_doc, "Refactor this…", Command::RefactorThis);
+            entry(ui, has_doc, "Generate…", Command::Generate);
+            entry(ui, has_solution, "Code cleanup…", Command::CodeCleanup);
             entry(ui, has_doc, "Toggle line comment", Command::ToggleComment);
             entry(ui, has_doc, "Duplicate line", Command::DuplicateLine);
             entry(ui, has_doc, "Delete line", Command::DeleteLine);
@@ -608,6 +613,9 @@ impl App {
             entry(ui, has_doc, "Go to definition", Command::GoToDefinition);
             entry(ui, has_doc, "Find usages", Command::FindUsages);
             entry(ui, has_doc, "Rename symbol…", Command::Rename);
+            entry(ui, has_doc, "Type hierarchy", Command::TypeHierarchy);
+            entry(ui, has_doc, "Call hierarchy", Command::CallHierarchy);
+            entry(ui, has_solution, "TODO comments", Command::ShowTodo);
             ui.separator();
             entry(ui, true, "Next tab", Command::NextTab);
             entry(ui, true, "Previous tab", Command::PreviousTab);
@@ -1271,6 +1279,7 @@ impl App {
         let environments = if http_file { self.http_environment_names(&doc_path) } else { Vec::new() };
         let mut environment = self.http.environments.get(&doc_path).cloned();
         let mut send = false;
+        let mut decompile = false;
         Frame::NONE.fill(c.surface).inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1291,6 +1300,10 @@ impl App {
                 if read_only {
                     ui.add_space(8.0);
                     widgets::badge(ui, "read-only", c.tertiary_container, c.on_tertiary_container);
+                    // Metadata of a framework or package type: ILSpy's decompilation instead.
+                    if doc_path.extension().is_some_and(|e| e == "cs") && widgets::chip(ui, th, Some(icons::LIBRARY_BOOKS), "Decompile with ILSpy", false).on_hover_text("Decompile this type with ILSpy (Assembly Explorer)").clicked() {
+                        decompile = true;
+                    }
                 }
                 if http_file {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1331,6 +1344,9 @@ impl App {
         });
         if preview {
             self.open_preview(&doc_path);
+        }
+        if decompile {
+            self.decompile_metadata_doc(&doc_path);
         }
         if http_file {
             match environment {
@@ -2003,6 +2019,7 @@ impl App {
                 "search" => self.layout.show(Tool::Search),
                 "nuget" => self.layout.show(Tool::NuGet),
                 "git" => self.layout.show(Tool::Git),
+                "assemblies" => self.layout.show(Tool::Assemblies),
                 "none" => self.layout.set_open(Anchor::Left, false),
                 _ => self.layout.show(Tool::Explorer),
             }
@@ -2018,6 +2035,8 @@ impl App {
                 "database" | "db" => Tool::Database,
                 "http" | "rest" => Tool::Http,
                 "terminal" => Tool::Terminal,
+                "todo" => Tool::Todo,
+                "hierarchy" => Tool::Hierarchy,
                 "debug" => Tool::Debug,
                 _ => Tool::Problems,
             });

@@ -47,6 +47,8 @@ pub enum SettingsTab {
     Editor,
     Terminal,
     Features,
+    /// TODO patterns, analyzers, NextIDE's inspections, spell checking, code cleanup.
+    Inspections,
     Keyboard,
     Sdk,
     Ai,
@@ -56,7 +58,7 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 10] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Terminal, SettingsTab::Features, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
+    pub const ALL: [SettingsTab; 11] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Terminal, SettingsTab::Features, SettingsTab::Inspections, SettingsTab::Keyboard, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -64,6 +66,7 @@ impl SettingsTab {
             SettingsTab::Editor => "Editor",
             SettingsTab::Terminal => "Terminal",
             SettingsTab::Features => "Features",
+            SettingsTab::Inspections => "Inspections",
             SettingsTab::Keyboard => "Keymap",
             SettingsTab::Sdk => "SDKs & tools",
             SettingsTab::Ai => "AI",
@@ -79,6 +82,7 @@ impl SettingsTab {
             SettingsTab::Editor => icons::CODE,
             SettingsTab::Terminal => icons::TERMINAL,
             SettingsTab::Features => icons::TUNE,
+            SettingsTab::Inspections => icons::RULE,
             SettingsTab::Keyboard => icons::KEYBOARD,
             SettingsTab::Sdk => icons::DEPLOYED_CODE,
             SettingsTab::Ai => icons::AUTO_AWESOME,
@@ -620,6 +624,7 @@ impl App {
                                     SettingsTab::Ai => self.ai_settings_page(ui, &th),
                                     SettingsTab::Network => self.network_settings_page(ui, &th),
                                     SettingsTab::Terminal => self.terminal_settings_page(ui, &th),
+                                    SettingsTab::Inspections => self.inspections_settings_page(ui, &th),
                                     page => self.settings_content(ui, &th, page),
                                 }
                                 ui.add_space(12.0);
@@ -1180,6 +1185,7 @@ impl App {
                                 doc.synced_version = None;
                             }
                         }
+                        self.analysis_file_renamed(path, &target);
                         self.files_changed(&[path.clone(), target]);
                     }
                     Err(error) => self.error(format!("Could not rename: {error}")),

@@ -40,6 +40,9 @@ pub fn tool_icon(tool: Tool) -> &'static str {
         Tool::Http => icons::API,
         Tool::Git => icons::ACCOUNT_TREE,
         Tool::Terminal => icons::TERMINAL,
+        Tool::Todo => icons::CHECKLIST,
+        Tool::Hierarchy => icons::SCHEMA,
+        Tool::Assemblies => icons::LIBRARY_BOOKS,
     }
 }
 
@@ -161,6 +164,9 @@ impl App {
             Tool::Http => self.http_panel(ui),
             Tool::Git => self.git_panel(ui),
             Tool::Terminal => self.terminal_panel(ui),
+            Tool::Todo => self.todo_panel(ui),
+            Tool::Hierarchy => self.hierarchy_panel(ui),
+            Tool::Assemblies => self.assemblies_panel(ui),
         }
     }
 

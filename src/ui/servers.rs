@@ -192,7 +192,7 @@ impl App {
     pub(super) fn with_inlay_settings(kind: ServerKind, base: serde_json::Value) -> serde_json::Value {
         let options = crate::core::inlay::InlayOptions::from_bits(super::editor::INLAY_HINTS.load(std::sync::atomic::Ordering::Relaxed));
         let extra = match kind {
-            ServerKind::CSharp => options.csharp(),
+            ServerKind::CSharp => crate::core::inlay::merge(options.csharp(), super::inspections::background_analysis()),
             ServerKind::TypeScript => options.typescript(),
             ServerKind::Gopls => options.go(),
             _ => serde_json::Value::Null,
