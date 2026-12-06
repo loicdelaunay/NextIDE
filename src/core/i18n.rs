@@ -105,7 +105,13 @@ pub fn system_language_slow() -> Language {
 
 fn french() -> &'static HashMap<&'static str, &'static str> {
     static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    TABLE.get_or_init(|| super::i18n_fr::TABLE.iter().copied().collect())
+    TABLE.get_or_init(|| french_entries().collect())
+}
+
+/// Every French entry: the main table, then its extensions (split by area of the interface).
+fn french_entries() -> impl Iterator<Item = (&'static str, &'static str)> {
+    use super::{i18n_fr, i18n_fr_a, i18n_fr_b, i18n_fr_c};
+    [i18n_fr::TABLE, i18n_fr_a::TABLE, i18n_fr_b::TABLE, i18n_fr_c::TABLE].into_iter().flatten().copied()
 }
 
 /// The text in the interface language (the English text itself when it has no translation).
@@ -169,9 +175,11 @@ mod tests {
 
     #[test]
     fn the_french_table_is_consistent() {
-        let mut seen = std::collections::HashSet::new();
-        for (english, french) in super::super::i18n_fr::TABLE {
-            assert!(seen.insert(*english), "{english:?} is in the table twice");
+        // One translation per text: the same text may not be entered twice with two meanings.
+        let mut seen: HashMap<&str, &str> = HashMap::new();
+        for (english, french) in french_entries() {
+            let (english, french) = (&english, &french);
+            assert!(seen.insert(*english, *french).is_none(), "{english:?} is in the tables twice");
             assert!(!french.trim().is_empty(), "{english:?} has an empty translation");
             // The same placeholders on both sides, and the ellipsis of a menu entry kept.
             for index in 0..4 {
@@ -180,7 +188,7 @@ mod tests {
             }
             assert_eq!(english.ends_with('…'), french.ends_with('…'), "{english:?} → {french:?}: the ellipsis");
         }
-        assert!(super::super::i18n_fr::TABLE.len() > 300);
+        assert!(seen.len() > 300);
     }
 
     #[test]
