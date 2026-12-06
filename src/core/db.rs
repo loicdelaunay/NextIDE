@@ -365,6 +365,10 @@ pub mod keys {
     pub const RUN_CONFIGS_PREFIX: &str = "run.configs:";
     /// The name of a solution's selected run configuration, by its path.
     pub const RUN_SELECTED_PREFIX: &str = "run.selected:";
+    /// The files opened recently in a solution (JSON, `core::recent`), by its path.
+    pub const RECENT_FILES_PREFIX: &str = "recent.files:";
+    /// The bookmarks of a solution (JSON, `core::bookmarks`), by its path.
+    pub const BOOKMARKS_PREFIX: &str = "bookmarks:";
     pub const UI_FONT: &str = "ui.font";
     pub const EDITOR_FONT: &str = "editor.font";
     pub const TEXT_RENDERING: &str = "text.rendering";
@@ -373,6 +377,10 @@ pub mod keys {
     pub const EDITOR_CODE_VISION: &str = "editor.codeVision";
     /// The minimap at the right of the code.
     pub const EDITOR_MINIMAP: &str = "editor.minimap";
+    /// The usages of the symbol at the caret get a background.
+    pub const EDITOR_HIGHLIGHT_USAGES: &str = "editor.highlightUsages";
+    /// The language server's semantic tokens colour the code (over tree-sitter's).
+    pub const EDITOR_SEMANTIC_COLORS: &str = "editor.semanticColors";
     /// How opaque the minimap is over the code, in percent.
     pub const EDITOR_MINIMAP_OPACITY: &str = "editor.minimapOpacity";
     /// Font size of the Build, Run and Tools logs (Ctrl + mouse wheel).
@@ -385,6 +393,11 @@ pub mod keys {
     pub const TERMINAL_SCROLLBACK: &str = "terminal.scrollback";
     pub const TERMINAL_CURSOR_BLINK: &str = "terminal.cursorBlink";
     pub const TERMINAL_PASSTHROUGH: &str = "terminal.passthrough";
+    /// Live templates on; the built-in ones turned off ("language:abbreviation", JSON) and
+    /// the user's own (JSON, `core::livetemplates::Template`).
+    pub const LIVE_TEMPLATES: &str = "editor.liveTemplates";
+    pub const TEMPLATES_DISABLED: &str = "templates.disabled";
+    pub const TEMPLATES_USER: &str = "templates.user";
     /// What follows an accepted completion: bits of `completion::Options`.
     pub const COMPLETION_SUFFIX: &str = "editor.completion.suffix";
     /// Inlay hints: bits of `inlay::InlayOptions`.

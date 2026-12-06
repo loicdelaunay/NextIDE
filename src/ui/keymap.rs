@@ -10,7 +10,9 @@ pub enum Command {
     Save,
     SaveAll,
     SearchEverywhere,
+    RecentFiles,
     FindInFiles,
+    ReplaceInFiles,
     GoToLine,
     Build,
     Run,
@@ -18,6 +20,11 @@ pub enum Command {
     CloseTab,
     NextTab,
     PreviousTab,
+    NavigateBack,
+    NavigateForward,
+    NextBookmark,
+    PreviousBookmark,
+    ShowBookmarks,
     NewProject,
     OpenFolder,
     Settings,
@@ -35,12 +42,15 @@ pub enum Command {
     Undo,
     Redo,
     SelectAll,
+    ExtendSelection,
+    ShrinkSelection,
     DuplicateLine,
     DeleteLine,
     ToggleComment,
     MoveLineUp,
     MoveLineDown,
     Find,
+    Replace,
     FindNext,
     FindPrevious,
     Complete,
@@ -51,17 +61,18 @@ pub enum Command {
     FindUsages,
     Rename,
     ToggleBreakpoint,
+    ToggleBookmark,
     ShowActions,
 }
 
 impl Command {
-    pub const ALL: [Command; 43] = [
-        Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::FindInFiles, Command::GoToLine, Command::Build, Command::Run,
-        Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NewProject, Command::OpenFolder, Command::Settings,
-        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::Undo, Command::Redo, Command::SelectAll, Command::DuplicateLine,
-        Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::FindNext,
+    pub const ALL: [Command; 54] = [
+        Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::RecentFiles, Command::FindInFiles, Command::ReplaceInFiles, Command::GoToLine, Command::Build, Command::Run,
+        Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NavigateBack, Command::NavigateForward, Command::NextBookmark, Command::PreviousBookmark, Command::ShowBookmarks, Command::NewProject, Command::OpenFolder, Command::Settings,
+        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::Undo, Command::Redo, Command::SelectAll, Command::ExtendSelection, Command::ShrinkSelection, Command::DuplicateLine,
+        Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::Replace, Command::FindNext,
         Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
-        Command::Rename, Command::ToggleBreakpoint, Command::ShowActions,
+        Command::Rename, Command::ToggleBreakpoint, Command::ToggleBookmark, Command::ShowActions,
     ];
 
     /// Editor commands only fire while the code editor has keyboard focus, so that text
@@ -76,7 +87,9 @@ impl Command {
         match self {
             Command::Save | Command::SaveAll => SAVE,
             Command::SearchEverywhere => SEARCH,
+            Command::RecentFiles => HISTORY,
             Command::FindInFiles => MANAGE_SEARCH,
+            Command::ReplaceInFiles => FIND_REPLACE,
             Command::GoToLine => FORMAT_ALIGN_LEFT,
             Command::Build => CONSTRUCTION,
             Command::Run => PLAY_ARROW,
@@ -88,6 +101,12 @@ impl Command {
             Command::CloseTab => TAB_CLOSE,
             Command::NextTab => KEYBOARD_ARROW_RIGHT,
             Command::PreviousTab => KEYBOARD_ARROW_LEFT,
+            Command::NavigateBack => ARROW_BACK,
+            Command::NavigateForward => ARROW_FORWARD,
+            Command::ToggleBookmark => LABEL,
+            Command::NextBookmark => KEYBOARD_ARROW_DOWN,
+            Command::PreviousBookmark => KEYBOARD_ARROW_UP,
+            Command::ShowBookmarks => LIST,
             Command::NewProject => ADD,
             Command::OpenFolder => FOLDER_OPEN,
             Command::Settings => SETTINGS,
@@ -99,12 +118,15 @@ impl Command {
             Command::Undo => UNDO,
             Command::Redo => REDO,
             Command::SelectAll => SELECT_ALL,
+            Command::ExtendSelection => UNFOLD_MORE,
+            Command::ShrinkSelection => UNFOLD_LESS,
             Command::DuplicateLine => CONTENT_COPY,
             Command::DeleteLine => DELETE,
             Command::ToggleComment => COMMENT,
             Command::MoveLineUp => ARROW_UPWARD,
             Command::MoveLineDown => ARROW_DOWNWARD,
             Command::Find => FIND_IN_PAGE,
+            Command::Replace => FIND_REPLACE,
             Command::FindNext => ARROW_DOWNWARD,
             Command::FindPrevious => ARROW_UPWARD,
             Command::Complete => AUTO_AWESOME,
@@ -124,7 +146,9 @@ impl Command {
             Command::Save => "Save",
             Command::SaveAll => "Save all",
             Command::SearchEverywhere => "Search everywhere",
+            Command::RecentFiles => "Recent files",
             Command::FindInFiles => "Find in files",
+            Command::ReplaceInFiles => "Replace in files",
             Command::GoToLine => "Go to line",
             Command::Build => "Build solution",
             Command::Run => "Run without debugging",
@@ -137,6 +161,12 @@ impl Command {
             Command::CloseTab => "Close tab",
             Command::NextTab => "Next tab",
             Command::PreviousTab => "Previous tab",
+            Command::NavigateBack => "Navigate back",
+            Command::NavigateForward => "Navigate forward",
+            Command::ToggleBookmark => "Toggle bookmark",
+            Command::NextBookmark => "Next bookmark",
+            Command::PreviousBookmark => "Previous bookmark",
+            Command::ShowBookmarks => "Show bookmarks",
             Command::NewProject => "New project",
             Command::OpenFolder => "Open folder",
             Command::Settings => "Settings",
@@ -148,12 +178,15 @@ impl Command {
             Command::Undo => "Undo",
             Command::Redo => "Redo",
             Command::SelectAll => "Select all",
+            Command::ExtendSelection => "Extend selection",
+            Command::ShrinkSelection => "Shrink selection",
             Command::DuplicateLine => "Duplicate line",
             Command::DeleteLine => "Delete line",
             Command::ToggleComment => "Toggle line comment",
             Command::MoveLineUp => "Move line up",
             Command::MoveLineDown => "Move line down",
             Command::Find => "Find in file",
+            Command::Replace => "Replace in file",
             Command::FindNext => "Find next",
             Command::FindPrevious => "Find previous",
             Command::Complete => "Code completion",
@@ -204,45 +237,50 @@ impl Preset {
         use Command::*;
         match self {
             Preset::VsCode => &[
-                ("Ctrl+S", Save), ("Ctrl+K S", SaveAll), ("Ctrl+P", SearchEverywhere), ("Ctrl+T", SearchEverywhere),
-                ("Ctrl+Shift+F", FindInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F5", Debug), ("Ctrl+F5", Run),
+                ("Ctrl+S", Save), ("Ctrl+K S", SaveAll), ("Ctrl+P", SearchEverywhere), ("Ctrl+T", SearchEverywhere), ("Ctrl+E", RecentFiles),
+                ("Ctrl+Shift+F", FindInFiles), ("Ctrl+Shift+H", ReplaceInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F5", Debug), ("Ctrl+F5", Run),
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
                 ("Shift+F5", Stop), ("Ctrl+W", CloseTab), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+PageDown", NextTab),
-                ("Ctrl+Shift+Tab", PreviousTab), ("Ctrl+PageUp", PreviousTab), ("Ctrl+Shift+N", NewProject), ("Ctrl+K Ctrl+O", OpenFolder),
+                ("Ctrl+Shift+Tab", PreviousTab), ("Ctrl+PageUp", PreviousTab), ("Alt+Left", NavigateBack), ("Alt+Right", NavigateForward),
+                ("Ctrl+Shift+N", NewProject), ("Ctrl+K Ctrl+O", OpenFolder),
                 ("Ctrl+,", Settings), ("Ctrl+B", ToggleExplorer), ("Ctrl+J", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal), ("Ctrl+Shift+G", GitCommit),
-                ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Shift+Alt+Down", DuplicateLine),
+                ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Shift+Alt+Right", ExtendSelection), ("Shift+Alt+Left", ShrinkSelection), ("Shift+Alt+Down", DuplicateLine),
                 ("Ctrl+Shift+K", DeleteLine), ("Ctrl+/", ToggleComment), ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown),
-                ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
+                ("Ctrl+F", Find), ("Ctrl+H", Replace), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+Shift+Space", ParameterInfo),
                 ("Ctrl+K Ctrl+I", QuickDocumentation), ("Shift+Alt+F", Format), ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("F2", Rename),
                 ("Ctrl+.", ShowActions), ("Alt+Enter", ShowActions),
+                ("Ctrl+K Ctrl+K", ToggleBookmark), ("Ctrl+K Ctrl+N", NextBookmark), ("Ctrl+K Ctrl+P", PreviousBookmark), ("Ctrl+K Ctrl+W", ShowBookmarks),
             ],
             Preset::VisualStudio => &[
-                ("Ctrl+S", Save), ("Ctrl+Shift+S", SaveAll), ("Ctrl+T", SearchEverywhere), ("Ctrl+,", SearchEverywhere),
-                ("Ctrl+Shift+F", FindInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F6", Build), ("F5", Debug), ("Ctrl+F5", Run),
+                ("Ctrl+S", Save), ("Ctrl+Shift+S", SaveAll), ("Ctrl+T", SearchEverywhere), ("Ctrl+,", SearchEverywhere), ("Ctrl+E", RecentFiles),
+                ("Ctrl+Shift+F", FindInFiles), ("Ctrl+Shift+H", ReplaceInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F6", Build), ("F5", Debug), ("Ctrl+F5", Run),
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
                 ("Shift+F5", Stop), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+Shift+Tab", PreviousTab),
-                ("Ctrl+Shift+N", NewProject), ("Ctrl+Shift+Alt+O", OpenFolder), ("Ctrl+Alt+S", Settings), ("Ctrl+Alt+L", ToggleExplorer),
+                ("Ctrl+-", NavigateBack), ("Ctrl+Shift+-", NavigateForward), ("Ctrl+Shift+N", NewProject), ("Ctrl+Shift+Alt+O", OpenFolder), ("Ctrl+Alt+S", Settings), ("Ctrl+Alt+L", ToggleExplorer),
                 ("Ctrl+Alt+O", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal), ("Ctrl+0 Ctrl+G", GitCommit),
-                ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine),
+                ("Ctrl+Z", Undo), ("Ctrl+Y", Redo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Shift+Alt+Right", ExtendSelection), ("Shift+Alt+Left", ShrinkSelection), ("Ctrl+D", DuplicateLine),
                 ("Ctrl+Shift+L", DeleteLine), ("Ctrl+K Ctrl+/", ToggleComment), ("Ctrl+K Ctrl+C", ToggleComment), ("Ctrl+/", ToggleComment),
-                ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown), ("Ctrl+F", Find), ("F3", FindNext), ("Shift+F3", FindPrevious),
+                ("Alt+Up", MoveLineUp), ("Alt+Down", MoveLineDown), ("Ctrl+F", Find), ("Ctrl+H", Replace), ("F3", FindNext), ("Shift+F3", FindPrevious),
                 ("Ctrl+Space", Complete), ("Ctrl+J", Complete), ("Ctrl+Shift+Space", ParameterInfo), ("Ctrl+K Ctrl+I", QuickDocumentation), ("Ctrl+K Ctrl+D", Format),
                 ("F12", GoToDefinition), ("Shift+F12", FindUsages), ("Ctrl+R Ctrl+R", Rename), ("F2", Rename),
                 ("Ctrl+.", ShowActions), ("Alt+Enter", ShowActions),
+                ("Ctrl+K Ctrl+K", ToggleBookmark), ("Ctrl+K Ctrl+N", NextBookmark), ("Ctrl+K Ctrl+P", PreviousBookmark), ("Ctrl+K Ctrl+W", ShowBookmarks),
             ],
             Preset::Rider => &[
                 ("Ctrl+S", SaveAll), ("Ctrl+Alt+Shift+S", Save), ("Shift Shift", SearchEverywhere), ("Ctrl+N", SearchEverywhere),
-                ("Ctrl+Shift+N", SearchEverywhere), ("Ctrl+T", SearchEverywhere), ("Ctrl+Shift+F", FindInFiles), ("Ctrl+G", GoToLine),
+                ("Ctrl+Shift+N", SearchEverywhere), ("Ctrl+T", SearchEverywhere), ("Ctrl+E", RecentFiles), ("Ctrl+Shift+F", FindInFiles), ("Ctrl+Shift+R", ReplaceInFiles), ("Ctrl+G", GoToLine),
                 ("Ctrl+F9", Build), ("Ctrl+Shift+B", Build), ("Shift+F10", Run), ("Ctrl+F5", Run), ("Shift+F9", Debug), ("F9", Debug),
-                ("F8", StepOver), ("F10", StepOver), ("F7", StepInto), ("F11", StepInto), ("Shift+F8", StepOut), ("Shift+F11", StepOut),
+                ("F8", StepOver), ("F10", StepOver), ("F7", StepInto), ("Shift+F8", StepOut),
                 ("Ctrl+F8", ToggleBreakpoint), ("Ctrl+F2", Stop), ("Shift+F5", Stop),
-                ("Ctrl+F4", CloseTab), ("Alt+Right", NextTab), ("Alt+Left", PreviousTab), ("Ctrl+Alt+Insert", NewProject),
+                ("Ctrl+F4", CloseTab), ("Alt+Right", NextTab), ("Alt+Left", PreviousTab), ("Ctrl+-", NavigateBack), ("Ctrl+Alt+Left", NavigateBack),
+                ("Ctrl+Shift+-", NavigateForward), ("Ctrl+Alt+Right", NavigateForward), ("Ctrl+Alt+Insert", NewProject),
                 ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Alt+F12", ToggleTerminal), ("Ctrl+K", GitCommit), ("Alt+0", GitCommit),
-                ("Ctrl+Z", Undo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+D", DuplicateLine), ("Ctrl+Y", DeleteLine),
+                ("Ctrl+Z", Undo), ("Ctrl+Shift+Z", Redo), ("Ctrl+A", SelectAll), ("Ctrl+W", ExtendSelection), ("Ctrl+Shift+W", ShrinkSelection), ("Ctrl+D", DuplicateLine), ("Ctrl+Y", DeleteLine),
                 ("Ctrl+/", ToggleComment), ("Alt+Shift+Up", MoveLineUp), ("Alt+Shift+Down", MoveLineDown), ("Ctrl+F", Find),
-                ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Q", QuickDocumentation), ("Ctrl+Alt+L", Format),
+                ("Ctrl+R", Replace), ("F3", FindNext), ("Shift+F3", FindPrevious), ("Ctrl+Space", Complete), ("Ctrl+P", ParameterInfo), ("Ctrl+Q", QuickDocumentation), ("Ctrl+Alt+L", Format),
                 ("Ctrl+B", GoToDefinition), ("F12", GoToDefinition), ("Alt+F7", FindUsages), ("Shift+F12", FindUsages), ("Shift+F6", Rename),
                 ("F2", Rename), ("Alt+Enter", ShowActions),
+                ("F11", ToggleBookmark), ("Shift+F11", ShowBookmarks), ("Alt+F11", NextBookmark), ("Alt+Shift+F11", PreviousBookmark),
             ],
         }
     }
@@ -306,6 +344,7 @@ impl Stroke {
             Key::Slash => "/".to_string(),
             Key::Comma => ",".to_string(),
             Key::Backtick => "`".to_string(),
+            Key::Minus => "-".to_string(),
             Key::ArrowUp => "Up".to_string(),
             Key::ArrowDown => "Down".to_string(),
             Key::ArrowLeft => "Left".to_string(),
@@ -388,6 +427,15 @@ impl Keymap {
     pub fn command_for(&self, key: Key, modifiers: Modifiers) -> Option<Command> {
         let stroke = Stroke::from_event(key, modifiers);
         self.bindings.iter().find(|b| b.first == stroke && b.second.is_none()).map(|b| b.command)
+    }
+
+    /// The first one-stroke shortcut of a command, as egui describes it (for widgets that
+    /// handle a command's key themselves while a text field has the focus).
+    pub fn shortcut(&self, command: Command) -> Option<egui::KeyboardShortcut> {
+        let binding = self.bindings.iter().find(|b| b.command == command && b.second.is_none())?;
+        let stroke = binding.first;
+        let modifiers = Modifiers { alt: stroke.alt, shift: stroke.shift, command: stroke.ctrl, ctrl: false, mac_cmd: false };
+        Some(egui::KeyboardShortcut::new(modifiers, stroke.key))
     }
 
     /// "Ctrl+K…" while a chord is half typed.
@@ -572,6 +620,10 @@ mod tests {
         assert_eq!((rider.label(Command::Debug), rider.label(Command::StepOver), rider.label(Command::ToggleBreakpoint)), ("Shift+F9".to_string(), "F8".to_string(), "Ctrl+F8".to_string()));
         assert_eq!((code.label(Command::Debug), code.label(Command::StepInto), vs.label(Command::ToggleBreakpoint)), ("F5".to_string(), "F11".to_string(), "F9".to_string()));
         assert_eq!(rider.label(Command::MoveLineUp), "Shift+Alt+Up");
+        assert_eq!((code.label(Command::Replace), vs.label(Command::Replace), rider.label(Command::Replace)), ("Ctrl+H".to_string(), "Ctrl+H".to_string(), "Ctrl+R".to_string()));
+        assert_eq!(rider.shortcut(Command::Replace), Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::R)));
+        assert_eq!((rider.label(Command::NavigateBack), vs.label(Command::NavigateForward), code.label(Command::NavigateBack)), ("Ctrl+-".to_string(), "Ctrl+Shift+-".to_string(), "Alt+Left".to_string()));
+        assert_eq!((rider.label(Command::ToggleBookmark), rider.label(Command::ShowBookmarks), vs.label(Command::ToggleBookmark)), ("F11".to_string(), "Shift+F11".to_string(), "Ctrl+K Ctrl+K".to_string()));
         // The AI chat opens with VS Code's shortcut in every preset, even from the editor.
         for mut keymap in [Keymap::new(Preset::VsCode), Keymap::new(Preset::VisualStudio), Keymap::new(Preset::Rider)] {
             assert_eq!(keymap.label(Command::ToggleChat), "Ctrl+Alt+I");

@@ -85,8 +85,9 @@ struct Palette {
     success: u32,
     info: u32,
     /// In `Token` order: keyword, type, function, string, number, comment, constant,
-    /// property, parameter, variable, operator, punctuation, attribute, tag, namespace.
-    syntax: [u32; 15],
+    /// property, parameter, variable, operator, punctuation, attribute, tag, namespace, then
+    /// the semantic ones: struct, interface, enum, type parameter, field, event, extension method.
+    syntax: [u32; 22],
 }
 
 fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
@@ -98,7 +99,7 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
             accent: 0x3794FF, on_accent: 0x001D36, accent_container: 0x094771, on_accent_container: 0xFFFFFF,
             selected: 0x04395E, on_selected: 0xFFFFFF,
             tertiary: 0xC586C0, error: 0xF14C4C, warning: 0xCCA700, success: 0x89D185, info: 0x3794FF,
-            syntax: [0x569CD6, 0x4EC9B0, 0xDCDCAA, 0xCE9178, 0xB5CEA8, 0x6A9955, 0x4FC1FF, 0x9CDCFE, 0x9CDCFE, 0x9CDCFE, 0xD4D4D4, 0xD4D4D4, 0x4EC9B0, 0x569CD6, 0x4EC9B0],
+            syntax: [0x569CD6, 0x4EC9B0, 0xDCDCAA, 0xCE9178, 0xB5CEA8, 0x6A9955, 0x4FC1FF, 0x9CDCFE, 0x9CDCFE, 0x9CDCFE, 0xD4D4D4, 0xD4D4D4, 0x4EC9B0, 0x569CD6, 0x4EC9B0, 0x86C691, 0xB8D7A3, 0xB8D7A3, 0xB8D7A3, 0x9CDCFE, 0xE0A3F0, 0xE2E29A],
         },
         (ThemePreset::VsCode, false) => Palette {
             background: 0xFFFFFF, side: 0xF3F3F3, bars: 0xE8E8E8, raised: 0xE5E5E5, raised_high: 0xD6D6D6, lowest: 0xFFFFFF,
@@ -106,7 +107,7 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
             accent: 0x005FB8, on_accent: 0xFFFFFF, accent_container: 0xCCE4F7, on_accent_container: 0x00315C,
             selected: 0xCCE2F8, on_selected: 0x0B2A45,
             tertiary: 0xAF00DB, error: 0xC72E2E, warning: 0x8A6100, success: 0x2E7D32, info: 0x005FB8,
-            syntax: [0x0000FF, 0x267F99, 0x795E26, 0xA31515, 0x098658, 0x008000, 0x0070C1, 0x001080, 0x001080, 0x001080, 0x000000, 0x000000, 0x267F99, 0x800000, 0x267F99],
+            syntax: [0x0000FF, 0x267F99, 0x795E26, 0xA31515, 0x098658, 0x008000, 0x0070C1, 0x001080, 0x001080, 0x001080, 0x000000, 0x000000, 0x267F99, 0x800000, 0x267F99, 0x1B7F5B, 0x2B7A8F, 0x2B7A8F, 0x2B7A8F, 0x0F5296, 0x8F2B8F, 0x9A6A1A],
         },
         (ThemePreset::VisualStudio, true) => Palette {
             background: 0x1E1E1E, side: 0x252526, bars: 0x2D2D30, raised: 0x333337, raised_high: 0x3F3F46, lowest: 0x1B1B1C,
@@ -114,7 +115,7 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
             accent: 0x9A8CF8, on_accent: 0x1B1340, accent_container: 0x3D3477, on_accent_container: 0xE6E1FF,
             selected: 0x403C66, on_selected: 0xFFFFFF,
             tertiary: 0xD8A0DF, error: 0xF14C4C, warning: 0xDDB100, success: 0x89D185, info: 0x75BEFF,
-            syntax: [0x569CD6, 0x4EC9B0, 0xDCDCAA, 0xD69D85, 0xB5CEA8, 0x57A64A, 0xB8D7A3, 0xDCDCDC, 0x9CDCFE, 0xDCDCDC, 0xB4B4B4, 0xDCDCDC, 0x4EC9B0, 0x569CD6, 0xDCDCDC],
+            syntax: [0x569CD6, 0x4EC9B0, 0xDCDCAA, 0xD69D85, 0xB5CEA8, 0x57A64A, 0xB8D7A3, 0xDCDCDC, 0x9CDCFE, 0xDCDCDC, 0xB4B4B4, 0xDCDCDC, 0x4EC9B0, 0x569CD6, 0xDCDCDC, 0x86C691, 0xB8D7A3, 0xB8D7A3, 0xB8D7A3, 0xDCDCDC, 0xE4A9E4, 0xE2E29A],
         },
         (ThemePreset::VisualStudio, false) => Palette {
             background: 0xFFFFFF, side: 0xF5F5F5, bars: 0xEEEEF2, raised: 0xE6E7ED, raised_high: 0xD8D9E0, lowest: 0xFFFFFF,
@@ -122,7 +123,7 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
             accent: 0x5649B0, on_accent: 0xFFFFFF, accent_container: 0xE0DCFA, on_accent_container: 0x1F1654,
             selected: 0xDDDAF7, on_selected: 0x1E1E1E,
             tertiary: 0x8F08C4, error: 0xC42B1C, warning: 0x8A6100, success: 0x107C10, info: 0x005FB8,
-            syntax: [0x0000FF, 0x2B91AF, 0x74531F, 0xA31515, 0x000000, 0x008000, 0x2F4F4F, 0x000000, 0x1F377F, 0x000000, 0x000000, 0x000000, 0x2B91AF, 0x800000, 0x000000],
+            syntax: [0x0000FF, 0x2B91AF, 0x74531F, 0xA31515, 0x000000, 0x008000, 0x2F4F4F, 0x000000, 0x1F377F, 0x000000, 0x000000, 0x000000, 0x2B91AF, 0x800000, 0x000000, 0x1E7C66, 0x2B7F9E, 0x2B7F9E, 0x2B91AF, 0x1B4E7F, 0x8F1D7E, 0x7E5B14],
         },
         (ThemePreset::Rider, true) => Palette {
             background: 0x1E1F22, side: 0x26282C, bars: 0x2B2D30, raised: 0x393B40, raised_high: 0x43454A, lowest: 0x191A1C,
@@ -130,7 +131,7 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
             accent: 0x548AF7, on_accent: 0x06163A, accent_container: 0x2E436E, on_accent_container: 0xDCE6FF,
             selected: 0x2E436E, on_selected: 0xDFE1E5,
             tertiary: 0xC77DBB, error: 0xF75464, warning: 0xF2C55C, success: 0x6AAB73, info: 0x548AF7,
-            syntax: [0x6C95EB, 0xC191FF, 0x39CC8F, 0xC9A26D, 0xED94C0, 0x85C46C, 0x66C3CC, 0x66C3CC, 0xBDBDBD, 0xBDBDBD, 0xBDBDBD, 0xBDBDBD, 0xC191FF, 0x6C95EB, 0xC191FF],
+            syntax: [0x6C95EB, 0xC191FF, 0x39CC8F, 0xC9A26D, 0xED94C0, 0x85C46C, 0x66C3CC, 0x66C3CC, 0xBDBDBD, 0xBDBDBD, 0xBDBDBD, 0xBDBDBD, 0xC191FF, 0x6C95EB, 0xC191FF, 0xE1BFFF, 0xC191FF, 0xE1BFFF, 0xC191FF, 0x66C3CC, 0xED94C0, 0x8CDBB0],
         },
         (ThemePreset::Rider, false) => Palette {
             background: 0xFFFFFF, side: 0xF7F8FA, bars: 0xEBECF0, raised: 0xE3E5EA, raised_high: 0xD3D5DB, lowest: 0xFFFFFF,
@@ -138,7 +139,7 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Option<Palette> {
             accent: 0x3574F0, on_accent: 0xFFFFFF, accent_container: 0xD4E2FF, on_accent_container: 0x0A2A6B,
             selected: 0xD4E2FF, on_selected: 0x1E1F22,
             tertiary: 0x871094, error: 0xCC2D3D, warning: 0x8A5A00, success: 0x1F7536, info: 0x3574F0,
-            syntax: [0x0F54D6, 0x6B2FBA, 0x00855F, 0x8C6C41, 0xAB2F6B, 0x248700, 0x0093A1, 0x0093A1, 0x383838, 0x383838, 0x383838, 0x383838, 0x6B2FBA, 0x0F54D6, 0x6B2FBA],
+            syntax: [0x0F54D6, 0x6B2FBA, 0x00855F, 0x8C6C41, 0xAB2F6B, 0x248700, 0x0093A1, 0x0093A1, 0x383838, 0x383838, 0x383838, 0x383838, 0x6B2FBA, 0x0F54D6, 0x6B2FBA, 0x8A3FB8, 0x6B2FBA, 0x8A3FB8, 0x6B2FBA, 0x0093A1, 0xAB2F6B, 0x2E7D5B],
         },
     })
 }
@@ -197,7 +198,7 @@ pub struct Theme {
     pub dark: bool,
     pub seed: Color32,
     pub c: Roles,
-    syntax: [Color32; 15],
+    syntax: [Color32; 22],
     pub editor_font_size: f32,
 }
 
@@ -359,7 +360,7 @@ impl Theme {
         };
 
         let (bright, deep) = (76, 40);
-        let mut syntax = [c.on_surface; 15];
+        let mut syntax = [c.on_surface; 22];
         let mut set = |token: Token, value: Color32| syntax[token as usize] = value;
         set(Token::Keyword, custom(0xFF7C4DFF, bright, deep));
         set(Token::Type, custom(0xFF00897B, bright, 36));
@@ -376,6 +377,13 @@ impl Theme {
         set(Token::Attribute, custom(0xFF00ACC1, bright, 36));
         set(Token::Tag, custom(0xFF7C4DFF, bright, deep));
         set(Token::Namespace, c.on_surface_variant);
+        set(Token::Struct, custom(0xFF2E7D32, bright, 36));
+        set(Token::Interface, custom(0xFF00838F, 80, 36));
+        set(Token::Enum, custom(0xFF558B2F, bright, 36));
+        set(Token::TypeParameter, custom(0xFF00897B, 84, 32));
+        set(Token::Field, custom(0xFF3949AB, 80, 36));
+        set(Token::Event, custom(0xFFC2185B, bright, deep));
+        set(Token::ExtensionMethod, custom(0xFFF57F17, 80, 34));
 
         Self { preset: ThemePreset::Material, dark, seed, c, syntax, editor_font_size: 13.5 }
     }
@@ -605,7 +613,7 @@ mod tests {
                     assert!(contrast(fg, bg) >= 4.5, "{name} dark={dark} {pair}: {:.2}", contrast(fg, bg));
                 }
                 // Code must stay readable on the editor background.
-                for token in [Token::Keyword, Token::Type, Token::Function, Token::String, Token::Number, Token::Property, Token::Constant] {
+                for token in [Token::Keyword, Token::Type, Token::Function, Token::String, Token::Number, Token::Property, Token::Constant, Token::Struct, Token::Interface, Token::Enum, Token::TypeParameter, Token::Field, Token::Event, Token::ExtensionMethod] {
                     assert!(contrast(theme.syntax(token), c.surface) >= 4.0, "{name} dark={dark} {token:?}: {:.2}", contrast(theme.syntax(token), c.surface));
                 }
                 assert!(contrast(theme.syntax(Token::Comment), c.surface) >= 3.0);
@@ -640,7 +648,7 @@ mod tests {
                     assert!(contrast(fg, bg) >= 4.2, "{preset:?} dark={dark} {pair}: {:.2}", contrast(fg, bg));
                 }
                 assert!(contrast(c.outline, c.surface) >= 3.0, "{preset:?} dark={dark} outline");
-                for token in [Token::Keyword, Token::Type, Token::Function, Token::String, Token::Number, Token::Comment, Token::Property, Token::Variable] {
+                for token in [Token::Keyword, Token::Type, Token::Function, Token::String, Token::Number, Token::Comment, Token::Property, Token::Variable, Token::Struct, Token::Interface, Token::Enum, Token::TypeParameter, Token::Field, Token::Event, Token::ExtensionMethod] {
                     assert!(contrast(theme.syntax(token), c.surface) >= 3.4, "{preset:?} dark={dark} {token:?}: {:.2}", contrast(theme.syntax(token), c.surface));
                 }
                 backgrounds.push((preset, dark, theme.syntax(Token::Keyword), theme.syntax(Token::String)));

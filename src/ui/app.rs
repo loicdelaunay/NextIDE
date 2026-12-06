@@ -44,6 +44,9 @@ pub enum Msg {
     IndexProgress(usize, usize),
     IndexDone(Result<IndexStats, String>),
     SearchResults(u64, Vec<TextHit>),
+    /// Replace in files: what each file written on disk gave, and what was done in open
+    /// documents (occurrences, files).
+    ReplacedInFiles { results: Vec<(PathBuf, Result<crate::core::replace::FileOutcome, String>)>, in_buffers: crate::core::replace::FileOutcome, buffer_files: usize },
     Channels(Result<Vec<Channel>, String>),
     InstallProgress(String, InstallProgress),
     InstallDone(String, Result<(), String>),
@@ -159,6 +162,10 @@ pub(super) enum Pending {
     ResolveCodeAction { kind: ServerKind, title: String },
     PreviewCodeAction { path: PathBuf, title: String },
     InlayHints { path: PathBuf, version: u64 },
+    /// The usages of the symbol at `at` in a version of a document.
+    DocumentHighlight { path: PathBuf, version: u64, at: usize },
+    /// The semantic tokens of a version of a document.
+    SemanticTokens { path: PathBuf, version: u64 },
     Command,
 }
 
@@ -171,6 +178,8 @@ pub struct SearchPanel {
     pub busy: bool,
     pub searched: String,
     pub focus: bool,
+    /// The replace field and what replacing needs.
+    pub replace: super::search_replace::ReplaceState,
 }
 
 /// Categories of the "search everywhere" window.
@@ -459,6 +468,18 @@ pub struct App {
     pub(super) vision_busy: bool,
     /// Usages, definitions or Code Vision results listed next to the pointer.
     pub(super) usages_popup: Option<super::usagespopup::UsagesPopup>,
+    /// Navigate back / forward: the places the caret jumped from.
+    pub(super) nav: super::navigation::NavState,
+    /// The files opened recently in the solution, and their popup (Ctrl+E).
+    pub(super) recent: super::recentfiles::RecentState,
+    /// The solution's bookmarks and their list.
+    pub(super) bookmarks: super::bookmarks::BookmarkState,
+    /// Highlight usages: the caret being watched.
+    pub(super) usage_highlight: super::usage_highlight::HighlightState,
+    /// The live template being written in the settings.
+    pub(super) template_editor: super::editor_templates::TemplateEditor,
+    /// Semantic colouring: which servers were ready.
+    pub(super) semantic: super::semantic_tokens::SemanticState,
     pub(super) database: super::database::DatabaseView,
     /// The HTTP Client window: requests sent from .http files and their responses.
     pub(super) http: super::httpclient::HttpView,
@@ -491,6 +512,9 @@ impl App {
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
         super::editor::MINIMAP.store(db.setting_bool(keys::EDITOR_MINIMAP, true), std::sync::atomic::Ordering::Relaxed);
+        super::usage_highlight::HIGHLIGHT_USAGES.store(db.setting_bool(keys::EDITOR_HIGHLIGHT_USAGES, true), std::sync::atomic::Ordering::Relaxed);
+        super::editor_templates::load(&db);
+        super::semantic_tokens::SEMANTIC_COLORING.store(db.setting_bool(keys::EDITOR_SEMANTIC_COLORS, true), std::sync::atomic::Ordering::Relaxed);
         let opacity = db.setting(keys::EDITOR_MINIMAP_OPACITY).and_then(|v| v.parse::<u8>().ok()).unwrap_or(super::editor::DEFAULT_MINIMAP_OPACITY);
         super::editor::MINIMAP_OPACITY.store(opacity.clamp(10, 100), std::sync::atomic::Ordering::Relaxed);
         super::widgets::DENSITY.store(db.setting(keys::UI_DENSITY).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(super::widgets::SUPER_COMPACT), std::sync::atomic::Ordering::Relaxed);
@@ -598,6 +622,12 @@ impl App {
             chat: Default::default(),
             vision_busy: false,
             usages_popup: None,
+            nav: Default::default(),
+            recent: Default::default(),
+            bookmarks: Default::default(),
+            usage_highlight: Default::default(),
+            template_editor: Default::default(),
+            semantic: Default::default(),
             database: Default::default(),
             http: Default::default(),
             git: Default::default(),
@@ -612,6 +642,7 @@ impl App {
         if let Ok(executable) = std::env::current_exe() {
             update::cleanup(&executable);
         }
+        super::editor_replace::set_bar_keys(app.keymap.shortcut(Command::Find), app.keymap.shortcut(Command::Replace));
         app.apply_network_settings();
         app.check_for_updates(false);
 
@@ -706,6 +737,7 @@ impl App {
     pub(super) fn set_keymap(&mut self, preset: Preset) {
         self.keymap = Keymap::new(preset);
         self.db.set_setting(keys::KEYMAP, preset.id());
+        super::editor_replace::set_bar_keys(self.keymap.shortcut(Command::Find), self.keymap.shortcut(Command::Replace));
     }
 
     /// Runs a command coming from the keymap or a menu.
@@ -724,6 +756,13 @@ impl App {
                     }
                 }
             }
+            Command::ReplaceInFiles => self.open_replace_in_files(),
+            Command::NavigateBack => self.navigate(true),
+            Command::NavigateForward => self.navigate(false),
+            Command::RecentFiles => self.toggle_recent_files(),
+            Command::NextBookmark => self.next_bookmark(true),
+            Command::PreviousBookmark => self.next_bookmark(false),
+            Command::ShowBookmarks => self.toggle_bookmarks_popup(),
             Command::GoToLine => {
                 if !self.docs.is_empty() {
                     self.dialog = Some(Dialog::input(super::dialogs::InputKind::GoToLine));
@@ -1039,6 +1078,7 @@ impl App {
         match Doc::open(path) {
             Ok(mut doc) => {
                 doc.breakpoints = self.breakpoints.get(path).cloned().unwrap_or_default();
+                doc.bookmarks = self.bookmarks_of(path);
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
                 self.ensure_language_servers();
@@ -1941,6 +1981,8 @@ impl App {
                     }
                 }
             }
+            Pending::DocumentHighlight { path, version, at } => self.apply_document_highlights(&path, version, at, &value),
+            Pending::SemanticTokens { path, version } => self.apply_semantic_tokens(&path, version, &value),
             Pending::Command => {}
         }
     }
@@ -2608,6 +2650,7 @@ impl App {
         self.search.generation += 1;
         self.search.busy = true;
         self.search.searched = self.search.query.clone();
+        self.search.replace.options = self.search.options;
         let (generation, query, options, index) = (self.search.generation, self.search.query.clone(), self.search.options, self.index.clone());
         self.spawn(move |tx, _| {
             let _ = tx.send(Msg::SearchResults(generation, index.search_text(&solution.root, &query, options, 2000)));
@@ -2695,10 +2738,11 @@ impl App {
                 }
                 Msg::SearchResults(generation, results) => {
                     if generation == self.search.generation {
-                        self.search.results = results;
+                        self.search.results = self.with_open_documents(results);
                         self.search.busy = false;
                     }
                 }
+                Msg::ReplacedInFiles { results, in_buffers, buffer_files } => self.replaced_in_files(results, in_buffers, buffer_files),
                 Msg::Channels(result) => {
                     self.sdk.loading = false;
                     self.sdk.channels = Some(result);
@@ -2888,6 +2932,8 @@ impl App {
         self.pump_ai(now);
         self.pump_code_vision(now);
         self.pump_inlay_hints(now);
+        self.pump_usage_highlights(now);
+        self.pump_semantic_tokens(now);
         self.pump_workspace_diagnostics(now);
         self.pump_preview(now);
         self.pump_git(now);

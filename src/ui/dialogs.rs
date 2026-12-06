@@ -26,6 +26,8 @@ pub enum InputKind {
 pub enum ConfirmAction {
     CloseDoc(usize),
     DeletePath(PathBuf),
+    /// Every result of the Search window replaced.
+    ReplaceInFiles,
 }
 
 pub struct NewProjectState {
@@ -445,6 +447,7 @@ impl App {
                         if widgets::button(ui, &th, Btn::Danger, None, confirm).clicked() {
                             match action {
                                 ConfirmAction::CloseDoc(index) => self.close_doc(*index),
+                                ConfirmAction::ReplaceInFiles => self.replace_all_in_solution(),
                                 ConfirmAction::DeletePath(path) => {
                                     let result = if path.is_dir() { std::fs::remove_dir_all(&*path) } else { std::fs::remove_file(&*path) };
                                     match result {
@@ -923,6 +926,25 @@ impl App {
             }
         }
 
+        let mut usages = super::usage_highlight::HIGHLIGHT_USAGES.load(std::sync::atomic::Ordering::Relaxed);
+        let before = usages;
+        setting_row(ui, "Highlight usages", "When the caret rests on a name, every place of the file that uses it gets a light background (writes in red), as in Rider; marked in the minimap too.", &mut |ui| {
+            widgets::switch(ui, th, &mut usages);
+        });
+        if usages != before {
+            self.db.set_setting_bool(keys::EDITOR_HIGHLIGHT_USAGES, usages);
+            super::usage_highlight::HIGHLIGHT_USAGES.store(usages, std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut semantic = super::semantic_tokens::SEMANTIC_COLORING.load(std::sync::atomic::Ordering::Relaxed);
+        let before = semantic;
+        setting_row(ui, "Semantic colouring", "The language server tells classes, structs, interfaces, enums, fields, properties, events, methods and extension methods, parameters and locals apart, as in Rider; static members in italics.", &mut |ui| {
+            widgets::switch(ui, th, &mut semantic);
+        });
+        if semantic != before {
+            self.db.set_setting_bool(keys::EDITOR_SEMANTIC_COLORS, semantic);
+            super::semantic_tokens::SEMANTIC_COLORING.store(semantic, std::sync::atomic::Ordering::Relaxed);
+        }
+
         // Documentation on hover, as in Rider: on/off and how long the pointer must rest.
         let saved = self.db.setting(keys::EDITOR_HOVER_DELAY).and_then(|v| v.parse::<u32>().ok()).unwrap_or(600);
         let mut enabled = saved > 0;
@@ -1005,6 +1027,8 @@ impl App {
                 self.db.set_setting(keys::INLAY_HINTS, &inlay.to_bits().to_string());
                 self.inlay_options_changed();
             }
+
+            self.live_template_settings(ui, th, &setting_row);
 
             // Dependencies of the projects.
             ui.add_space(14.0);

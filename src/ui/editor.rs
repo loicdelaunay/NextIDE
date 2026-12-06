@@ -105,7 +105,19 @@ pub struct Find {
     pub query: String,
     pub matches: Vec<Range<usize>>,
     pub focus: bool,
-    pub(crate) computed_for: (u64, String),
+    /// Buffer version, query, options and scope the matches were computed for.
+    pub(crate) computed_for: (u64, String, u8, Option<Range<usize>>),
+    /// The replace row is shown (with its text); see `editor_replace`.
+    pub replace: Option<String>,
+    pub focus_replace: bool,
+    pub options: crate::core::index::TextSearchOptions,
+    /// "In selection": the matches are looked for in this range only.
+    pub scope: Option<Range<usize>>,
+    /// Where the caret was when the bar opened (typing selects the first match from there).
+    pub origin: usize,
+    /// An invalid regular expression, and what the last "Replace all" did.
+    pub error: Option<String>,
+    pub notice: Option<String>,
 }
 
 /// What the editor asks the application to do (things that need the language server or disk).
@@ -368,6 +380,8 @@ pub struct Doc {
     pub git_marks: Arc<Vec<crate::core::gitbridge::LineChange>>,
     /// 1-based lines with a breakpoint, and the line the debugger is stopped on.
     pub breakpoints: BTreeSet<usize>,
+    /// 0-based lines with a bookmark (they follow the edits).
+    pub bookmarks: BTreeSet<usize>,
     pub execution_line: Option<usize>,
     /// Tests and test classes of the file, with their last result (run icons in the gutter).
     pub test_marks: Vec<super::unittests::TestMark>,
@@ -390,6 +404,23 @@ pub struct Doc {
     hover_left: Option<f64>,
     caret_moved_at: f64,
     caret_screen: Option<Rect>,
+    /// Extend selection: each step (before, after, buffer version), so shrinking walks back.
+    pub selection_steps: Vec<(Selection, Selection, u64)>,
+    /// The usages of the symbol at the caret, and the place last asked for (version, word).
+    pub usage_marks: Option<super::usage_highlight::UsageMarks>,
+    pub usage_requested: Option<(u64, usize)>,
+    /// A live template whose placeholders are being filled, and the test attribute of the
+    /// file's project (`$TEST$`).
+    pub template: Option<crate::core::livetemplates::Session>,
+    pub test_attribute: Option<String>,
+    /// The language server's semantic tokens (byte ranges, moved with the edits), the version
+    /// they were computed for, the version asked (and when), and the spans of the lines on
+    /// screen with them laid over the syntax colours.
+    pub semantic_tokens: Arc<Vec<crate::core::semantic::Styled>>,
+    pub semantic_version: Option<u64>,
+    pub semantic_requested: Option<(u64, f64)>,
+    pub semantic_generation: u64,
+    styled_cache: Option<(u64, usize, usize, u64, Arc<Vec<crate::core::semantic::Styled>>)>,
 }
 
 impl Doc {
@@ -479,6 +510,7 @@ impl Doc {
             find: None,
             git_marks: Arc::new(Vec::new()),
             breakpoints: BTreeSet::new(),
+            bookmarks: BTreeSet::new(),
             execution_line: None,
             test_marks: Vec::new(),
             run_marks: (u64::MAX, Arc::new(Vec::new())),
@@ -492,6 +524,16 @@ impl Doc {
             hover_left: None,
             caret_moved_at: 0.0,
             caret_screen: None,
+            selection_steps: Vec::new(),
+            usage_marks: None,
+            usage_requested: None,
+            template: None,
+            test_attribute: None,
+            semantic_tokens: Arc::new(Vec::new()),
+            semantic_version: None,
+            semantic_requested: None,
+            semantic_generation: 0,
+            styled_cache: None,
         }
     }
 
@@ -602,11 +644,29 @@ impl Doc {
         self.hover = None;
     }
 
+    /// The syntax tree of the text brought up to date, with the buffer (for the commands
+    /// that walk the tree).
+    pub fn syntax_tree(&mut self) -> (Option<&tree_sitter::Tree>, &Buffer) {
+        self.ensure_syntax();
+        (self.syntax.as_ref().and_then(|s| s.tree()), &self.buffer)
+    }
+
     fn ensure_syntax(&mut self) {
         if self.syntax_version == self.buffer.version {
             return;
         }
         let edits = self.buffer.take_syntax_edits();
+        if !self.bookmarks.is_empty() {
+            for edit in &edits {
+                crate::core::bookmarks::follow_edit(&mut self.bookmarks, edit);
+            }
+        }
+        if !self.semantic_tokens.is_empty() && !edits.is_empty() {
+            let tokens = Arc::make_mut(&mut self.semantic_tokens);
+            for edit in &edits {
+                crate::core::semantic::follow_edit(tokens, edit);
+            }
+        }
         if let Some(syntax) = &mut self.syntax {
             for edit in &edits {
                 syntax.edit(edit);
@@ -715,6 +775,32 @@ impl Doc {
         let spans = Arc::new(self.syntax.as_ref().map(|s| s.highlights(rope, start..end)).unwrap_or_default());
         self.highlight_cache = Some((self.buffer.version, first, last, spans.clone()));
         spans
+    }
+
+    /// The highlight spans of lines `first..=last` with the semantic tokens laid over them
+    /// (static members in italics).
+    fn styled_highlights(&mut self, first: usize, last: usize) -> Arc<Vec<crate::core::semantic::Styled>> {
+        let spans = self.highlights(first, last);
+        let semantic = super::semantic_tokens::SEMANTIC_COLORING.load(std::sync::atomic::Ordering::Relaxed) && !self.semantic_tokens.is_empty();
+        let key = (self.buffer.version, first, last, if semantic { self.semantic_generation } else { u64::MAX });
+        if let Some((version, f, l, generation, styled)) = &self.styled_cache {
+            if (*version, *f, *l, *generation) == key {
+                return styled.clone();
+            }
+        }
+        let styled: Vec<crate::core::semantic::Styled> = if semantic {
+            let rope = &self.buffer.rope;
+            let start = rope.line_to_byte(first.min(rope.len_lines()));
+            let end = if last + 1 >= rope.len_lines() { rope.len_bytes() } else { rope.line_to_byte(last + 1) };
+            let from = self.semantic_tokens.partition_point(|(r, _, _)| r.end <= start);
+            let to = self.semantic_tokens.partition_point(|(r, _, _)| r.start < end);
+            crate::core::semantic::overlay(&spans, &self.semantic_tokens[from..to.max(from)])
+        } else {
+            spans.iter().map(|(r, t)| (r.clone(), *t, false)).collect()
+        };
+        let styled = Arc::new(styled);
+        self.styled_cache = Some((key.0, key.1, key.2, key.3, styled.clone()));
+        styled
     }
 
     /// Header rows of the blocks enclosing the top of the viewport, to pin above the code.
@@ -1161,6 +1247,8 @@ impl Doc {
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::SelectAll => self.sel = Selection { anchor: 0, head: self.buffer.len_chars() },
+            Command::ExtendSelection => self.extend_selection(),
+            Command::ShrinkSelection => self.shrink_selection(),
             Command::DuplicateLine => self.duplicate_line(),
             Command::DeleteLine => self.delete_line(),
             Command::ToggleComment => self.toggle_comment(),
@@ -1169,10 +1257,8 @@ impl Doc {
             Command::MoveLineDown if self.completion.is_some() => return self.step_completion_overload(true),
             Command::MoveLineUp => self.move_lines(false),
             Command::MoveLineDown => self.move_lines(true),
-            Command::Find => {
-                let query = if self.sel.is_empty() || self.selected_text().contains('\n') { self.find.take().map(|f| f.query).unwrap_or_default() } else { self.selected_text() };
-                self.find = Some(Find { query, focus: true, ..Default::default() });
-            }
+            Command::Find => super::editor_replace::open(self, false),
+            Command::Replace => super::editor_replace::open(self, true),
             Command::FindNext => find_step(self, true),
             Command::FindPrevious => find_step(self, false),
             Command::Complete => return Some(EditorAction::Complete { trigger: None }),
@@ -1189,6 +1275,12 @@ impl Doc {
             Command::FindUsages => return Some(EditorAction::FindReferences { at: head }),
             Command::Rename => return Some(EditorAction::Rename { at: head }),
             Command::ToggleBreakpoint => return Some(EditorAction::ToggleBreakpoint { line: self.buffer.line_col(head).0 + 1 }),
+            Command::ToggleBookmark if self.media.is_none() => {
+                let line = self.buffer.line_col(head).0;
+                if !self.bookmarks.remove(&line) {
+                    self.bookmarks.insert(line);
+                }
+            }
             _ => {}
         }
         None
@@ -1227,6 +1319,12 @@ impl Doc {
     /// `boosts` (usage, proximity, context) and the provider's own order; `ai_pick` is moved
     /// to the top when it matches what is typed.
     pub fn set_completion_ranked(&mut self, items: Vec<CompletionItem>, boosts: HashMap<String, i32>, smart: bool, ai_pick: Option<String>) {
+        // Live templates join the list, except after a member access.
+        let mut items = items;
+        let word_start = self.buffer.word_range(self.sel.head).start;
+        if !(word_start > 0 && matches!(self.buffer.char(word_start - 1), Some('.' | ':' | '>'))) {
+            items.extend(super::editor_templates::completion_items(self.language));
+        }
         if items.is_empty() {
             self.completion = None;
             return;
@@ -1305,7 +1403,8 @@ impl Doc {
                 let boost = completion.boosts.get(&item.label).copied().unwrap_or(0);
                 let ai = if completion.ai_pick.as_deref() == Some(item.label.as_str()) { 2_500 } else { 0 };
                 let preselect = if item.preselect && typed.is_empty() { 400 } else { 0 };
-                Some((quality + server + boost + ai + preselect, index))
+                let template = super::editor_templates::ranking_bonus(item, &typed);
+                Some((quality + server + boost + ai + preselect + template, index))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| completion.server_rank[a.1].cmp(&completion.server_rank[b.1])));
@@ -1354,6 +1453,14 @@ impl Doc {
             None => completion.start,
         };
         let end = self.buffer.word_range(caret).end.max(caret);
+        // A live template: expanded, its placeholders to fill.
+        if let Some(abbreviation) = super::editor_templates::template_of(&item) {
+            if let Some(template) = super::editor_templates::templates_for(self.language).into_iter().find(|t| t.abbreviation == abbreviation) {
+                self.expand_template(start..end, &template);
+                self.accepted = Some(item.label.clone());
+                return;
+            }
+        }
         // A space, parentheses or a new line after it, as in Rider (Settings > Features).
         let line = self.buffer.line_col(start).0;
         let before = self.buffer.slice(self.buffer.line_start(line)..start);
@@ -1529,6 +1636,7 @@ fn completion_icon(kind: u8) -> &'static str {
         9 => icons::FOLDER,
         13 | 20 | 21 => icons::LIST,
         14 => icons::KEY,
+        15 => icons::TEXT_SNIPPET,
         23 => icons::BOLT,
         _ => icons::CODE,
     }
@@ -1637,8 +1745,9 @@ fn hint_format(font: &FontId, th: &Theme) -> TextFormat {
     }
 }
 
-/// A line as drawn: its text coloured by `spans` (byte ranges), with the hints inserted.
-fn line_job(text: &str, hints: &[LineHint], spans: &[(Range<usize>, Color32)], base: &TextFormat, hint: &TextFormat) -> LayoutJob {
+/// A line as drawn: its text coloured by `spans` (byte ranges, colour, italics), with the
+/// hints inserted.
+fn line_job(text: &str, hints: &[LineHint], spans: &[(Range<usize>, Color32, bool)], base: &TextFormat, hint: &TextFormat) -> LayoutJob {
     let mut job = LayoutJob::default();
     // Narrow spaces: the gaps around a chip and its margins.
     let gap = TextFormat { font_id: FontId::new(hint.font_id.size * 0.45, hint.font_id.family.clone()), valign: egui::Align::Center, ..Default::default() };
@@ -1672,14 +1781,14 @@ fn line_job(text: &str, hints: &[LineHint], spans: &[(Range<usize>, Color32)], b
         }
     };
     let mut cursor = 0;
-    for (range, color) in spans {
+    for (range, color, italic) in spans {
         let (start, end) = (range.start.min(text.len()), range.end.min(text.len()));
         if start > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(start) {
             append(&mut job, cursor, start, base);
             cursor = start;
         }
         if end > cursor && text.is_char_boundary(cursor) && text.is_char_boundary(end) {
-            append(&mut job, cursor, end, &TextFormat { color: *color, ..base.clone() });
+            append(&mut job, cursor, end, &TextFormat { color: *color, italics: *italic, ..base.clone() });
             cursor = end;
         }
     }
@@ -1744,7 +1853,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
     // Room for the run icons when the file has tests.
     let run_marks = doc.run_marks();
     let test_column = if doc.test_marks.is_empty() && run_marks.is_empty() { 0.0 } else { 20.0 };
-    let gutter = (digits.max(3) as f32) * char_width + 36.0 + test_column;
+    // Room for the bookmarks, between the run icons and the line numbers.
+    let bookmark_column = if doc.bookmarks.is_empty() { 0.0 } else { 16.0 };
+    let gutter = (digits.max(3) as f32) * char_width + 36.0 + test_column + bookmark_column;
     let editor_id = editor_id(&doc.path);
     let widest = doc.widest_line();
 
@@ -1983,6 +2094,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if widgets::menu_item(ui, th, icons::FIBER_MANUAL_RECORD, "Toggle breakpoint", "", true) {
                 actions.push(EditorAction::ToggleBreakpoint { line: doc.caret_line_col().0 + 1 });
             }
+            if widgets::menu_item(ui, th, Command::ToggleBookmark.icon(), "Toggle bookmark", "", doc.media.is_none()) {
+                doc.command(Command::ToggleBookmark);
+            }
             if doc.language == Language::Http {
                 ui.separator();
                 if widgets::menu_item(ui, th, icons::SEND, "Send request", "Ctrl+Enter", true) {
@@ -2161,10 +2275,16 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             let version_before = doc.buffer.version;
             let caret_before = doc.sel;
+            let len_before = doc.buffer.len_chars();
+            // A template whose text changed in another way (a click in the list, an undo) ends.
+            if doc.template.as_ref().is_some_and(|s| s.version != doc.buffer.version) {
+                doc.template = None;
+            }
             handle_keys(ui, doc, &mut actions, lsp_ready, (viewport.height() / row_height) as isize - 2);
             if doc.buffer.version != version_before {
                 doc.last_edit_time = now;
                 doc.hover = None;
+                doc.template_after_edit(caret_before, len_before);
             }
             if doc.sel != caret_before {
                 doc.caret_moved_at = now;
@@ -2177,10 +2297,14 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         // ------------------------------------------------------------ paint
         let (caret_line, caret_column) = doc.buffer.line_col(doc.sel.head);
         let selection = doc.sel.range();
-        let spans = doc.highlights(first, last);
+        let spans = doc.styled_highlights(first, last);
         let mut span_index = 0;
         let rope = &doc.buffer.rope;
         let find_matches: &[Range<usize>] = doc.find.as_ref().map(|f| f.matches.as_slice()).unwrap_or(&[]);
+        // The placeholders of a live template being filled.
+        let template_ranges = doc.template_ranges();
+        // The usages of the symbol at the caret (sorted), while it rests on one.
+        let usage_marks: &[(Range<usize>, bool)] = doc.usage_marks.as_ref().filter(|m| selection.is_empty() && m.visible_for(doc.buffer.version, doc.sel.head)).map(|m| m.ranges.as_slice()).unwrap_or(&[]);
         let base_format = TextFormat { font_id: font.clone(), color: c.on_surface, ..Default::default() };
         let inlay_format = hint_format(&font, th);
         let show_ghost = doc.ghost_visible() && doc.completion.is_none();
@@ -2205,11 +2329,11 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             while span_index < spans.len() && spans[span_index].0.end <= line_start_byte {
                 span_index += 1;
             }
-            let mut colored: Vec<(Range<usize>, Color32)> = Vec::new();
+            let mut colored: Vec<(Range<usize>, Color32, bool)> = Vec::new();
             let mut index = span_index;
             while index < spans.len() && spans[index].0.start < line_end_byte {
-                let (range, token) = &spans[index];
-                colored.push((range.start.max(line_start_byte) - line_start_byte..range.end.min(line_end_byte) - line_start_byte, th.syntax(*token)));
+                let (range, token, italic) = &spans[index];
+                colored.push((range.start.max(line_start_byte) - line_start_byte..range.end.min(line_end_byte) - line_start_byte, th.syntax(*token), *italic));
                 index += 1;
             }
             let hints = line_hints(doc, line_start_char, line_len);
@@ -2238,6 +2362,13 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             };
             for found in find_matches.iter().filter(|r| r.start <= line_range.end && r.end >= line_range.start) {
                 paint_range(found, Theme::alpha(c.tertiary, 0.30), false);
+            }
+            for (placeholder, current) in template_ranges.iter().filter(|(r, _)| r.start <= line_range.end && r.end >= line_range.start) {
+                paint_range(placeholder, super::editor_templates::placeholder_color(th, *current), false);
+            }
+            let first_usage = usage_marks.partition_point(|(r, _)| r.end < line_range.start);
+            for (usage, write) in usage_marks[first_usage..].iter().take_while(|(r, _)| r.start <= line_range.end) {
+                paint_range(usage, if *write { Theme::alpha(c.error, 0.17) } else { Theme::alpha(c.primary, if th.dark { 0.20 } else { 0.14 }) }, false);
             }
             if !selection.is_empty() {
                 paint_range(&selection, Theme::alpha(c.primary, if th.dark { 0.34 } else { 0.26 }), true);
@@ -2375,6 +2506,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             }
             if doc.execution_line == Some(line + 1) {
                 painter.text(marker, Align2::CENTER_CENTER, icons::ARROW_RIGHT, widgets::icon_font(20.0), c.warning);
+            }
+            if doc.bookmarks.contains(&line) {
+                super::bookmarks::paint_ribbon(&painter, pos2(gutter_rect.left() + 26.0 + test_column, top + row_height / 2.0), (row_height * 0.62).min(13.0), c.primary);
             }
         }
         // Lines changed since Git's HEAD: bars between the line numbers and the code.
@@ -2714,6 +2848,13 @@ fn minimap_view(ui: &mut Ui, th: &Theme, doc: &mut Doc, map: Rect, scroll: &egui
             painter.rect_filled(Rect::from_min_size(pos2(map.right() - 5.0, y - 1.0), vec2(4.0, line_h + 2.0)), 1.0, th.severity(diagnostic.severity));
         }
     }
+    // The usages of the symbol at the caret, beside the problems.
+    if let Some(marks) = doc.usage_marks.as_ref().filter(|m| doc.sel.is_empty() && m.visible_for(doc.buffer.version, doc.sel.head)) {
+        for (line, write) in marks.lines.iter().filter(|(l, _)| (map_first..map_last).contains(l)) {
+            let y = top + (line - map_first) as f32 * line_h;
+            painter.rect_filled(Rect::from_min_size(pos2(map.right() - 11.0, y - 0.5), vec2(5.0, line_h + 1.0)), 1.0, if *write { c.error } else { c.primary });
+        }
+    }
 
     // A click or a drag: the code there, centred.
     if let Some(pos) = response.interact_pointer_pos().filter(|_| response.clicked() || response.dragged()) {
@@ -2884,7 +3025,14 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                             true
                         }
                         Key::Enter | Key::Tab => {
+                            let (before, length) = (doc.sel, doc.buffer.len_chars());
+                            let template_item = completion.filtered.get(completion.selected).is_some_and(|&i| super::editor_templates::template_of(&completion.items[i]).is_some());
                             doc.accept_completion();
+                            // In a live template, Tab also goes on to the next placeholder.
+                            if key == Key::Tab && doc.template.is_some() && !template_item {
+                                doc.template_after_edit(before, length);
+                                doc.template_key(Key::Tab, shift);
+                            }
                             true
                         }
                         Key::Escape => {
@@ -2919,6 +3067,14 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                     if doc.arguments.is_some() {
                         actions.push(EditorAction::SignatureHelp);
                     }
+                    continue;
+                }
+                // Live templates: Tab / Shift+Tab between the placeholders, Enter or Escape ends;
+                // Tab after an abbreviation expands it.
+                if matches!(key, Key::Tab | Key::Enter | Key::Escape) && !ctrl && !alt && doc.template.is_some() && doc.template_key(key, shift) {
+                    continue;
+                }
+                if key == Key::Tab && !shift && !ctrl && !alt && !doc.ghost_visible() && doc.expand_template_at_caret() {
                     continue;
                 }
 
@@ -3010,91 +3166,12 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
     }
 }
 
-fn update_find(doc: &mut Doc) {
-    let Some(find) = &mut doc.find else { return };
-    if find.computed_for.0 == doc.buffer.version && find.computed_for.1 == find.query {
-        return;
-    }
-    find.matches.clear();
-    if !find.query.is_empty() {
-        let haystack: Vec<char> = doc.buffer.rope.chars().flat_map(char::to_lowercase).collect();
-        let needle: Vec<char> = find.query.chars().flat_map(char::to_lowercase).collect();
-        if haystack.len() == doc.buffer.len_chars() && !needle.is_empty() && needle.len() <= haystack.len() {
-            let mut index = 0;
-            while index + needle.len() <= haystack.len() && find.matches.len() < 5000 {
-                if haystack[index..index + needle.len()] == needle[..] {
-                    find.matches.push(index..index + needle.len());
-                    index += needle.len();
-                } else {
-                    index += 1;
-                }
-            }
-        }
-    }
-    find.computed_for = (doc.buffer.version, find.query.clone());
-}
-
 fn find_step(doc: &mut Doc, forward: bool) {
-    update_find(doc);
-    let Some(find) = &doc.find else { return };
-    if find.matches.is_empty() {
-        return;
-    }
-    let caret = doc.sel.range();
-    let target = if forward {
-        find.matches.iter().find(|m| m.start >= caret.end && **m != caret).or(find.matches.first())
-    } else {
-        find.matches.iter().rev().find(|m| m.end <= caret.start).or(find.matches.last())
-    };
-    if let Some(target) = target.cloned() {
-        doc.sel = Selection { anchor: target.start, head: target.end };
-        doc.reveal = true;
-    }
+    super::editor_replace::step(doc, forward);
 }
 
 fn find_bar(ui: &mut Ui, th: &Theme, doc: &mut Doc) {
-    update_find(doc);
-    let c = th.c;
-    let mut close = false;
-    let mut step = None;
-    egui::Frame::NONE.fill(c.surface_container).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let Some(find) = &mut doc.find else { return };
-            let response = widgets::text_field(ui, th, &mut find.query, "Find in file", Some(icons::SEARCH), 320.0, true);
-            if find.focus {
-                response.request_focus();
-                find.focus = false;
-            }
-            if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                step = Some(!ui.input(|i| i.modifiers.shift));
-                response.request_focus();
-            }
-            if response.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                close = true;
-            }
-            let current = find.matches.iter().position(|m| *m == doc.sel.range()).map(|i| i + 1).unwrap_or(0);
-            let status = if find.query.is_empty() { String::new() } else if find.matches.is_empty() { "No results".to_string() } else { format!("{current} of {}", find.matches.len()) };
-            widgets::text(ui, status, widgets::small(), if find.matches.is_empty() && !find.query.is_empty() { c.error } else { c.on_surface_variant });
-            if widgets::icon_button(ui, th, icons::ARROW_UPWARD, "Previous (Shift+F3)").clicked() {
-                step = Some(false);
-            }
-            if widgets::icon_button(ui, th, icons::ARROW_DOWNWARD, "Next (F3)").clicked() {
-                step = Some(true);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, th, icons::CLOSE, "Close (Esc)").clicked() {
-                    close = true;
-                }
-            });
-        });
-    });
-    if let Some(forward) = step {
-        find_step(doc, forward);
-    }
-    if close {
-        doc.find = None;
-        doc.request_focus = true;
-    }
+    super::editor_replace::bar(ui, th, doc);
 }
 
 /// Completion list, signature help and hover card, anchored to the caret / hovered word.
@@ -3229,7 +3306,7 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
                     let index = completion.filtered[row];
                     let item = &completion.items[index];
                     // The server describes the items shown (their type, their documentation).
-                    if !item.raw.is_null() && !completion.requested.contains(&index) {
+                    if !item.raw.is_null() && !completion.requested.contains(&index) && super::editor_templates::template_of(item).is_none() {
                         to_resolve.push((index, item.raw.clone()));
                     }
                     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), item_height), Sense::click());
@@ -3444,6 +3521,9 @@ fn popups_rest(ui: &mut Ui, th: &Theme, doc: &mut Doc, mut actions: Vec<EditorAc
 /// What the completion list shows at the right of an item: its type once the server described
 /// it, else what the item says, else its kind.
 fn completion_type(item: &CompletionItem, resolved: Option<&crate::core::lsp::ResolvedCompletion>) -> String {
+    if let Some(description) = super::editor_templates::description(item) {
+        return description;
+    }
     if let Some(resolved) = resolved {
         let text = crate::core::completion::signature_type(&resolved.signature, &item.label, item.kind);
         if !text.is_empty() {
@@ -3460,6 +3540,7 @@ fn completion_color(th: &Theme, kind: u8) -> Color32 {
         5 | 6 | 10 | 20 | 21 | 23 => th.syntax(Token::Property),
         7 | 8 | 13 | 22 | 25 => th.syntax(Token::Type),
         14 => th.syntax(Token::Keyword),
+        15 => th.c.tertiary,
         9 => th.syntax(Token::Namespace),
         _ => th.c.primary,
     }

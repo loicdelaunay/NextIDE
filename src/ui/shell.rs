@@ -115,6 +115,10 @@ impl App {
         self.handle_dropped_files();
         self.chat_sync();
         self.tick();
+        self.track_navigation(&ui.ctx().clone());
+        self.track_recent_files();
+        self.track_bookmarks(ui.input(|i| i.time));
+        self.track_templates();
         self.shortcuts(ui);
         self.usages_popup_keys(&ui.ctx().clone());
         let th = self.th.clone();
@@ -200,6 +204,8 @@ impl App {
         self.floating_editors(&ui.ctx().clone());
         self.tool_drop_zones(ui, &th, content);
         self.quick_open(ui, &th);
+        self.recent_files_popup(ui, &th);
+        self.bookmarks_popup(ui, &th);
         self.show_dialog(ui);
         self.git_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
@@ -401,6 +407,9 @@ impl App {
                 Some("new") => self.dialog = Some(Dialog::new_project(self)),
                 _ => {}
             }
+            // Navigate back / forward, as in Rider's toolbar.
+            ui.add_space(4.0);
+            self.navigation_arrows(ui, th);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -569,8 +578,13 @@ impl App {
             entry(ui, has_doc, "Undo", Command::Undo);
             entry(ui, has_doc, "Redo", Command::Redo);
             ui.separator();
+            entry(ui, has_doc, "Extend selection", Command::ExtendSelection);
+            entry(ui, has_doc, "Shrink selection", Command::ShrinkSelection);
+            ui.separator();
             entry(ui, has_doc, "Find in file", Command::Find);
+            entry(ui, has_doc, "Replace in file", Command::Replace);
             entry(ui, has_solution, "Find in files", Command::FindInFiles);
+            entry(ui, has_solution, "Replace in files", Command::ReplaceInFiles);
             entry(ui, has_doc, "Go to line…", Command::GoToLine);
             ui.separator();
             entry(ui, has_doc, "Format document", Command::Format);
@@ -582,13 +596,22 @@ impl App {
         });
         ui.menu_button(title("Navigate"), |ui| {
             ui.set_min_width(270.0);
+            entry(ui, self.nav.history.can_back(), "Back", Command::NavigateBack);
+            entry(ui, self.nav.history.can_forward(), "Forward", Command::NavigateForward);
+            ui.separator();
             entry(ui, has_solution, "Search everywhere", Command::SearchEverywhere);
+            entry(ui, has_solution, "Recent files…", Command::RecentFiles);
             entry(ui, has_doc, "Go to definition", Command::GoToDefinition);
             entry(ui, has_doc, "Find usages", Command::FindUsages);
             entry(ui, has_doc, "Rename symbol…", Command::Rename);
             ui.separator();
             entry(ui, true, "Next tab", Command::NextTab);
             entry(ui, true, "Previous tab", Command::PreviousTab);
+            ui.separator();
+            entry(ui, has_doc, "Toggle bookmark", Command::ToggleBookmark);
+            entry(ui, has_solution, "Next bookmark", Command::NextBookmark);
+            entry(ui, has_solution, "Previous bookmark", Command::PreviousBookmark);
+            entry(ui, has_solution, "Bookmarks…", Command::ShowBookmarks);
         });
         ui.menu_button(title("Build"), |ui| {
             ui.set_min_width(270.0);

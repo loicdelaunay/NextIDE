@@ -309,13 +309,10 @@ impl CodeIndex {
         if query.is_empty() {
             return vec![];
         }
+        // The same matching as the editor's find bar and the replacements (`core::replace`).
         let matcher = if options.regex || options.whole_word {
-            let mut pattern = if options.regex { query.to_string() } else { regex::escape(query) };
-            if options.whole_word {
-                pattern = format!(r"\b(?:{pattern})\b");
-            }
-            match regex::RegexBuilder::new(&pattern).case_insensitive(!options.match_case).build() {
-                Ok(regex) => Some(regex),
+            match super::replace::Matcher::new(query, options) {
+                Ok(matcher) => Some(matcher),
                 Err(_) => return vec![],
             }
         } else {
@@ -359,9 +356,9 @@ impl CodeIndex {
                         text: line.chars().take(400).collect(),
                     });
                 };
-                if let Some(regex) = &matcher {
-                    for found in regex.find_iter(line).filter(|m| !m.is_empty()) {
-                        push(found.start(), found.len());
+                if let Some(matcher) = &matcher {
+                    for found in matcher.find_all(line, 0..line.len(), usize::MAX) {
+                        push(found.start, found.len());
                     }
                 } else if options.match_case {
                     for (start, _) in line.match_indices(query) {

@@ -291,7 +291,16 @@ impl App {
     pub(super) fn search_panel(&mut self, ui: &mut Ui) {
         let th = self.th.clone();
         let c = th.c;
-        panel_header(ui, &th, "Find in files", |_| {});
+        let replacing = self.search.replace.text.is_some();
+        let mut toggle_replace = false;
+        panel_header(ui, &th, if replacing { "Replace in files" } else { "Find in files" }, |ui| {
+            let (container, content) = super::search_replace::toggle_colors(&th, replacing);
+            toggle_replace = widgets::icon_button_tonal(ui, &th, icons::FIND_REPLACE, "Replace in files", container, content).clicked();
+        });
+        if toggle_replace {
+            self.search.replace.text = if replacing { None } else { Some(String::new()) };
+            self.search.replace.focus = !replacing;
+        }
         let mut run = false;
         ui.horizontal(|ui| {
             ui.add_space(10.0);
@@ -305,6 +314,7 @@ impl App {
                 response.request_focus();
             }
         });
+        self.search_replace_field(ui, &th);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             let options = &mut self.search.options;
@@ -358,6 +368,9 @@ impl App {
         }
         let root = self.solution.as_ref().map(|s| s.root.clone());
         let mut open: Option<(PathBuf, usize, usize, usize)> = None;
+        // Replacing: each line as it will be, and Replace buttons on the rows.
+        let preview = self.search.replace.preview(&self.search.searched).filter(|_| !self.search.replace.busy);
+        let mut replace: Option<Vec<crate::core::index::TextHit>> = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().id_salt("search-results").auto_shrink([false, false]).show_rows(ui, widgets::dense(24.0), rows.len(), |ui, range| {
             for (index, row) in rows[range.clone()].iter().enumerate() {
@@ -365,7 +378,13 @@ impl App {
                 match row {
                     Row::File(path, count) => {
                         super::fileicons::paint(ui.painter(), rect.min + vec2(20.0, 12.0), 15.0, path, false);
-                        let width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), &count.to_string(), c.surface_container_highest, c.on_surface_variant);
+                        let mut width = widgets::paint_badge(ui, pos2(rect.right() - 12.0, rect.center().y), &count.to_string(), c.surface_container_highest, c.on_surface_variant);
+                        if preview.is_some() && super::search_replace::row_button(ui, &th, rect, 16.0 + width, ("file", path), icons::FIND_REPLACE, &format!("Replace the {count} occurrence(s) of this file")) {
+                            replace = Some(results.iter().filter(|h| h.path.as_path() == *path).cloned().collect());
+                        }
+                        if preview.is_some() {
+                            width += 28.0;
+                        }
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 34.0, rect.center().y), rect.width() - 54.0 - width, &relative(root.as_deref(), path), widgets::label(), c.on_surface);
                         if response.clicked() {
                             open = Some((path.to_path_buf(), 1, 0, 0));
@@ -393,6 +412,12 @@ impl App {
                         job.append(&chars[start..end].iter().collect::<String>(), 0.0, strong);
                         job.append(&chars[end..].iter().collect::<String>(), 0.0, plain);
                         job.wrap = egui::text::TextWrapping { max_width: rect.width() - 76.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                        if let Some((matcher, template)) = &preview {
+                            job = super::search_replace::preview_job(&th, hit, trimmed, offset, matcher, template, rect.width() - 104.0);
+                            if ui.rect_contains_pointer(rect) && super::search_replace::row_button(ui, &th, rect, 8.0, ("hit", range.start + index), icons::FIND_REPLACE, "Replace this occurrence") {
+                                replace = Some(vec![(*hit).clone()]);
+                            }
+                        }
                         let galley = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(rect.left() + 64.0, rect.center().y - galley.size().y / 2.0), galley, c.on_surface);
                         if response.clicked() {
@@ -413,7 +438,9 @@ impl App {
                 }
             }
         });
-        if let Some((path, line, column, length)) = open {
+        if let Some(hits) = replace {
+            self.replace_hits(hits);
+        } else if let Some((path, line, column, length)) = open {
             self.open_at(&path, line, column, length);
         }
     }

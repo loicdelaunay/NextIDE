@@ -716,6 +716,8 @@ struct Shared {
     /// Settings by section (`python`, `json`…): answers `workspace/configuration`, and is sent
     /// with `workspace/didChangeConfiguration` once initialized.
     settings: Mutex<Value>,
+    /// How the server numbers its semantic tokens, once it said it gives them.
+    semantic: Mutex<Option<super::semantic::Legend>>,
 }
 
 impl Shared {
@@ -792,6 +794,7 @@ impl LspClient {
             workspace_pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
             settings: Mutex::new(launch.settings.clone()),
+            semantic: Mutex::new(None),
         });
 
         // Handshake: `initialize` is id 1; everything else waits in the outbox.
@@ -835,6 +838,17 @@ impl LspClient {
                         "signatureHelp": { "signatureInformation": { "documentationFormat": ["plaintext", "markdown"], "parameterInformation": { "labelOffsetSupport": true }, "activeParameterSupport": true } },
                         "definition": { "linkSupport": false },
                         "references": {},
+                        "documentHighlight": {},
+                        "semanticTokens": {
+                            "dynamicRegistration": false,
+                            "requests": { "range": true, "full": { "delta": false } },
+                            "tokenTypes": super::semantic::CLIENT_TYPES,
+                            "tokenModifiers": super::semantic::CLIENT_MODIFIERS,
+                            "formats": ["relative"],
+                            "overlappingTokenSupport": false,
+                            "multilineTokenSupport": false,
+                            "augmentsSyntaxTokens": true,
+                        },
                         "rename": { "prepareSupport": false },
                         "formatting": {},
                         "inlayHint": { "dynamicRegistration": false },
@@ -893,6 +907,11 @@ impl LspClient {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
         self.shared.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         id
+    }
+
+    /// The legend of the server's semantic tokens, when it gives them.
+    pub fn semantic_legend(&self) -> Option<super::semantic::Legend> {
+        self.shared.semantic.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -1123,6 +1142,11 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                 "client/registerCapability" => {
                     let mut sources = shared.diagnostic_sources.lock().unwrap_or_else(|p| p.into_inner());
                     for registration in params.get("registrations").and_then(Value::as_array).into_iter().flatten() {
+                        if registration.get("method").and_then(Value::as_str) == Some("textDocument/semanticTokens") {
+                            if let Some(legend) = registration.get("registerOptions").and_then(super::semantic::Legend::from_provider) {
+                                *shared.semantic.lock().unwrap_or_else(|p| p.into_inner()) = Some(legend);
+                            }
+                        }
                         if registration.get("method").and_then(Value::as_str) == Some("textDocument/diagnostic") {
                             let source = registration.get("registerOptions").and_then(|o| o.get("identifier")).and_then(Value::as_str).unwrap_or("").to_string();
                             if registration.pointer("/registerOptions/workspaceDiagnostics").and_then(Value::as_bool) == Some(true) {
@@ -1180,6 +1204,9 @@ fn dispatch(shared: &Shared, message: &Value, open_message: &Value) -> Vec<LspEv
                 }
                 // `initialize` answered: finish the handshake and release the queue.
                 let capabilities = result.as_ref().ok().and_then(|r| r.get("capabilities")).cloned().unwrap_or(Value::Null);
+                if let Some(legend) = capabilities.get("semanticTokensProvider").and_then(super::semantic::Legend::from_provider) {
+                    *shared.semantic.lock().unwrap_or_else(|p| p.into_inner()) = Some(legend);
+                }
                 if let Some(provider) = capabilities.get("diagnosticProvider").filter(|p| !p.is_null()) {
                     let source = provider.get("identifier").and_then(Value::as_str).unwrap_or("").to_string();
                     if provider.get("workspaceDiagnostics").and_then(Value::as_bool) == Some(true) {
@@ -1402,6 +1429,7 @@ mod tests {
             workspace_pulls: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(2),
             settings: Mutex::new(json!({ "python": { "pythonPath": "/venv/bin/python", "analysis": { "autoSearchPaths": true } }, "csharp|inlay_hints": { "csharp_enable_inlay_hints_for_types": "true" } })),
+            semantic: Mutex::new(None),
         };
         let settings = shared.settings.lock().unwrap().clone();
         assert_eq!(setting_section(&settings, "python.analysis"), json!({ "autoSearchPaths": true }));
@@ -1415,10 +1443,11 @@ mod tests {
         assert!(matches!(&events[..], [LspEvent::Log(line), LspEvent::Exited] if line.contains("valid TypeScript")));
         assert!(shared.outbox.lock().unwrap().is_some());
 
-        // initialize response → Initialized, queue flushed.
-        let events = dispatch(&shared, &json!({ "id": 1, "result": { "capabilities": { "diagnosticProvider": { "identifier": "syntax" } } } }), &open);
+        // initialize response → Initialized, queue flushed, the semantic tokens' legend kept.
+        let events = dispatch(&shared, &json!({ "id": 1, "result": { "capabilities": { "diagnosticProvider": { "identifier": "syntax" }, "semanticTokensProvider": { "legend": { "tokenTypes": ["class", "method"], "tokenModifiers": ["static"] }, "full": true, "range": true } } } }), &open);
         assert!(matches!(events[..], [LspEvent::Initialized]));
         assert!(shared.outbox.lock().unwrap().is_none());
+        assert_eq!(shared.semantic.lock().unwrap().as_ref().map(|l| l.types.clone()), Some(vec!["class".to_string(), "method".to_string()]));
 
         // Dynamic registration of another diagnostic source.
         let events = dispatch(&shared, &json!({ "id": 9, "method": "client/registerCapability", "params": { "registrations": [

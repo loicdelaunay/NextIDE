@@ -197,6 +197,14 @@ pub enum Token {
     Attribute,
     Tag,
     Namespace,
+    // Told apart by the language server's semantic tokens (`core::semantic`).
+    Struct,
+    Interface,
+    Enum,
+    TypeParameter,
+    Field,
+    Event,
+    ExtensionMethod,
 }
 
 fn token_for_capture(name: &str) -> Option<Token> {
@@ -414,6 +422,11 @@ impl Syntax {
         if self.grammar.is_some() {
             self.tree = parse_rope(&mut self.parser, rope, self.tree.as_ref());
         }
+    }
+
+    /// The current tree (None for the languages coloured by a lexer).
+    pub fn tree(&self) -> Option<&Tree> {
+        self.tree.as_ref()
     }
 
     pub fn has_tree(&self) -> bool {
