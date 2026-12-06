@@ -209,6 +209,7 @@ impl App {
         self.show_dialog(ui);
         self.git_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
+        self.debug_overlays(ui, &th);
         self.update_notice(ui, &th);
         self.snackbar_ui(ui, &th);
         self.automation(ui);
@@ -451,6 +452,9 @@ impl App {
                             self.stop();
                         }
                     });
+                    if self.hot_reload_running() && widgets::icon_button(ui, th, icons::RESTART_ALT, "Restart (dotnet watch, Ctrl+R)").clicked() {
+                        self.hot_reload_restart();
+                    }
                     let can_start = has_solution && !running && !building && self.startup_project.is_some();
                     ui.add_enabled_ui(can_start, |ui| {
                         if widgets::icon_button_tonal(ui, th, icons::BUG_REPORT, &tip("Debug the startup project", self.keymap.label(Command::Debug)), c.tertiary_container, c.on_tertiary_container).clicked() {
@@ -632,6 +636,12 @@ impl App {
             let idle = has_solution && self.run_cancel.is_none() && self.build_cancel.is_none();
             entry(ui, idle || debugging, if debugging { "Continue" } else { "Debug" }, Command::Debug);
             entry(ui, idle && !debugging, "Run without debugging", Command::Run);
+            if plain(ui, idle && !debugging && self.can_hot_reload(), icons::BOLT, "Run with hot reload") {
+                other = Some("hot-reload");
+            }
+            if self.hot_reload_running() && plain(ui, true, icons::RESTART_ALT, "Restart (hot reload)") {
+                other = Some("hot-reload-restart");
+            }
             entry(ui, self.run_cancel.is_some() || self.build_cancel.is_some() || debugging, "Stop", Command::Stop);
             if plain(ui, has_solution, icons::TUNE, "Edit configurations…") {
                 other = Some("run-configs");
@@ -640,7 +650,15 @@ impl App {
             entry(ui, debugging, "Step over", Command::StepOver);
             entry(ui, debugging, "Step into", Command::StepInto);
             entry(ui, debugging, "Step out", Command::StepOut);
+            entry(ui, has_doc && has_solution, "Run to cursor", Command::RunToCursor);
+            entry(ui, debugging, "Evaluate expression…", Command::Evaluate);
             entry(ui, has_doc, "Toggle breakpoint", Command::ToggleBreakpoint);
+            if plain(ui, has_solution, icons::FIBER_MANUAL_RECORD, "View breakpoints") {
+                other = Some("breakpoints");
+            }
+            if plain(ui, has_solution && !debugging, icons::LAN, "Attach to process…") {
+                other = Some("attach");
+            }
             ui.separator();
             let tests_idle = has_solution && self.tests.running.is_none();
             let file_has_tests = self.docs.get(self.active).is_some_and(|d| !d.test_marks.is_empty());
@@ -704,6 +722,10 @@ impl App {
             Some("restart-lsp") => self.restart_language_server(),
             Some("update") => self.check_for_updates(true),
             Some("run-configs") => self.edit_run_configs(),
+            Some("breakpoints") => self.show_breakpoints(),
+            Some("attach") => self.open_attach_dialog(),
+            Some("hot-reload") => self.run_hot_reload(),
+            Some("hot-reload-restart") => self.hot_reload_restart(),
             Some("tests-all") => self.run_tests(vec![]),
             Some("tests-file") => {
                 // Every test of the file: the run icons hold them (class marks repeat ids).
@@ -1996,6 +2018,7 @@ impl App {
                 "database" | "db" => Tool::Database,
                 "http" | "rest" => Tool::Http,
                 "terminal" => Tool::Terminal,
+                "debug" => Tool::Debug,
                 _ => Tool::Problems,
             });
         }

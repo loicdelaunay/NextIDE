@@ -1155,6 +1155,19 @@ pub fn run(
     output: impl Fn(String, bool) + Send + Sync + 'static,
     event: impl Fn(Event) + Send + Sync + 'static,
 ) -> super::Res<Option<i32>> {
+    run_with_env(paths, env, plan, &[], cancel, output, event)
+}
+
+/// `run` with more environment variables (`VSTEST_HOST_DEBUG=1` to debug the tests).
+pub fn run_with_env(
+    paths: &super::paths::WorkspacePaths,
+    env: &super::sdk::DotnetEnv,
+    plan: &RunPlan,
+    extra_env: &[(String, String)],
+    cancel: &super::process::CancelToken,
+    output: impl Fn(String, bool) + Send + Sync + 'static,
+    event: impl Fn(Event) + Send + Sync + 'static,
+) -> super::Res<Option<i32>> {
     use std::sync::{Arc, Mutex};
     let run_dir = paths.cache.join("test-results").join(format!("{}", std::process::id()));
     let _ = std::fs::create_dir_all(&run_dir);
@@ -1172,6 +1185,8 @@ pub fn run(
         }
         _ => super::build::step_process(paths, &super::build::Step { program: command.program.clone(), args: command.args.clone() }, &plan.dir)?,
     };
+    let mut spec = spec;
+    spec.env.extend(extra_env.iter().cloned());
     output(spec.display(), false);
     let collector = Arc::new(Mutex::new(Collector::default()));
     let (sink, line_plan) = (collector.clone(), Arc::new(plan.clone()));

@@ -52,7 +52,10 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Tests unitaires | Fenêtre « Tests » comme Rider : tests de chaque projet trouvés dans le code (xUnit, NUnit, MSTest, `#[test]` Rust, `TestX` Go, Vitest, Jest), arbre projet › espace de noms / module / fichier › classe / `describe` › test, lancer tout, une sélection, un projet ou les échecs, résultats en direct, durées, message, pile d'appels cliquable, sortie, cas des tests paramétrés ; icônes ▶ dans la gouttière de l'éditeur |
 | Sécurité (CVE) | Onglet « CVE » : paquets NuGet (project.assets.json, transitifs compris), crates (Cargo.lock), modules Go et npm (package-lock.json) vérifiés dans la base OSV (CVE, GitHub Advisories, RustSec, Go), sévérité et score CVSS, version corrigée et commande de mise à jour ; dans le code, règles (secrets, TLS désactivé, désérialisation dangereuse, SQL concaténé, commandes shell, XSS, hachages faibles…) et revue par l'IA des fichiers les plus sensibles |
 | Chat IA | Panneau à droite comme le chat de VS Code (`Ctrl+Alt+I`, bouton du robot de la barre de droite) : réponses en direct en Markdown, blocs de code à copier ou insérer au curseur, commandes `/explain`, `/fix`, `/tests`, `/doc`, `/optimize`, `/new`, `/help`, contexte du fichier actif ou de la sélection (désactivable), références `#file:`, `#selection`, `#editor`, `#problems`, `#solution` avec complétion, trombone pour ajouter du contexte, choix du modèle, de la taille du contexte (Auto, 4K à 128K) et du niveau de réflexion (Off, Low, Medium, High : `reasoning_effort`, `enable_thinking` pour llama.cpp), aussi dans Réglages > AI, modifier et renvoyer une question, régénérer, historique des conversations par solution ; menu « AI chat » du clic droit dans l'éditeur. Fournisseur OpenAI, compatible (Ollama, LM Studio…) ou modèle local (llama.cpp) : la carte NVIDIA est détectée (nvidia-smi : nom, mémoire vidéo, version CUDA), le runtime CUDA (Windows) ou Vulkan (Linux) est téléchargé et le modèle tourne entièrement sur la carte ; catalogue Qwen2.5-Coder 0.5B à 32B et Qwen3-Coder 30B-A3B, le meilleur pour la mémoire de la carte (ou du PC) étant recommandé |
-| Débogage | Points d'arrêt, pas à pas (over / into / out), pile d'appels, variables — protocole DAP avec `netcoredbg` |
+| Débogage | Protocole DAP : `netcoredbg` pour .NET, `debugpy` pour Python, Delve (`dlv dap`) pour Go, `lldb-dap` (ou `gdb -i dap` ≥ 14) pour Rust, C et C++ — l'adaptateur manquant est signalé avec ce qu'il faut installer, et debugpy (dans l'environnement virtuel du projet) ou Delve (`go install` dans `workspace/tools/go-bin`) s'installent d'un clic ; pas à pas (over / into / out, sur le thread choisi), pause, threads, pile d'appels, variables dépliables et modifiables (double clic ou F2) |
+| Points d'arrêt | Comme Rider : clic dans la marge, clic droit pour la fenêtre du point d'arrêt (activé, condition, nombre de passages, message de journal avec `{expression}`, « Suspend » décoché = logpoint qui ne s'arrête pas) ; pictos distincts (conditionnel, logpoint, désactivé, non vérifié avec le message de l'adaptateur en info-bulle) ; liste de tous les points d'arrêt de la solution dans la fenêtre Debug (activer, aller à la ligne, supprimer, tout supprimer) ; points d'arrêt sur exceptions selon les filtres de l'adaptateur (`all`, `user-unhandled` pour netcoredbg), avec l'exception (type, message) dans un bandeau et au bout de la ligne ; enregistrés avec la solution ; les journaux que l'adaptateur ne sait pas faire sont écrits par l'IDE |
+| Valeurs | Espions (ajout, modification, suppression, enregistrés par solution, réévalués à chaque arrêt et changement de frame), champ « Evaluate expression » avec historique (Rider `Alt+F8`, Visual Studio `Shift+F9`), « Add to watches » depuis l'éditeur et les variables ; à l'arrêt, valeur au survol d'un nom ou d'une sélection (ou via la documentation rapide) avec ses enfants, et valeurs des variables locales en gris au bout des lignes de la frame (désactivable) |
+| Exécution | « Run to cursor » (Rider `Alt+F9`, VS / VS Code `Ctrl+F10`) par un point d'arrêt temporaire ; « Set next statement » quand l'adaptateur le permet (`gotoTargets`, pas netcoredbg) ; déboguer un test .NET (fenêtre Tests et icône de test de la marge : `dotnet test` avec `VSTEST_HOST_DEBUG=1`, puis attachement à l'hôte de test) ; « Attach to process… » (liste des processus, .NET d'abord, filtre) ; « Run with hot reload » : `dotnet watch run` avec le profil et les arguments de la configuration, dans la console Run, avec « Restart » (Ctrl+R envoyé à dotnet watch) |
 | Ressources | Détecte ce qui manque à la solution (SDK, runtime, workload MAUI, serveur de langage) et propose de le télécharger dans `workspace/` |
 | SDK | Réglages > SDK : un onglet par langage (.NET, C/C++, Rust, Go, JavaScript) avec les outils trouvés, les téléchargements (rustup, Go, Node.js LTS, CMake, LLVM-MinGW) et le serveur de langage |
 | Nouveaux projets | Console, bibliothèques, Web API, MVC, Razor Pages, gRPC, Blazor, MAUI, tests — net8.0 à net11.0 |
@@ -155,7 +158,11 @@ src/core/      indépendant de l'interface
   net.rs       réglages réseau : certificats, proxy
   textrender.rs rendu du texte (hinting, contraste, lissage de Windows)
   lsp.rs       client du serveur de langage
-  dap.rs       client du débogueur
+  dap.rs       client du débogueur (DAP par stdio ou TCP)
+  debugadapter.rs adaptateurs de débogage par langage : où les trouver, arguments de launch / attach, installation
+  breakpoints.rs points d'arrêt (condition, passages, logpoints), espions et filtres d'exception enregistrés par solution
+  processes.rs processus locaux (attacher le débogueur) et PID de l'hôte de test .NET
+  hotreload.rs « Run with hot reload » : dotnet watch dans un pseudo-terminal
   update.rs    mise à jour automatique
   gitbridge.rs Git côté IDE : dépôt de la solution, état pour l'interface, diffs colorés, lignes modifiées, identité, push et force-with-lease (sur le moteur de src/git)
 src/git/       moteur Git de FalconGit, copié tel quel (voir « Moteur Git partagé avec FalconGit »)
@@ -172,8 +179,11 @@ assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécut
   demandent le serveur de langage (qui tourne sur le runtime .NET 10).
 - Les fichiers `.razor` / `.cshtml` s'ouvrent comme du texte (pas encore de coloration ni
   d'intelligence Razor).
-- Débogage : variables et pile d'appels en lecture ; pas encore d'espions ni de points
-  d'arrêt conditionnels.
+- Débogage : le hot reload pendant une session de débogage (Edit and Continue) n'existe pas
+  avec netcoredbg (« Run with hot reload » lance sans débogueur) ; netcoredbg ne permet pas
+  « Set next statement » ; les points d'arrêt ne suivent pas encore les lignes insérées ou
+  supprimées pendant l'édition ; pas de points d'arrêt sur fonction ni sur donnée ; JavaScript
+  / TypeScript se lancent sans débogueur.
 - Git : dans FalconGit mais pas repris ici — pull requests / issues / Jira / Trello, serveur MCP,
   Git Flow, LFS, gestion des sous-modules et des worktrees, rebase interactif, avatars, plusieurs
   dépôts à la fois, undo / redo des opérations, signature des commits.

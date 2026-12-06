@@ -34,6 +34,7 @@ pub enum Command {
     StepOver,
     StepInto,
     StepOut,
+    Evaluate,
     ToggleChat,
     ToggleTerminal,
     /// The Git window, its commit message focused.
@@ -62,17 +63,18 @@ pub enum Command {
     Rename,
     ToggleBreakpoint,
     ToggleBookmark,
+    RunToCursor,
     ShowActions,
 }
 
 impl Command {
-    pub const ALL: [Command; 54] = [
+    pub const ALL: [Command; 56] = [
         Command::Save, Command::SaveAll, Command::SearchEverywhere, Command::RecentFiles, Command::FindInFiles, Command::ReplaceInFiles, Command::GoToLine, Command::Build, Command::Run,
         Command::Stop, Command::CloseTab, Command::NextTab, Command::PreviousTab, Command::NavigateBack, Command::NavigateForward, Command::NextBookmark, Command::PreviousBookmark, Command::ShowBookmarks, Command::NewProject, Command::OpenFolder, Command::Settings,
-        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::Undo, Command::Redo, Command::SelectAll, Command::ExtendSelection, Command::ShrinkSelection, Command::DuplicateLine,
+        Command::ToggleExplorer, Command::ToggleToolWindows, Command::Debug, Command::StepOver, Command::StepInto, Command::StepOut, Command::Evaluate, Command::ToggleChat, Command::ToggleTerminal, Command::GitCommit, Command::Undo, Command::Redo, Command::SelectAll, Command::ExtendSelection, Command::ShrinkSelection, Command::DuplicateLine,
         Command::DeleteLine, Command::ToggleComment, Command::MoveLineUp, Command::MoveLineDown, Command::Find, Command::Replace, Command::FindNext,
         Command::FindPrevious, Command::Complete, Command::ParameterInfo, Command::QuickDocumentation, Command::Format, Command::GoToDefinition, Command::FindUsages,
-        Command::Rename, Command::ToggleBreakpoint, Command::ToggleBookmark, Command::ShowActions,
+        Command::Rename, Command::ToggleBreakpoint, Command::RunToCursor, Command::ToggleBookmark, Command::ShowActions,
     ];
 
     /// Editor commands only fire while the code editor has keyboard focus, so that text
@@ -97,6 +99,7 @@ impl Command {
             Command::StepOver => ARROW_FORWARD,
             Command::StepInto => ARROW_DOWNWARD,
             Command::StepOut => ARROW_UPWARD,
+            Command::Evaluate => FUNCTION,
             Command::Stop => STOP,
             Command::CloseTab => TAB_CLOSE,
             Command::NextTab => KEYBOARD_ARROW_RIGHT,
@@ -137,6 +140,7 @@ impl Command {
             Command::FindUsages => MANAGE_SEARCH,
             Command::Rename => EDIT_NOTE,
             Command::ToggleBreakpoint => FIBER_MANUAL_RECORD,
+            Command::RunToCursor => REDO,
             Command::ShowActions => LIGHTBULB,
         }
     }
@@ -157,6 +161,8 @@ impl Command {
             Command::StepInto => "Step into",
             Command::StepOut => "Step out",
             Command::ToggleBreakpoint => "Toggle breakpoint",
+            Command::Evaluate => "Evaluate expression",
+            Command::RunToCursor => "Run to cursor",
             Command::Stop => "Stop",
             Command::CloseTab => "Close tab",
             Command::NextTab => "Next tab",
@@ -240,6 +246,7 @@ impl Preset {
                 ("Ctrl+S", Save), ("Ctrl+K S", SaveAll), ("Ctrl+P", SearchEverywhere), ("Ctrl+T", SearchEverywhere), ("Ctrl+E", RecentFiles),
                 ("Ctrl+Shift+F", FindInFiles), ("Ctrl+Shift+H", ReplaceInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F5", Debug), ("Ctrl+F5", Run),
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
+                ("Ctrl+F10", RunToCursor), ("Ctrl+Shift+Y", Evaluate),
                 ("Shift+F5", Stop), ("Ctrl+W", CloseTab), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+PageDown", NextTab),
                 ("Ctrl+Shift+Tab", PreviousTab), ("Ctrl+PageUp", PreviousTab), ("Alt+Left", NavigateBack), ("Alt+Right", NavigateForward),
                 ("Ctrl+Shift+N", NewProject), ("Ctrl+K Ctrl+O", OpenFolder),
@@ -255,6 +262,7 @@ impl Preset {
                 ("Ctrl+S", Save), ("Ctrl+Shift+S", SaveAll), ("Ctrl+T", SearchEverywhere), ("Ctrl+,", SearchEverywhere), ("Ctrl+E", RecentFiles),
                 ("Ctrl+Shift+F", FindInFiles), ("Ctrl+Shift+H", ReplaceInFiles), ("Ctrl+G", GoToLine), ("Ctrl+Shift+B", Build), ("F6", Build), ("F5", Debug), ("Ctrl+F5", Run),
                 ("F10", StepOver), ("F11", StepInto), ("Shift+F11", StepOut), ("F9", ToggleBreakpoint),
+                ("Ctrl+F10", RunToCursor), ("Shift+F9", Evaluate),
                 ("Shift+F5", Stop), ("Ctrl+F4", CloseTab), ("Ctrl+Tab", NextTab), ("Ctrl+Shift+Tab", PreviousTab),
                 ("Ctrl+-", NavigateBack), ("Ctrl+Shift+-", NavigateForward), ("Ctrl+Shift+N", NewProject), ("Ctrl+Shift+Alt+O", OpenFolder), ("Ctrl+Alt+S", Settings), ("Ctrl+Alt+L", ToggleExplorer),
                 ("Ctrl+Alt+O", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Ctrl+`", ToggleTerminal), ("Ctrl+0 Ctrl+G", GitCommit),
@@ -271,7 +279,7 @@ impl Preset {
                 ("Ctrl+Shift+N", SearchEverywhere), ("Ctrl+T", SearchEverywhere), ("Ctrl+E", RecentFiles), ("Ctrl+Shift+F", FindInFiles), ("Ctrl+Shift+R", ReplaceInFiles), ("Ctrl+G", GoToLine),
                 ("Ctrl+F9", Build), ("Ctrl+Shift+B", Build), ("Shift+F10", Run), ("Ctrl+F5", Run), ("Shift+F9", Debug), ("F9", Debug),
                 ("F8", StepOver), ("F10", StepOver), ("F7", StepInto), ("Shift+F8", StepOut),
-                ("Ctrl+F8", ToggleBreakpoint), ("Ctrl+F2", Stop), ("Shift+F5", Stop),
+                ("Ctrl+F8", ToggleBreakpoint), ("Alt+F9", RunToCursor), ("Alt+F8", Evaluate), ("Ctrl+F2", Stop), ("Shift+F5", Stop),
                 ("Ctrl+F4", CloseTab), ("Alt+Right", NextTab), ("Alt+Left", PreviousTab), ("Ctrl+-", NavigateBack), ("Ctrl+Alt+Left", NavigateBack),
                 ("Ctrl+Shift+-", NavigateForward), ("Ctrl+Alt+Right", NavigateForward), ("Ctrl+Alt+Insert", NewProject),
                 ("Ctrl+Alt+S", Settings), ("Alt+1", ToggleExplorer), ("Alt+4", ToggleToolWindows), ("Alt+6", ToggleToolWindows), ("Ctrl+Alt+I", ToggleChat), ("Alt+F12", ToggleTerminal), ("Ctrl+K", GitCommit), ("Alt+0", GitCommit),
@@ -624,6 +632,10 @@ mod tests {
         assert_eq!(rider.shortcut(Command::Replace), Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::R)));
         assert_eq!((rider.label(Command::NavigateBack), vs.label(Command::NavigateForward), code.label(Command::NavigateBack)), ("Ctrl+-".to_string(), "Ctrl+Shift+-".to_string(), "Alt+Left".to_string()));
         assert_eq!((rider.label(Command::ToggleBookmark), rider.label(Command::ShowBookmarks), vs.label(Command::ToggleBookmark)), ("F11".to_string(), "Shift+F11".to_string(), "Ctrl+K Ctrl+K".to_string()));
+        // Debugger: evaluate (Rider Alt+F8, Visual Studio's QuickWatch Shift+F9), run to cursor.
+        assert_eq!((rider.label(Command::Evaluate), vs.label(Command::Evaluate)), ("Alt+F8".to_string(), "Shift+F9".to_string()));
+        assert_eq!((rider.label(Command::RunToCursor), vs.label(Command::RunToCursor), code.label(Command::RunToCursor)), ("Alt+F9".to_string(), "Ctrl+F10".to_string(), "Ctrl+F10".to_string()));
+        assert!(!Command::Evaluate.is_editor() && Command::RunToCursor.is_editor());
         // The AI chat opens with VS Code's shortcut in every preset, even from the editor.
         for mut keymap in [Keymap::new(Preset::VsCode), Keymap::new(Preset::VisualStudio), Keymap::new(Preset::Rider)] {
             assert_eq!(keymap.label(Command::ToggleChat), "Ctrl+Alt+I");

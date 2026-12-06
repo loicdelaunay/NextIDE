@@ -21,7 +21,7 @@ use crate::core::templates::{self, NewProject};
 use crate::core::toolchain::{self, ServerKind, Toolchain};
 use crate::core::update::{self, Release};
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -74,6 +74,8 @@ pub enum Msg {
     HttpDone(u64, Result<crate::core::httpfile::HttpResponse, String>),
     /// The project was built for debugging: the program and how to launch it.
     DebugReady(Result<(PathBuf, crate::core::runconfig::Launch), String>),
+    /// The debugger's background work (adapter found, processes listed, test host waiting…).
+    Debug(super::debug::DebugMsg),
     UpdateChecked { result: Result<Option<Release>, String>, manual: bool },
     UpdateProgress(InstallProgress),
     UpdateInstalled(Result<(), String>),
@@ -450,8 +452,9 @@ pub struct App {
     /// Fonts installed on the machine (scanned on demand for the appearance settings).
     pub(super) system_fonts: Option<Vec<crate::core::fonts::SystemFont>>,
     pub(super) fonts_scanning: bool,
-    pub(super) breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
+    pub(super) breakpoints: crate::core::breakpoints::Breakpoints,
     pub(super) debug: Option<DebugSession>,
+    pub(super) debugger: super::debug::Debugger,
     pub(super) update: UpdateState,
 
     pub(super) startup: Startup,
@@ -610,8 +613,9 @@ impl App {
             fonts_scanning: false,
             settings_tab: super::dialogs::SettingsTab::Appearance,
             keymap: Keymap::new(Preset::from_id(&startup.keymap.clone().unwrap_or_else(|| db.setting_or(keys::KEYMAP, "vscode")))),
-            breakpoints: BTreeMap::new(),
+            breakpoints: Default::default(),
             debug: None,
+            debugger: Default::default(),
             update: UpdateState::Idle,
             started_at: None,
             screenshot_requested: false,
@@ -774,6 +778,15 @@ impl App {
             Command::StepOver => self.debug_step(Step::Over),
             Command::StepInto => self.debug_step(Step::Into),
             Command::StepOut => self.debug_step(Step::Out),
+            Command::Evaluate => {
+                let expression = self.docs.get(self.active).filter(|d| !d.sel.is_empty()).map(|d| d.buffer.slice(d.sel.range())).filter(|t| !t.contains('\n')).unwrap_or_default();
+                self.evaluate_expression(expression);
+            }
+            Command::RunToCursor => {
+                if let Some((path, line)) = self.docs.get(self.active).map(|d| (d.path.clone(), d.caret_line_col().0 + 1)) {
+                    self.run_to_cursor(&path, line);
+                }
+            }
             Command::Stop => self.stop(),
             Command::CloseTab => {
                 if !self.docs.is_empty() {
@@ -866,6 +879,7 @@ impl App {
         self.show_tool(Tool::Explorer);
         self.solution = Some(solution.clone());
         self.load_run_configs();
+        self.load_debug_state();
 
         // Restore the tabs that were open last time.
         let tabs = self.db.load_tabs(&solution.path.to_string_lossy());
@@ -1077,7 +1091,7 @@ impl App {
         }
         match Doc::open(path) {
             Ok(mut doc) => {
-                doc.breakpoints = self.breakpoints.get(path).cloned().unwrap_or_default();
+                super::debug_breakpoints::apply_marks(&self.breakpoints, &mut doc);
                 doc.bookmarks = self.bookmarks_of(path);
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
@@ -1414,6 +1428,7 @@ impl App {
                         self.toggle_breakpoint(&path, line);
                     }
                 }
+                EditorAction::Debug(request) => self.debug_request(index, request),
                 EditorAction::Rename { at } => {
                     if let Some(doc) = self.docs.get(index) {
                         let word = doc.buffer.word_range(at);
@@ -2881,6 +2896,7 @@ impl App {
                     Ok((program, launch)) => self.launch_debugger(program, launch),
                     Err(error) => self.error(error),
                 },
+                Msg::Debug(msg) => self.on_debug_msg(msg),
                 Msg::UpdateChecked { result, manual } => {
                     self.update = UpdateState::Idle;
                     match result {

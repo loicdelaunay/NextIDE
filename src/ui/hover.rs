@@ -15,6 +15,10 @@ impl App {
     /// The pointer rests on the word at `at` of document `index`, or quick documentation was
     /// asked at the caret (`pinned`).
     pub(super) fn hover_at(&mut self, index: usize, at: usize, pinned: bool) {
+        // Paused in the debugger: the value of what is under the pointer (or the caret).
+        if self.debug_hover(index, at, pinned) {
+            return;
+        }
         let explainable = self.ai_config().is_some();
         let Some(doc) = self.docs.get_mut(index) else { return };
         let mut word_range = doc.buffer.word_range(at);

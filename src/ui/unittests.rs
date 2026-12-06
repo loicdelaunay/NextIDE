@@ -566,6 +566,10 @@ impl App {
                         if widgets::menu_item(ui, &th, icons::PLAY_ARROW, "Run", "", !running) {
                             action = Some(TreeAction::Run(row.ids.clone()));
                         }
+                        let dotnet = self.tests.cases.iter().any(|c| c.framework == unittest::Framework::DotNet && row.ids.contains(&c.id));
+                        if widgets::menu_item(ui, &th, icons::BUG_REPORT, "Debug", "", !running && dotnet && self.debug.is_none()) {
+                            action = Some(TreeAction::Debug(row.ids.clone()));
+                        }
                         if let Some(index) = row.case {
                             if widgets::menu_item(ui, &th, icons::OPEN_IN_NEW, "Go to the test", "", true) {
                                 action = Some(TreeAction::Open(index));
@@ -595,6 +599,7 @@ impl App {
                 }
             }
             Some(TreeAction::Run(ids)) => self.run_tests(ids),
+            Some(TreeAction::Debug(ids)) => self.debug_tests(ids),
             None => {}
         }
 
@@ -771,6 +776,7 @@ enum TreeAction {
     Select(String, bool),
     Open(usize),
     Run(Vec<String>),
+    Debug(Vec<String>),
 }
 
 fn sum_durations(results: &HashMap<String, TestResult>, ids: &[String]) -> Option<f64> {

@@ -369,6 +369,10 @@ pub mod keys {
     pub const RECENT_FILES_PREFIX: &str = "recent.files:";
     /// The bookmarks of a solution (JSON, `core::bookmarks`), by its path.
     pub const BOOKMARKS_PREFIX: &str = "bookmarks:";
+    /// Breakpoints, watches and exception filters of a solution (JSON), by its path.
+    pub const DEBUG_STATE_PREFIX: &str = "debug.state:";
+    /// Values of the locals shown after the lines while debugging (Rider's inline values).
+    pub const DEBUG_INLINE_VALUES: &str = "debug.inlineValues";
     pub const UI_FONT: &str = "ui.font";
     pub const EDITOR_FONT: &str = "editor.font";
     pub const TEXT_RENDERING: &str = "text.rendering";

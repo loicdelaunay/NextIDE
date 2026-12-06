@@ -135,6 +135,8 @@ pub enum EditorAction {
     Format,
     /// 1-based line whose breakpoint is toggled.
     ToggleBreakpoint { line: usize },
+    /// Breakpoint popup, run to cursor, watches, evaluate, debug a test.
+    Debug(super::debug_editor::DebugRequest),
     /// From the hover card: open a declaration (1-based line).
     OpenLocation { path: PathBuf, line: usize },
     /// From the hover card: ask the AI provider to explain the hovered word.
@@ -383,6 +385,9 @@ pub struct Doc {
     /// 0-based lines with a bookmark (they follow the edits).
     pub bookmarks: BTreeSet<usize>,
     pub execution_line: Option<usize>,
+    /// How each breakpoint is drawn, and the debugger's values shown after lines.
+    pub breakpoint_marks: std::collections::BTreeMap<usize, super::debug_editor::Mark>,
+    pub inline_values: Vec<super::debug_editor::InlineValue>,
     /// Tests and test classes of the file, with their last result (run icons in the gutter).
     pub test_marks: Vec<super::unittests::TestMark>,
     /// The requests of an .http file or the rpcs of a .proto file (run icons in the gutter),
@@ -512,6 +517,8 @@ impl Doc {
             breakpoints: BTreeSet::new(),
             bookmarks: BTreeSet::new(),
             execution_line: None,
+            breakpoint_marks: Default::default(),
+            inline_values: Vec::new(),
             test_marks: Vec::new(),
             run_marks: (u64::MAX, Arc::new(Vec::new())),
             lenses: Arc::new(Vec::new()),
@@ -1888,7 +1895,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             (line_count as f32 * row_height + lens_lines.len() as f32 * lens_height + viewport.height() * 0.5).max(viewport.height()),
         );
         let (rect, _) = ui.allocate_exact_size(content, Sense::hover());
-        let response = ui.interact(rect, editor_id, Sense::click_and_drag());
+        let mut response = ui.interact(rect, editor_id, Sense::click_and_drag());
         let m = Metrics { font: font.clone(), row_height, gutter, origin: rect.min, lens_lines, lens_height };
         let clip = ui.clip_rect();
         let painter = ui.painter().clone();
@@ -1994,6 +2001,11 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             doc.caret_moved_at = now;
         }
 
+        // Right click on the breakpoint column: the breakpoint popup, not the editor's menu.
+        if let Some(pos) = response.interact_pointer_pos().filter(|p| response.secondary_clicked() && p.x < clip.left() + gutter - 8.0) {
+            actions.push(EditorAction::Debug(super::debug_editor::DebugRequest::BreakpointMenu { line: doc.buffer.line_col(hit(doc, pos)).0 + 1, pos }));
+            response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::LONG_TOUCHED);
+        }
         // Right click: put the caret under the pointer (unless it is inside the selection), then
         // show the editor's context menu.
         if response.secondary_clicked() {
@@ -2094,6 +2106,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if widgets::menu_item(ui, th, icons::FIBER_MANUAL_RECORD, "Toggle breakpoint", "", true) {
                 actions.push(EditorAction::ToggleBreakpoint { line: doc.caret_line_col().0 + 1 });
             }
+            super::debug_editor::context_menu(ui, th, doc, &mut actions);
             if widgets::menu_item(ui, th, Command::ToggleBookmark.icon(), "Toggle bookmark", "", doc.media.is_none()) {
                 doc.command(Command::ToggleBookmark);
             }
@@ -2416,6 +2429,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 let x = x0 + column_x(&galley, to_display(caret_column.min(line_len), &hints));
                 caret_rect = Some(Rect::from_min_size(pos2(x - 1.0, top + 1.0), vec2(2.0, row_height - 2.0)));
             }
+            if !doc.inline_values.is_empty() {
+                super::debug_editor::paint_inline_values(&painter, th, &font, pos2(x0 + galley.size().x, top), row_height, line + 1, &doc.inline_values);
+            }
         }
 
         // Remaining lines of a multi-line ghost suggestion.
@@ -2499,7 +2515,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let line_end = line_start + doc.buffer.line_len(line);
             let marker = pos2(gutter_rect.left() + 10.0, top + row_height / 2.0);
             if doc.breakpoints.contains(&(line + 1)) {
-                painter.circle_filled(marker, 5.5, c.error);
+                super::debug_editor::paint_breakpoint(&painter, marker, th, doc.breakpoint_marks.get(&(line + 1)));
             } else if let Some(worst) = doc.diagnostics.iter().filter(|d| d.range.start <= line_end && d.range.end >= line_start).map(|d| d.severity).min() {
                 // A thin bar, so problems are not mistaken for breakpoints.
                 painter.rect_filled(Rect::from_min_size(pos2(gutter_rect.left() + 1.0, top + 2.0), vec2(3.0, row_height - 4.0)), 1.5, th.severity(worst));
@@ -2558,6 +2574,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 let marker = pos2(gutter_rect.left() + 10.0, m.line_top(line) + row_height / 2.0);
                 if doc.breakpoints.contains(&(line + 1)) {
                     painter.circle_stroke(marker, 7.5, Stroke::new(1.5, Theme::alpha(c.error, 0.55)));
+                    if let Some(mark) = doc.breakpoint_marks.get(&(line + 1)).filter(|m| !m.tooltip.is_empty()) {
+                        response.clone().on_hover_text_at_pointer(&mark.tooltip);
+                    }
                 } else {
                     painter.circle_filled(marker, 5.5, Theme::alpha(c.error, 0.35));
                 }
@@ -2584,6 +2603,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                     crate::core::unittest::Outcome::NotRun => format!("Run '{}'", mark.title),
                     outcome => format!("Run '{}'  ·  last result: {}", mark.title, outcome.label().to_lowercase()),
                 };
+                super::debug_editor::test_mark_menu(&hit, th, &mark.ids, doc.is_csharp(), &mut actions);
                 if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                     run = Some(mark.ids.clone());
                 }
