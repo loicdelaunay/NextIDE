@@ -209,6 +209,7 @@ impl App {
         self.bookmarks_popup(ui, &th);
         self.show_dialog(ui);
         self.git_dialog_ui(ui);
+        self.http_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
         self.analysis_ui(ui, &th);
         self.debug_overlays(ui, &th);
@@ -789,6 +790,7 @@ impl App {
             }
             ui.add_space(8.0);
             self.git_status_item(ui, th);
+            self.tools_status_items(ui, th);
 
             // What is happening in the background.
             let activity = if self.build_cancel.is_some() {
@@ -1325,6 +1327,7 @@ impl App {
                 }
                 if http_file {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.http_editor_bar(ui, th, &doc_path);
                         if widgets::chip(ui, th, Some(icons::SEND), "Send", false).on_hover_text("Send the request under the caret (Ctrl+Enter)").clicked() {
                             send = true;
                         }
@@ -2049,9 +2052,12 @@ impl App {
                 "usages" => Tool::Usages,
                 "tools" => Tool::Tools,
                 "tests" => Tool::Tests,
+                "coverage" => Tool::Coverage,
+                "profiler" => Tool::Profiler,
                 "cve" | "security" => Tool::Security,
                 "database" | "db" => Tool::Database,
                 "http" | "rest" => Tool::Http,
+                "endpoints" => Tool::Endpoints,
                 "terminal" => Tool::Terminal,
                 "todo" => Tool::Todo,
                 "hierarchy" => Tool::Hierarchy,

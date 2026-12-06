@@ -901,13 +901,15 @@ impl Doc {
 
     /// The run icons of an .http file's requests or a .proto file's rpcs.
     pub fn run_marks(&mut self) -> Arc<Vec<RunMark>> {
-        if !matches!(self.language, Language::Http | Language::Proto) {
+        if !matches!(self.language, Language::Http | Language::Proto | Language::CSharp) {
             return Arc::new(Vec::new());
         }
         if self.run_marks.0 != self.buffer.version {
             let text = self.buffer.text();
             let marks: Vec<RunMark> = if self.language == Language::Http {
                 crate::core::httpfile::parse(&text).requests.iter().map(|r| RunMark { line: r.line, title: r.title(), rpc: false }).collect()
+            } else if self.language == Language::CSharp {
+                super::endpoints::run_marks(&text, &self.path)
             } else {
                 crate::core::proto::outline(&text).methods.iter().map(|(service, method, _, line)| RunMark { line: *line, title: format!("{service}.{method}"), rpc: true }).collect()
             };
@@ -2833,6 +2835,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 }
             }
         }
+        super::coverage::paint_gutter(ui, &painter, th, doc, gutter_rect, first, last, &|line| (!m.rows.is_hidden(line)).then(|| (m.line_top(line), m.line_height(line))));
         // Breakpoint column under the pointer, as in Rider: a hand cursor and a ghost breakpoint
         // on the line a click would set it on (a stronger ring when the click would remove one).
         if let Some(pos) = response.hover_pos().filter(|p| gutter_rect.contains(*p) && !response.dragged() && !in_lens(doc, *p)) {
@@ -2895,7 +2898,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 let (glyph, color, tip) = if mark.rpc {
                     (icons::API, c.primary, format!("New gRPC request for {}", mark.title))
                 } else {
-                    (icons::PLAY_ARROW, c.success, format!("Send '{}' (Ctrl+Enter)", mark.title))
+                    (icons::PLAY_ARROW, c.success, format!("Send '{}'{}", mark.title, if doc.language == Language::Http { " (Ctrl+Enter)" } else { "" }))
                 };
                 painter.text(center, Align2::CENTER_CENTER, glyph, widgets::icon_font(16.0), color);
                 if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {

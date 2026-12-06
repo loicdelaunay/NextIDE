@@ -35,7 +35,80 @@ pub struct TestsState {
     /// Source locations found in the lines of stack traces and output (computed once).
     links: std::cell::RefCell<HashMap<String, Option<(PathBuf, usize)>>>,
     files: std::cell::OnceCell<Vec<PathBuf>>,
+    /// The kind of the current (or last) run, and the tests it runs.
+    pub mode: RunMode,
+    run_ids: Vec<String>,
+    /// "Run tests on save" and the result of the last continuous run.
+    pub continuous: Continuous,
+    continuous_loaded: bool,
+    pub continuous_status: Option<ContinuousStatus>,
+    /// A save asked for a continuous run: when (UI time) and which projects.
+    continuous_due: Option<(f64, Vec<PathBuf>)>,
+    /// How the tree is grouped.
+    pub group: Grouping,
 }
+
+/// What a run is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunMode {
+    #[default]
+    Normal,
+    /// With code coverage (Coverage window, gutter).
+    Coverage,
+    /// Started by a save: quiet, cancelled by the next save.
+    Continuous,
+}
+
+/// "Run tests on save".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Continuous {
+    #[default]
+    Off,
+    /// The test projects of the saved file's project and of the projects that reference it.
+    Affected,
+    All,
+}
+
+impl Continuous {
+    fn key(self) -> &'static str {
+        match self {
+            Continuous::Off => "off",
+            Continuous::Affected => "affected",
+            Continuous::All => "all",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Continuous::Off => "Off",
+            Continuous::Affected => "Affected projects",
+            Continuous::All => "All tests",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContinuousStatus {
+    pub passed: usize,
+    pub failed: usize,
+    pub error: Option<String>,
+    pub cancelled: bool,
+}
+
+/// How the tests tree is grouped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Grouping {
+    /// Project › namespace › class (Rider's default).
+    #[default]
+    Project,
+    /// Failed, passed, skipped, not run.
+    Outcome,
+    /// Slowest first, in duration bands.
+    Duration,
+}
+
+/// Settings key: "Run tests on save" (off, affected, all).
+pub const KEY_CONTINUOUS: &str = "tests.continuous";
 
 #[derive(Debug, Clone, Default)]
 pub struct Summary {
@@ -188,15 +261,25 @@ impl App {
 
     /// Runs the given tests (empty: every test of the solution), project after project.
     pub(super) fn run_tests(&mut self, ids: Vec<String>) {
+        self.run_tests_in(ids, RunMode::Normal, None);
+    }
+
+    /// `run_tests` with coverage, or as a continuous run (after a save: it does not take the
+    /// focus and only runs `projects` when given).
+    pub(super) fn run_tests_in(&mut self, ids: Vec<String>, mode: RunMode, projects: Option<Vec<PathBuf>>) {
         if self.tests.running.is_some() {
-            self.toast("Tests are already running.", None);
+            if mode != RunMode::Continuous {
+                self.toast("Tests are already running.", None);
+            }
             return;
         }
         let Some(solution) = self.solution.clone() else { return };
-        self.save_all();
+        if mode != RunMode::Continuous {
+            self.save_all();
+        }
         let wanted: HashSet<&String> = ids.iter().collect();
         let mut plans: Vec<RunPlan> = Vec::new();
-        for project in solution.projects.iter() {
+        for project in solution.projects.iter().filter(|p| projects.as_ref().is_none_or(|list| list.contains(&p.path))) {
             let Some(framework) = unittest::framework(project) else { continue };
             let known: Vec<TestCase> = self.tests.cases.iter().filter(|c| c.project == project.path).cloned().collect();
             let selected: Vec<TestCase> = known.iter().filter(|c| wanted.contains(&c.id)).cloned().collect();
@@ -210,14 +293,18 @@ impl App {
             plans.push(RunPlan { project: project.path.clone(), framework, dir: project.dir().to_path_buf(), tests: if all { vec![] } else { selected }, known, configuration: self.configuration.clone() });
         }
         if plans.is_empty() {
-            self.toast("No tests to run.", None);
+            if mode != RunMode::Continuous {
+                self.toast("No tests to run.", None);
+            }
             return;
         }
         // Everything that will run shows as running.
         self.tests.pending.clear();
+        self.tests.run_ids.clear();
         for plan in &plans {
             let targets: Vec<&TestCase> = if plan.tests.is_empty() { plan.known.iter().collect() } else { plan.tests.iter().collect() };
             for case in targets {
+                self.tests.run_ids.push(case.id.clone());
                 self.tests.pending.insert(case.id.clone());
                 self.tests.results.insert(case.id.clone(), TestResult::new(Outcome::Running));
             }
@@ -229,35 +316,53 @@ impl App {
         self.tests.links.borrow_mut().clear();
         self.tests.files = Default::default();
         self.tests.started = self.ctx.input(|i| i.time);
-        self.show_tool(Tool::Tests);
+        self.tests.mode = mode;
+        if mode == RunMode::Continuous {
+            self.tests.continuous_status = None;
+        } else {
+            self.show_tool(Tool::Tests);
+        }
+        if mode == RunMode::Coverage {
+            self.coverage_started();
+        }
         self.refresh_test_marks();
         let (paths, env) = (self.paths.clone(), self.env.clone());
         self.spawn(move |tx, ctx| {
             let mut failure = None;
+            let mut coverage = crate::core::coverage::CoverageReport::default();
+            let mut without_collector: Vec<PathBuf> = Vec::new();
             for plan in plans {
                 if cancel.is_cancelled() {
                     break;
                 }
                 let (out_tx, out_ctx) = (tx.clone(), ctx.clone());
                 let (event_tx, event_ctx) = (tx.clone(), ctx.clone());
-                let result = unittest::run(
-                    &paths,
-                    &env,
-                    &plan,
-                    &cancel,
-                    move |line, is_error| {
-                        let _ = out_tx.send(Msg::TestOutput(line, is_error));
-                        out_ctx.request_repaint();
-                    },
-                    move |event| {
-                        let _ = event_tx.send(Msg::TestEvent(event));
-                        event_ctx.request_repaint();
-                    },
-                );
+                let output = move |line, is_error| {
+                    let _ = out_tx.send(Msg::TestOutput(line, is_error));
+                    out_ctx.request_repaint();
+                };
+                let event = move |event| {
+                    let _ = event_tx.send(Msg::TestEvent(event));
+                    event_ctx.request_repaint();
+                };
+                let result = if mode == RunMode::Coverage && crate::core::coverage::supported(plan.framework) {
+                    crate::core::coverage::run(&paths, &env, &plan, &cancel, output, event).map(|(code, outcome)| {
+                        if outcome.reports == 0 && !cancel.is_cancelled() {
+                            without_collector.push(plan.project.clone());
+                        }
+                        coverage.merge(outcome.report);
+                        code
+                    })
+                } else {
+                    unittest::run(&paths, &env, &plan, &cancel, output, event)
+                };
                 if let Err(error) = result {
                     failure = Some(error);
                     break;
                 }
+            }
+            if mode == RunMode::Coverage {
+                super::httpclient::send(tx, ctx, move |app| app.coverage_finished(coverage, without_collector));
             }
             let _ = tx.send(Msg::TestsFinished { cancelled: cancel.is_cancelled(), error: failure });
         });
@@ -316,7 +421,16 @@ impl App {
                 _ => summary.not_run += 1,
             }
         }
-        if let Some(error) = &error {
+        if self.tests.mode == RunMode::Continuous {
+            // Quiet: a status in the status bar, no dialog, no focus taken.
+            let outcome = |id: &String| self.tests.results.get(id).map(|r| r.outcome);
+            self.tests.continuous_status = Some(ContinuousStatus {
+                passed: self.tests.run_ids.iter().filter(|id| outcome(id) == Some(Outcome::Passed)).count(),
+                failed: self.tests.run_ids.iter().filter(|id| outcome(id) == Some(Outcome::Failed)).count(),
+                error: error.clone(),
+                cancelled,
+            });
+        } else if let Some(error) = &error {
             self.error(error.clone());
         } else if summary.failed > 0 {
             // Rider selects the first failure.
@@ -373,6 +487,10 @@ impl App {
             .filter(|(_, c)| !self.tests.failed_only || outcome(&c.id) == Outcome::Failed)
             .collect();
         let mut rows = Vec::new();
+        if self.tests.group != Grouping::Project {
+            self.flat_group_rows(&mut rows, &visible, &filter, &outcome);
+            return rows;
+        }
         // Projects in the solution's order.
         let mut projects: Vec<PathBuf> = Vec::new();
         for (_, case) in &visible {
@@ -393,6 +511,60 @@ impl App {
             self.group_rows(&mut rows, &key, 1, &in_project, &filter, &outcome);
         }
         rows
+    }
+
+    /// Grouped by outcome (failed first) or by duration (slowest first): one level of groups,
+    /// the tests under them with their class.
+    fn flat_group_rows(&self, rows: &mut Vec<Row>, visible: &[(usize, &TestCase)], filter: &str, outcome: &dyn Fn(&str) -> Outcome) {
+        let results = &self.tests.results;
+        let duration = |id: &str| results.get(id).and_then(|r| r.duration);
+        let group_of = |case: &TestCase| -> (usize, &'static str) {
+            match self.tests.group {
+                Grouping::Outcome => match outcome(&case.id) {
+                    Outcome::Failed => (0, "Failed"),
+                    Outcome::Running => (1, "Running"),
+                    Outcome::Passed => (2, "Passed"),
+                    Outcome::Skipped => (3, "Skipped"),
+                    Outcome::NotRun => (4, "Not run"),
+                },
+                _ => match duration(&case.id) {
+                    Some(d) if d >= 1.0 => (0, "Slow (1 s and more)"),
+                    Some(d) if d >= 0.1 => (1, "Medium (100 ms to 1 s)"),
+                    Some(_) => (2, "Fast (under 100 ms)"),
+                    None => (3, "No duration"),
+                },
+            }
+        };
+        let mut groups: Vec<(usize, &'static str)> = visible.iter().map(|(_, c)| group_of(c)).collect();
+        groups.sort();
+        groups.dedup();
+        for (order, label) in groups {
+            let mut inside: Vec<(usize, &TestCase)> = visible.iter().filter(|(_, c)| group_of(c).0 == order).cloned().collect();
+            if self.tests.group == Grouping::Duration {
+                inside.sort_by(|a, b| duration(&b.1.id).unwrap_or(0.0).total_cmp(&duration(&a.1.id).unwrap_or(0.0)));
+            }
+            let key = format!("g|{label}");
+            let expanded = !self.tests.collapsed.contains(&key) || !filter.is_empty();
+            let ids: Vec<String> = inside.iter().map(|(_, c)| c.id.clone()).collect();
+            rows.push(Row { key: key.clone(), depth: 0, label: format!("{label}  ·  {}", inside.len()), case: None, outcome: combine(ids.iter().map(|id| outcome(id))), duration: sum_durations(results, &ids), ids, expandable: true, expanded });
+            if !expanded {
+                continue;
+            }
+            for (index, case) in inside {
+                let class = case.groups.last().map(|g| format!("  ·  {g}")).unwrap_or_default();
+                rows.push(Row { key: case.id.clone(), depth: 1, label: format!("{}{class}", case.name), case: Some(index), ids: vec![case.id.clone()], outcome: outcome(&case.id), duration: duration(&case.id), expandable: false, expanded: false });
+            }
+        }
+    }
+
+    /// "Export the results": a JUnit XML file of the last results, for CI tools and reports.
+    fn export_test_results(&mut self) {
+        let Some(path) = rfd::FileDialog::new().set_title("Export the test results").set_file_name("test-results.xml").add_filter("JUnit XML", &["xml"]).save_file() else { return };
+        let xml = junit_xml(&self.tests.cases, &self.tests.results);
+        match std::fs::write(&path, xml) {
+            Ok(()) => self.toast(format!("Results written to {}.", path.display()), None),
+            Err(error) => self.error(format!("{} could not be written: {error}", path.display())),
+        }
     }
 
     fn group_rows(&self, rows: &mut Vec<Row>, parent: &str, depth: usize, cases: &[(usize, &TestCase)], filter: &str, outcome: &dyn Fn(&str) -> Outcome) {
@@ -432,6 +604,10 @@ impl App {
 
         // Toolbar.
         let mut run: Option<Vec<String>> = None;
+        let mut run_coverage: Option<Vec<String>> = None;
+        let mut continuous: Option<Continuous> = None;
+        let mut export = false;
+        self.load_continuous();
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -452,6 +628,10 @@ impl App {
                         run = Some(selected_ids.clone());
                     }
                 });
+                let tip = if selected_ids.is_empty() { "Run all tests with coverage" } else { "Run the selection with coverage" };
+                if widgets::icon_button(ui, &th, icons::FACT_CHECK, tip).clicked() {
+                    run_coverage = Some(selected_ids.clone());
+                }
             });
             ui.add_enabled_ui(running, |ui| {
                 if widgets::icon_button_colored(ui, &th, icons::STOP, "Stop", c.error, 30.0).clicked() {
@@ -474,13 +654,47 @@ impl App {
             if widgets::icon_button(ui, &th, icons::UNFOLD_MORE, "Expand all").clicked() {
                 self.tests.collapsed.clear();
             }
+            // Grouping, "Run tests on save", export.
+            let on_save = self.tests.continuous;
+            let response = widgets::chip(ui, &th, Some(icons::SYNC), &format!("On save: {}", if on_save == Continuous::Off { "off" } else if on_save == Continuous::All { "all" } else { "affected" }), on_save != Continuous::Off)
+                .on_hover_text("Run tests on save (continuous testing), group the tree, export the results");
+            egui::Popup::menu(&response).show(|ui| {
+                ui.set_min_width(240.0);
+                widgets::section(ui, &th, "Run tests on save");
+                for mode in [Continuous::Off, Continuous::Affected, Continuous::All] {
+                    if widgets::menu_check(ui, &th, on_save == mode, mode.label()) {
+                        continuous = Some(mode);
+                    }
+                }
+                widgets::section(ui, &th, "Group by");
+                for (group, label) in [(Grouping::Project, "Project and namespace"), (Grouping::Outcome, "Outcome"), (Grouping::Duration, "Duration")] {
+                    if widgets::menu_check(ui, &th, self.tests.group == group, label) {
+                        self.tests.group = group;
+                    }
+                }
+                ui.separator();
+                if widgets::menu_item(ui, &th, icons::FILE_DOWNLOAD, "Export the results (JUnit XML)…", "", !self.tests.results.is_empty()) {
+                    export = true;
+                }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
                 self.tests_summary(ui, &th);
+                ui.add_space(8.0);
+                self.coverage_chip(ui, &th);
             });
         });
         if let Some(ids) = run {
             self.run_tests(ids);
+        }
+        if let Some(ids) = run_coverage {
+            self.run_tests_in(ids, RunMode::Coverage, None);
+        }
+        if let Some(mode) = continuous {
+            self.set_continuous(mode);
+        }
+        if export {
+            self.export_test_results();
         }
         if running {
             let fraction = {
@@ -566,6 +780,9 @@ impl App {
                         if widgets::menu_item(ui, &th, icons::PLAY_ARROW, "Run", "", !running) {
                             action = Some(TreeAction::Run(row.ids.clone()));
                         }
+                        if widgets::menu_item(ui, &th, icons::FACT_CHECK, "Run with coverage", "", !running) {
+                            action = Some(TreeAction::Coverage(row.ids.clone()));
+                        }
                         let dotnet = self.tests.cases.iter().any(|c| c.framework == unittest::Framework::DotNet && row.ids.contains(&c.id));
                         if widgets::menu_item(ui, &th, icons::BUG_REPORT, "Debug", "", !running && dotnet && self.debug.is_none()) {
                             action = Some(TreeAction::Debug(row.ids.clone()));
@@ -599,6 +816,7 @@ impl App {
                 }
             }
             Some(TreeAction::Run(ids)) => self.run_tests(ids),
+            Some(TreeAction::Coverage(ids)) => self.run_tests_in(ids, RunMode::Coverage, None),
             Some(TreeAction::Debug(ids)) => self.debug_tests(ids),
             None => {}
         }
@@ -770,12 +988,172 @@ impl App {
         }
         open
     }
+
+    // ------------------------------------------------------------------ continuous testing
+
+    fn load_continuous(&mut self) {
+        if !self.tests.continuous_loaded {
+            self.tests.continuous_loaded = true;
+            self.tests.continuous = match self.db.setting(KEY_CONTINUOUS).as_deref() {
+                Some("affected") => Continuous::Affected,
+                Some("all") => Continuous::All,
+                _ => Continuous::Off,
+            };
+        }
+    }
+
+    pub(super) fn set_continuous(&mut self, mode: Continuous) {
+        self.load_continuous();
+        self.tests.continuous = mode;
+        self.tests.continuous_status = None;
+        self.tests.continuous_due = None;
+        self.db.set_setting(KEY_CONTINUOUS, mode.key());
+    }
+
+    /// The test projects to run after a save of `path`.
+    fn continuous_projects(&self, path: &Path) -> Vec<PathBuf> {
+        let Some(solution) = self.solution.as_ref() else { return vec![] };
+        let testable = |p: &crate::core::project::Project| unittest::framework(p).is_some();
+        if self.tests.continuous == Continuous::All {
+            return solution.projects.iter().filter(|p| testable(p)).map(|p| p.path.clone()).collect();
+        }
+        let Some(owner) = solution.projects.iter().filter(|p| path.starts_with(p.dir())).max_by_key(|p| p.dir().components().count()) else { return vec![] };
+        affected_projects(&solution.projects, &owner.path).into_iter().filter(|p| solution.projects.iter().any(|q| &q.path == p && testable(q))).collect()
+    }
+
+    /// A save: with "Run tests on save" on, a continuous run soon (a running one is stopped).
+    pub(super) fn continuous_file_saved(&mut self, path: &Path) {
+        self.load_continuous();
+        if self.tests.continuous == Continuous::Off || crate::core::syntax::Language::from_path(path) == crate::core::syntax::Language::Plain {
+            return;
+        }
+        let projects = self.continuous_projects(path);
+        if projects.is_empty() {
+            return;
+        }
+        let now = self.ctx.input(|i| i.time);
+        let mut list = self.tests.continuous_due.take().map(|(_, l)| l).unwrap_or_default();
+        for project in projects {
+            if !list.contains(&project) {
+                list.push(project);
+            }
+        }
+        self.tests.continuous_due = Some((now + 0.8, list));
+        if self.tests.mode == RunMode::Continuous {
+            self.stop_tests();
+        }
+        self.ctx.request_repaint_after_secs(0.9);
+    }
+
+    /// Starts a due continuous run once the debounce is over, no build or other run is going.
+    fn continuous_tick(&mut self) {
+        let Some((due, _)) = &self.tests.continuous_due else { return };
+        let now = self.ctx.input(|i| i.time);
+        if now < *due || self.tests.running.is_some() || self.build_cancel.is_some() {
+            self.ctx.request_repaint_after_secs(0.5);
+            return;
+        }
+        let Some((_, projects)) = self.tests.continuous_due.take() else { return };
+        self.run_tests_in(vec![], RunMode::Continuous, Some(projects));
+    }
+
+    /// The status bar's item: "Continuous: 42 passed, 1 failed"; a click opens the Tests window.
+    pub(super) fn continuous_status_item(&mut self, ui: &mut Ui, th: &Theme) {
+        self.load_continuous();
+        // Nothing to say in a solution without tests.
+        if self.tests.continuous == Continuous::Off || self.tests.cases.is_empty() {
+            return;
+        }
+        self.continuous_tick();
+        let c = th.c;
+        let running = self.tests.running.is_some() && self.tests.mode == RunMode::Continuous;
+        let (glyph, text, color) = if running || self.tests.continuous_due.is_some() {
+            (icons::SYNC, "Continuous: running…".to_string(), c.primary)
+        } else {
+            match &self.tests.continuous_status {
+                None => (icons::SYNC, "Continuous: on".to_string(), c.on_surface_variant),
+                Some(status) if status.error.is_some() => (icons::ERROR, "Continuous: failed to run".to_string(), c.error),
+                Some(status) if status.cancelled => (icons::BLOCK, "Continuous: stopped".to_string(), c.on_surface_variant),
+                Some(status) if status.failed > 0 => (icons::CANCEL, format!("Continuous: {} passed, {} failed", status.passed, status.failed), c.error),
+                Some(status) => (icons::CHECK_CIRCLE, format!("Continuous: {} passed", status.passed), c.success),
+            }
+        };
+        let response = ui
+            .horizontal(|ui| {
+                widgets::icon(ui, glyph, 14.0, color);
+                widgets::text(ui, text, widgets::small(), color);
+            })
+            .response
+            .interact(Sense::click());
+        let tip = format!("Run tests on save: {}. Click to open the Tests window.", self.tests.continuous.label().to_lowercase());
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+            self.show_tool(Tool::Tests);
+        }
+    }
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// JUnit XML of results: one `testsuite` per project, `testcase` per test that has a result.
+pub fn junit_xml(cases: &[TestCase], results: &HashMap<String, TestResult>) -> String {
+    let mut projects: Vec<&PathBuf> = Vec::new();
+    for case in cases {
+        if !projects.contains(&&case.project) {
+            projects.push(&case.project);
+        }
+    }
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n");
+    for project in projects {
+        let in_project: Vec<(&TestCase, &TestResult)> = cases.iter().filter(|c| &c.project == project).filter_map(|c| results.get(&c.id).filter(|r| r.outcome != Outcome::Running).map(|r| (c, r))).collect();
+        if in_project.is_empty() {
+            continue;
+        }
+        let failures = in_project.iter().filter(|(_, r)| r.outcome == Outcome::Failed).count();
+        let skipped = in_project.iter().filter(|(_, r)| matches!(r.outcome, Outcome::Skipped | Outcome::NotRun)).count();
+        let time: f64 = in_project.iter().filter_map(|(_, r)| r.duration).sum();
+        let name = project.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        out.push_str(&format!("  <testsuite name=\"{}\" tests=\"{}\" failures=\"{failures}\" skipped=\"{skipped}\" time=\"{time:.3}\">\n", xml_escape(&name), in_project.len()));
+        for (case, result) in in_project {
+            let class = case.runner_name.rsplit_once(['.', ':']).map(|(c, _)| c.trim_end_matches(':')).unwrap_or("");
+            out.push_str(&format!("    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"", xml_escape(class), xml_escape(&case.name), result.duration.unwrap_or(0.0)));
+            match result.outcome {
+                Outcome::Failed => out.push_str(&format!(">\n      <failure message=\"{}\">{}</failure>\n    </testcase>\n", xml_escape(result.message.lines().next().unwrap_or("")), xml_escape(&result.stack))),
+                Outcome::Skipped | Outcome::NotRun => out.push_str(">\n      <skipped/>\n    </testcase>\n"),
+                _ => out.push_str("/>\n"),
+            }
+        }
+        out.push_str("  </testsuite>\n");
+    }
+    out.push_str("</testsuites>\n");
+    out
+}
+
+/// A project and the projects that reference it, directly or through others.
+pub fn affected_projects(projects: &[crate::core::project::Project], changed: &Path) -> Vec<PathBuf> {
+    let mut affected: Vec<PathBuf> = vec![changed.to_path_buf()];
+    loop {
+        let before = affected.len();
+        for project in projects {
+            if affected.contains(&project.path) {
+                continue;
+            }
+            if project.project_refs.iter().any(|r| affected.iter().any(|a| crate::core::paths::same_path(r, a))) {
+                affected.push(project.path.clone());
+            }
+        }
+        if affected.len() == before {
+            return affected;
+        }
+    }
 }
 
 enum TreeAction {
     Select(String, bool),
     Open(usize),
     Run(Vec<String>),
+    Coverage(Vec<String>),
     Debug(Vec<String>),
 }
 
@@ -834,5 +1212,44 @@ mod tests {
         assert_eq!(find_location("--> lib.rs:3:1", Some(Path::new("/nowhere")), std::slice::from_ref(&file)), Some((file.clone(), 3)));
         assert_eq!(find_location("no location here", Some(&dir), &[]), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn project(path: &str, refs: &[&str]) -> crate::core::project::Project {
+        let mut project = crate::core::project::read_project(Path::new("/nowhere/X.csproj"), "");
+        project.path = PathBuf::from(path);
+        project.project_refs = refs.iter().map(PathBuf::from).collect();
+        project
+    }
+
+    #[test]
+    fn affected_projects_follow_references() {
+        let projects = vec![
+            project("/s/Core/Core.csproj", &[]),
+            project("/s/Api/Api.csproj", &["/s/Core/Core.csproj"]),
+            project("/s/Core.Tests/Core.Tests.csproj", &["/s/Core/Core.csproj"]),
+            project("/s/Api.Tests/Api.Tests.csproj", &["/s/Api/Api.csproj"]),
+            project("/s/Other/Other.csproj", &[]),
+        ];
+        let mut affected = affected_projects(&projects, Path::new("/s/Core/Core.csproj"));
+        affected.sort();
+        assert_eq!(affected, [PathBuf::from("/s/Api/Api.csproj"), PathBuf::from("/s/Api.Tests/Api.Tests.csproj"), PathBuf::from("/s/Core/Core.csproj"), PathBuf::from("/s/Core.Tests/Core.Tests.csproj")]);
+        assert_eq!(affected_projects(&projects, Path::new("/s/Api/Api.csproj")).len(), 2);
+    }
+
+    #[test]
+    fn junit_export() {
+        let case = |id: &str, name: &str| TestCase { id: id.into(), name: name.into(), groups: vec![], runner_name: format!("Calc.Tests.CalculatorTests.{name}"), file: PathBuf::new(), line: 1, project: PathBuf::from("/s/Calc.Tests.csproj"), framework: unittest::Framework::DotNet };
+        let cases = vec![case("a", "Adds"), case("b", "Fails <x>"), case("c", "Later"), case("d", "NeverRun")];
+        let mut results = HashMap::new();
+        results.insert("a".to_string(), TestResult { duration: Some(0.012), ..TestResult::new(Outcome::Passed) });
+        results.insert("b".to_string(), TestResult { message: "Expected 5 & got 4".into(), stack: "at X".into(), ..TestResult::new(Outcome::Failed) });
+        results.insert("c".to_string(), TestResult::new(Outcome::Skipped));
+        let xml = junit_xml(&cases, &results);
+        let document = roxmltree::Document::parse(&xml).unwrap();
+        let suite = document.descendants().find(|n| n.has_tag_name("testsuite")).unwrap();
+        assert_eq!((suite.attribute("name"), suite.attribute("tests"), suite.attribute("failures"), suite.attribute("skipped")), (Some("Calc.Tests"), Some("3"), Some("1"), Some("1")));
+        let failure = document.descendants().find(|n| n.has_tag_name("failure")).unwrap();
+        assert_eq!(failure.attribute("message"), Some("Expected 5 & got 4"));
+        assert_eq!(document.descendants().filter(|n| n.has_tag_name("testcase")).next().unwrap().attribute("classname"), Some("Calc.Tests.CalculatorTests"));
     }
 }

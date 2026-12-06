@@ -70,8 +70,8 @@ pub enum Msg {
     /// The restore of every .NET project checked; `true` when the solution was just opened for
     /// the first time (its dependencies are then installed if needed).
     RestoreChecked(Vec<crate::core::nuget::RestoreCheck>, bool),
-    /// The response of a request of an .http file (its history id).
-    HttpDone(u64, Result<crate::core::httpfile::HttpResponse, String>),
+    /// The HTTP Client's background work (requests sent, history read), applied to the app.
+    Http(super::httpclient::HttpApply),
     /// The project was built for debugging: the program and how to launch it.
     DebugReady(Result<(PathBuf, crate::core::runconfig::Launch), String>),
     /// The debugger's background work (adapter found, processes listed, test host waiting…).
@@ -469,6 +469,10 @@ pub struct App {
     pub(super) drag_out: Option<Vec<PathBuf>>,
     /// The unit tests of the solution (Tests tool window).
     pub(super) tests: super::unittests::TestsState,
+    /// Code coverage of the last run with coverage.
+    pub(super) coverage: super::coverage::CoverageView,
+    /// The Profiler window.
+    pub(super) profiler: super::profiler::ProfilerView,
     /// Vulnerabilities of the packages and security findings in the code (CVE tool window).
     pub(super) security: super::security::SecurityState,
     pub(super) chat: super::chat::ChatState,
@@ -490,6 +494,8 @@ pub struct App {
     pub(super) database: super::database::DatabaseView,
     /// The HTTP Client window: requests sent from .http files and their responses.
     pub(super) http: super::httpclient::HttpView,
+    /// The Endpoints window.
+    pub(super) endpoints: super::endpoints::EndpointsView,
     /// The Git window.
     pub(super) git: super::git::GitView,
     /// The Terminal window.
@@ -631,6 +637,8 @@ impl App {
             screenshot_done: Arc::new(AtomicBool::new(false)),
             drag_out: None,
             tests: Default::default(),
+            coverage: Default::default(),
+            profiler: Default::default(),
             security: Default::default(),
             chat: Default::default(),
             vision_busy: false,
@@ -643,6 +651,7 @@ impl App {
             semantic: Default::default(),
             database: Default::default(),
             http: Default::default(),
+            endpoints: Default::default(),
             git: Default::default(),
             terminal: Default::default(),
             media: Default::default(),
@@ -1202,6 +1211,7 @@ impl App {
                         self.reload_solution();
                     } else {
                         self.tests_file_saved(&path);
+                        self.testing_file_saved(&path);
                     }
                 }
                 self.git_file_saved(&path);
@@ -2929,7 +2939,7 @@ impl App {
                     self.fonts_scanning = false;
                     self.system_fonts = Some(fonts);
                 }
-                Msg::HttpDone(id, result) => self.http_done(id, result),
+                Msg::Http(apply) => apply(self),
                 Msg::DebugReady(result) => match result {
                     Ok((program, launch)) => self.launch_debugger(program, launch),
                     Err(error) => self.error(error),

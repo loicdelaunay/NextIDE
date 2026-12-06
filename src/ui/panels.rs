@@ -1056,6 +1056,7 @@ impl App {
         let mut restart_server = false;
         let mut install_workload: Option<String> = None;
         let mut install_debugger = false;
+        let mut install_diagnostics = None;
 
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.vertical(|ui| {
@@ -1239,6 +1240,8 @@ impl App {
                 });
             });
 
+            install_diagnostics = self.diagnostic_tools_settings(ui);
+
             // Workloads.
             ui.add_space(6.0);
             widgets::section(ui, &th, "Workloads");
@@ -1282,6 +1285,9 @@ impl App {
         }
         if install_server {
             self.install_language_server();
+        }
+        if let Some(tool) = install_diagnostics {
+            self.apply_diagnostic_tool_install(tool);
         }
         if install_debugger {
             self.install_debugger();

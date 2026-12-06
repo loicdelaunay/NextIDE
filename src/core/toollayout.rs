@@ -16,11 +16,17 @@ pub enum Tool {
     Debug,
     Usages,
     Tests,
+    /// Code coverage of the last test run with coverage.
+    Coverage,
+    /// Counters, CPU sampling and heap snapshots of a .NET process.
+    Profiler,
     Security,
     Tools,
     Database,
     /// The responses of the requests sent from .http files.
     Http,
+    /// The HTTP endpoints of the solution (controllers, minimal APIs, gRPC).
+    Endpoints,
     /// Changes, branches and history of the solution's Git repository.
     Git,
     /// Shells running in the solution's folder.
@@ -61,7 +67,7 @@ impl Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 19] = [
+    pub const ALL: [Tool; 22] = [
         Tool::Explorer,
         Tool::Search,
         Tool::Git,
@@ -75,10 +81,13 @@ impl Tool {
         Tool::Todo,
         Tool::Hierarchy,
         Tool::Tests,
+        Tool::Coverage,
+        Tool::Profiler,
         Tool::Security,
         Tool::Tools,
         Tool::Database,
         Tool::Http,
+        Tool::Endpoints,
         Tool::Terminal,
         Tool::Chat,
     ];
@@ -95,10 +104,13 @@ impl Tool {
             Tool::Debug => "Debug",
             Tool::Usages => "Usages",
             Tool::Tests => "Tests",
+            Tool::Coverage => "Coverage",
+            Tool::Profiler => "Profiler",
             Tool::Security => "CVE",
             Tool::Tools => "Tools",
             Tool::Database => "Database",
             Tool::Http => "HTTP Client",
+            Tool::Endpoints => "Endpoints",
             Tool::Git => "Git",
             Tool::Terminal => "Terminal",
             Tool::Todo => "TODO",
