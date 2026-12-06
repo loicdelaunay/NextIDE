@@ -24,7 +24,7 @@ pub struct LangServer {
 }
 
 impl LangServer {
-    fn off(reason: String) -> Self {
+    pub(super) fn off(reason: String) -> Self {
         Self { client: None, state: LspState::Off(reason), status: String::new(), failed: false, recent: VecDeque::new(), base_settings: serde_json::Value::Null }
     }
 }
@@ -132,6 +132,10 @@ impl App {
     }
 
     fn start_server(&mut self, kind: ServerKind) {
+        if kind == ServerKind::FSharp {
+            self.start_fsharp_server();
+            return;
+        }
         let Some(toolchain) = kind.toolchain() else { return };
         let Some(executable) = self.toolchains.get(&toolchain).and_then(|s| s.server_tool(kind)).and_then(|t| t.path.clone()) else {
             let tab = if kind.is_npm() { "JavaScript" } else { toolchain.short() };

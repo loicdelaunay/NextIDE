@@ -12,6 +12,9 @@ use tree_sitter::{InputEdit, Node, Parser, Query, QueryCursor, StreamingIterator
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
     CSharp,
+    /// F# and Visual Basic .NET, coloured by lexers (`core::fsharp`, `core::langs`).
+    FSharp,
+    VisualBasic,
     Json,
     Xml,
     Yaml,
@@ -26,6 +29,8 @@ pub enum Language {
     Python,
     Sql,
     Html,
+    /// Razor components and views (.razor, .cshtml): markup and C# (`core::razor`).
+    Razor,
     Css,
     /// Vue (and Svelte) single-file components: markup, `<script>` and `<style>`.
     Vue,
@@ -33,6 +38,9 @@ pub enum Language {
     Proto,
     /// HTTP request files (.http, .rest), coloured by a lexer.
     Http,
+    /// Dockerfiles and GDScript (Godot), coloured by lexers (`core::langs`).
+    Dockerfile,
+    GdScript,
     Plain,
 }
 
@@ -43,11 +51,15 @@ impl Language {
             "cargo.lock" | "pipfile" | "poetry.lock" => return Self::Toml,
             ".babelrc" | ".eslintrc" | ".prettierrc" | "tsconfig.json" | "jsconfig.json" => return Self::Json,
             ".clang-format" | ".clang-tidy" | ".clangd" => return Self::Yaml,
+            "dockerfile" | "containerfile" => return Self::Dockerfile,
+            name if name.starts_with("dockerfile.") || name.ends_with(".dockerfile") => return Self::Dockerfile,
             _ => {}
         }
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         match extension.as_str() {
             "cs" | "csx" => Self::CSharp,
+            "fs" | "fsi" | "fsx" | "fsscript" => Self::FSharp,
+            "vb" => Self::VisualBasic,
             "json" | "jsonc" | "json5" | "code-workspace" => Self::Json,
             "xml" | "csproj" | "fsproj" | "vbproj" | "vcxproj" | "props" | "targets" | "xaml" | "axaml" | "resx" | "config" | "slnx"
             | "manifest" | "nuspec" | "svg" | "plist" | "appxmanifest" => Self::Xml,
@@ -59,14 +71,19 @@ impl Language {
             "ts" | "mts" | "cts" => Self::TypeScript,
             "tsx" => Self::Tsx,
             "c" => Self::C,
-            "cpp" | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "inl" | "ixx" | "cppm" | "tpp" => Self::Cpp,
+            // Shaders (Unity, HLSL, GLSL) read well with the C++ grammar.
+            "cpp" | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "inl" | "ixx" | "cppm" | "tpp" | "shader" | "cginc" | "hlsl" | "hlsli" | "glsl" | "compute" => Self::Cpp,
             "py" | "pyw" | "pyi" => Self::Python,
             "sql" | "ddl" | "dml" | "psql" | "pgsql" => Self::Sql,
-            "html" | "htm" | "xhtml" | "shtml" | "cshtml" | "razor" => Self::Html,
+            "html" | "htm" | "xhtml" | "shtml" => Self::Html,
+            "cshtml" | "razor" => Self::Razor,
             "css" | "scss" | "less" | "pcss" | "postcss" => Self::Css,
             "vue" | "svelte" => Self::Vue,
             "proto" => Self::Proto,
             "http" | "rest" => Self::Http,
+            "gd" => Self::GdScript,
+            // Godot scenes and resources are INI-like.
+            "tscn" | "tres" | "godot" => Self::Toml,
             _ => Self::Plain,
         }
     }
@@ -74,6 +91,8 @@ impl Language {
     pub fn label(self) -> &'static str {
         match self {
             Self::CSharp => "C#",
+            Self::FSharp => "F#",
+            Self::VisualBasic => "Visual Basic",
             Self::Json => "JSON",
             Self::Xml => "XML",
             Self::Yaml => "YAML",
@@ -88,27 +107,31 @@ impl Language {
             Self::Python => "Python",
             Self::Sql => "SQL",
             Self::Html => "HTML",
+            Self::Razor => "Razor",
             Self::Css => "CSS",
             Self::Vue => "Vue",
             Self::Proto => "Protocol Buffers",
             Self::Http => "HTTP",
+            Self::Dockerfile => "Dockerfile",
+            Self::GdScript => "GDScript",
             Self::Plain => "Plain text",
         }
     }
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Self::CSharp | Self::Json | Self::Rust | Self::Go | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Proto => Some("//"),
-            Self::Yaml | Self::Toml | Self::Python | Self::Http => Some("#"),
+            Self::CSharp | Self::FSharp | Self::Json | Self::Rust | Self::Go | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Proto => Some("//"),
+            Self::Yaml | Self::Toml | Self::Python | Self::Http | Self::Dockerfile | Self::GdScript => Some("#"),
+            Self::VisualBasic => Some("'"),
             Self::Sql => Some("--"),
-            // Block comments only (`<!-- -->`, `/* */`).
-            Self::Xml | Self::Html | Self::Css | Self::Vue | Self::Plain => None,
+            // Block comments only (`<!-- -->`, `/* */`, `@* *@`).
+            Self::Xml | Self::Html | Self::Razor | Self::Css | Self::Vue | Self::Plain => None,
         }
     }
 
     /// Coloured by a lexer of NextIDE's rather than a tree-sitter grammar.
     pub fn is_lexed(self) -> bool {
-        matches!(self, Self::Sql | Self::Proto | Self::Http)
+        matches!(self, Self::Sql | Self::Proto | Self::Http | Self::Razor | Self::FSharp | Self::VisualBasic | Self::Dockerfile | Self::GdScript)
     }
 
     /// Data formats: no declarations, but syntax errors are worth reporting without a server.
@@ -174,6 +197,11 @@ impl Language {
             Self::Vue => &["template", "script", "style", "setup", "scoped", "props", "emit", "ref", "reactive", "computed", "watch", "defineProps", "defineEmits", "onMounted", "v-if", "v-else", "v-for", "v-model", "v-bind", "v-on", "v-show", "v-slot"],
             Self::Proto => super::proto::KEYWORDS,
             Self::Http => &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "GRPC", "Content-Type", "Accept", "Authorization", "application/json"],
+            Self::FSharp => super::fsharp::KEYWORDS,
+            Self::VisualBasic => super::langs::VB_KEYWORDS,
+            Self::Razor => super::razor::DIRECTIVES,
+            Self::Dockerfile => super::langs::DOCKERFILE_KEYWORDS,
+            Self::GdScript => super::langs::GDSCRIPT_KEYWORDS,
             Self::Json | Self::Xml | Self::Html | Self::Plain => &[],
         }
     }
@@ -348,6 +376,7 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
             ),
             Language::Css => build(tree_sitter_css::LANGUAGE.into(), &[format!("{}\n{CSS_EXTRA}", tree_sitter_css::HIGHLIGHTS_QUERY), tree_sitter_css::HIGHLIGHTS_QUERY.to_string()]),
             Language::Sql | Language::Proto | Language::Http | Language::Plain => None,
+            Language::Razor | Language::FSharp | Language::VisualBasic | Language::Dockerfile | Language::GdScript => None,
         }
     }
 
@@ -459,6 +488,10 @@ impl Syntax {
         }
         let window = bytes.start.min(rope.len_bytes())..bytes.end.min(rope.len_bytes());
         let mut flat = flatten(spans, window.clone());
+        // XAML: the markup extensions inside attribute values (`{Binding Name}`).
+        if self.language == Language::Xml && super::xaml::looks_like_xaml(&rope.slice(..rope.len_chars().min(4096)).to_string()) {
+            flat = super::xaml::overlay(flat, |r: Range<usize>| rope.byte_slice(r.start.min(rope.len_bytes())..r.end.min(rope.len_bytes())).to_string());
+        }
         // HTML and Vue: `<script>` and `<style>` coloured in their own language.
         if matches!(self.language, Language::Html | Language::Vue) {
             let text_of = |range: Range<usize>| rope.byte_slice(range.start.min(rope.len_bytes())..range.end.min(rope.len_bytes())).to_string();
@@ -513,7 +546,12 @@ impl Syntax {
 
     /// Declarations in the document, in source order.
     pub fn symbols(&self, rope: &Rope) -> Vec<Symbol> {
-        if self.language.is_data() || self.language == Language::Xml {
+        if self.language == Language::Xml {
+            // XAML: the element tree and the named elements; other XML has no outline.
+            let text = rope.to_string();
+            return if super::xaml::looks_like_xaml(text.get(..4096).unwrap_or(&text)) { super::xaml::symbols(&text) } else { vec![] };
+        }
+        if self.language.is_data() {
             return vec![];
         }
         if self.language.is_lexed() {
@@ -1208,6 +1246,11 @@ fn lexed_highlights(language: Language, rope: &Rope, bytes: Range<usize>) -> Vec
     let lexer: fn(&str) -> Vec<(Range<usize>, Token)> = match language {
         Language::Proto => super::proto::tokens,
         Language::Http => super::httpfile::tokens,
+        Language::Razor => super::razor::tokens,
+        Language::FSharp => super::fsharp::tokens,
+        Language::VisualBasic => super::langs::vb_tokens,
+        Language::Dockerfile => super::langs::dockerfile_tokens,
+        Language::GdScript => super::langs::gdscript_tokens,
         _ => return sql_highlights(rope, bytes),
     };
     let end = bytes.end.min(rope.len_bytes());
@@ -1222,6 +1265,11 @@ fn lexed_symbols(language: Language, source: &str) -> Vec<Symbol> {
     match language {
         Language::Proto => super::proto::outline(source).symbols,
         Language::Http => super::httpfile::symbols(source),
+        Language::Razor => super::razor::symbols(source),
+        Language::FSharp => super::fsharp::symbols(source),
+        Language::VisualBasic => super::langs::vb_symbols(source),
+        Language::Dockerfile => super::langs::dockerfile_symbols(source),
+        Language::GdScript => super::langs::gdscript_symbols(source),
         _ => sql_symbols(source),
     }
 }

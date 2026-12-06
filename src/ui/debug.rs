@@ -213,6 +213,8 @@ impl App {
             self.toast("No runnable project in this solution.", None);
             return;
         };
+        // A compound: the first project is debugged, the others run.
+        let Some(config) = self.debug_target(config) else { return };
         let Some(project) = solution.projects.iter().find(|x| x.path == config.project).cloned() else {
             self.toast(format!("The project of the run configuration \"{}\" is not in the solution.", config.name), None);
             return;

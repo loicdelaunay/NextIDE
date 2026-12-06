@@ -352,6 +352,12 @@ pub mod keys {
     /// Opening a solution while one is open: "ask", "this" (window) or "new" (window).
     pub const OPEN_SOLUTION_IN: &str = "session.openIn";
     pub const BUILD_CONFIGURATION: &str = "build.configuration";
+    /// The publish profile used last, per project (JSON map, `core::publish`).
+    pub const PUBLISH_LAST_PROFILE: &str = "publish.lastProfile";
+    /// The database server connections of a solution (JSON, no passwords), by its path.
+    pub const DB_CONNECTIONS_PREFIX: &str = "db.connections:";
+    /// Godot's executable, for the Godot run configurations.
+    pub const GODOT_EXECUTABLE: &str = "engines.godot";
     pub const SIDE_WIDTH: &str = "layout.side.width";
     pub const BOTTOM_HEIGHT: &str = "layout.bottom.height";
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";

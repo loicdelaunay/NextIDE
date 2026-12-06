@@ -63,6 +63,12 @@ portable-pty = "0.9"
 vt100 = "0.16"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff", "tga", "qoi", "pnm"] }
+# PostgreSQL in the Database window (synchronous client on worker threads; TLS with the rustls
+# and ring already used by ureq).
+postgres = "0.19"
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 [target.'cfg(unix)'.dependencies]
 git2 = { version = "0.21", default-features = false, features = ["vendored-openssl"] }

@@ -179,6 +179,7 @@ impl App {
 
         let modified = self.docs.iter().filter(|d| d.buffer.is_modified()).map(|d| d.path.clone()).collect();
         let startup = self.startup_project.clone();
+        self.engine_banner(ui, &th);
         let full = ui.available_rect_before_wrap();
         let structure_height = if options.structure { self.structure_height.clamp(80.0, (full.height() - 140.0).max(80.0)) } else { 0.0 };
         let tree_rect = egui::Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - structure_height));
@@ -274,6 +275,7 @@ impl App {
                     .collect();
                 self.dialog = Some(Dialog::References { project: path, others });
             }
+            Tech(path, action) => self.tech_action(path, action),
             RunTests(None) => self.run_tests(vec![]),
             RunTests(Some(project)) => {
                 let ids: Vec<String> = self.tests.cases.iter().filter(|c| c.project == project).map(|c| c.id.clone()).collect();
@@ -1240,6 +1242,7 @@ impl App {
                 });
             });
 
+            self.tech_sdk_section(ui, &th);
             install_diagnostics = self.diagnostic_tools_settings(ui);
 
             // Workloads.

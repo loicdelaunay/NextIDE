@@ -24,11 +24,40 @@ pub struct RunConfig {
     pub environment: Vec<(String, String)>,
     /// Build the project before starting it.
     pub build_before: bool,
+    /// What it starts: the project, several configurations, or a program.
+    pub kind: RunKind,
+    /// A compound: the names of the configurations it starts, in this order.
+    pub members: Vec<String>,
+    /// A compound: milliseconds to wait before starting the next one.
+    pub delay_ms: u64,
+    /// A program: its path (Godot's executable…); `arguments` and `working_directory` apply.
+    pub program: String,
+}
+
+/// The kinds of run configurations (older saved ones are all projects).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunKind {
+    #[default]
+    Project,
+    /// Rider's "Compound": several configurations started together.
+    Compound,
+    /// Any program with arguments.
+    Executable,
 }
 
 impl Default for RunConfig {
     fn default() -> Self {
-        Self { name: String::new(), project: PathBuf::new(), launch_profile: None, framework: None, arguments: String::new(), working_directory: String::new(), environment: Vec::new(), build_before: true }
+        Self { name: String::new(), project: PathBuf::new(), launch_profile: None, framework: None, arguments: String::new(), working_directory: String::new(), environment: Vec::new(), build_before: true, kind: RunKind::Project, members: Vec::new(), delay_ms: 0, program: String::new() }
+    }
+}
+
+impl RunConfig {
+    pub fn compound(name: &str, members: Vec<String>) -> Self {
+        Self { name: name.to_string(), kind: RunKind::Compound, members, build_before: false, ..Default::default() }
+    }
+
+    pub fn is_compound(&self) -> bool {
+        self.kind == RunKind::Compound
     }
 }
 
@@ -52,6 +81,20 @@ impl RunConfigs {
 
     pub fn selected(&self) -> Option<&RunConfig> {
         self.configs.iter().find(|c| c.name == self.selected).or(self.configs.first())
+    }
+
+    /// The configurations a compound starts, in order: unknown names, compounds (no nesting)
+    /// and repeats are left out.
+    pub fn members_of(&self, compound: &RunConfig) -> Vec<RunConfig> {
+        let mut members: Vec<RunConfig> = Vec::new();
+        for name in &compound.members {
+            if let Some(config) = self.configs.iter().find(|c| c.name == *name && !c.is_compound()) {
+                if !members.iter().any(|m| m.name == config.name) {
+                    members.push(config.clone());
+                }
+            }
+        }
+        members
     }
 
     /// A name not used yet: "Name", then "Name (2)", "Name (3)"…
@@ -330,5 +373,29 @@ mod tests {
         saved.configs.push(RunConfig { name: "Other".into(), ..Default::default() });
         assert_eq!(RunConfigs::from_json(&saved.to_json()), saved);
         assert_eq!(RunConfigs::from_json("garbage").configs.len(), 0);
+    }
+
+    #[test]
+    fn compounds_and_older_data() {
+        // Saved before compounds existed: still read, as project configurations.
+        let old = r#"{"configs":[{"name":"Api","project":"/s/Api/Api.csproj","launch_profile":null,"framework":null,"arguments":"","working_directory":"","environment":[],"build_before":true}],"selected":"Api"}"#;
+        let configs = RunConfigs::from_json(old);
+        assert_eq!(configs.configs[0].kind, RunKind::Project);
+        assert!(configs.configs[0].members.is_empty());
+
+        let mut configs = RunConfigs {
+            configs: vec![
+                RunConfig { name: "Api".into(), project: PathBuf::from("/s/Api/Api.csproj"), ..Default::default() },
+                RunConfig { name: "Worker".into(), project: PathBuf::from("/s/Worker/Worker.csproj"), ..Default::default() },
+            ],
+            selected: String::new(),
+        };
+        let mut all = RunConfig::compound("All", vec!["Worker".into(), "Missing".into(), "Api".into(), "Worker".into(), "All".into()]);
+        all.delay_ms = 1500;
+        configs.configs.push(all.clone());
+        assert_eq!(configs.members_of(&all).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Worker", "Api"]);
+        let read = RunConfigs::from_json(&configs.to_json());
+        assert_eq!(read, configs);
+        assert!(read.configs[2].is_compound() && read.configs[2].delay_ms == 1500);
     }
 }

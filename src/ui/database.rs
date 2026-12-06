@@ -50,6 +50,8 @@ pub struct DatabaseView {
     pub writable: bool,
     pub cell: Option<(usize, usize)>,
     generation: u64,
+    /// PostgreSQL servers, next to the SQLite files (`super::dbservers`).
+    pub servers: super::dbservers::ServersState,
 }
 
 impl App {
@@ -88,6 +90,7 @@ impl App {
     }
 
     fn select_table(&mut self, path: &Path, table: &str) {
+        self.database.servers.active = None;
         let same = self.database.selected.as_ref().is_some_and(|(p, t)| p == path && t == table);
         if !same {
             self.database.selected = Some((path.to_path_buf(), table.to_string()));
@@ -265,6 +268,7 @@ impl App {
         });
         egui::ScrollArea::vertical().id_salt("db-list").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            self.server_list(ui, th);
             if self.database.databases.is_empty() {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(egui::RichText::new("Open a .db / .sqlite file from the explorer, or with +.").font(widgets::small()).color(c.outline)).wrap());
@@ -377,6 +381,9 @@ impl App {
 
     fn database_content(&mut self, ui: &mut Ui, th: &Theme, action: &mut Option<DbAction>) {
         let c = th.c;
+        if self.server_content(ui, th) {
+            return;
+        }
         if self.database.databases.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
@@ -643,7 +650,7 @@ enum DbAction {
     Query(String),
 }
 
-enum GridEvent {
+pub(super) enum GridEvent {
     Sort(String),
     Select((usize, usize)),
 }
@@ -662,7 +669,7 @@ fn format_count(n: u64) -> String {
 }
 
 /// SQL coloured with the editor's theme.
-fn sql_job(text: &str, th: &Theme, wrap: f32) -> LayoutJob {
+pub(super) fn sql_job(text: &str, th: &Theme, wrap: f32) -> LayoutJob {
     let base = TextFormat { font_id: widgets::mono(th.editor_font_size), color: th.c.on_surface, ..Default::default() };
     let mut job = LayoutJob::default();
     let mut last = 0;
@@ -682,7 +689,7 @@ fn sql_job(text: &str, th: &Theme, wrap: f32) -> LayoutJob {
 
 /// A grid of rows: a header (click to sort when `sortable`), virtualized rows, the selected
 /// cell's full value below with a copy button, and a context menu to copy values or rows.
-fn result_grid(ui: &mut Ui, th: &Theme, result: &QueryResult, id: impl std::hash::Hash + std::fmt::Debug, order: Option<&(String, bool)>, selected: Option<(usize, usize)>, sortable: bool) -> Option<GridEvent> {
+pub(super) fn result_grid(ui: &mut Ui, th: &Theme, result: &QueryResult, id: impl std::hash::Hash + std::fmt::Debug, order: Option<&(String, bool)>, selected: Option<(usize, usize)>, sortable: bool) -> Option<GridEvent> {
     let c = th.c;
     let mut event = None;
     let font = widgets::mono(12.0);

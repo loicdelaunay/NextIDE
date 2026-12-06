@@ -99,6 +99,8 @@ impl Toolchain {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ServerKind {
     CSharp,
+    /// FsAutoComplete, a .NET tool from NuGet (`core::dotnettool`).
+    FSharp,
     Clangd,
     RustAnalyzer,
     Gopls,
@@ -113,6 +115,9 @@ impl ServerKind {
     pub fn for_language(language: Language) -> Option<Self> {
         match language {
             Language::CSharp => Some(Self::CSharp),
+            Language::FSharp => Some(Self::FSharp),
+            // Visual Basic has no server: the Roslyn server NextIDE runs does not answer for
+            // .vb documents (checked: no diagnostics, no hover).
             Language::Json => Some(Self::Json),
             Language::Html => Some(Self::Html),
             Language::Css => Some(Self::Css),
@@ -123,6 +128,7 @@ impl ServerKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::CSharp => "Roslyn",
+            Self::FSharp => "FsAutoComplete",
             Self::Clangd => "clangd",
             Self::RustAnalyzer => "rust-analyzer",
             Self::Gopls => "gopls",
@@ -137,6 +143,7 @@ impl ServerKind {
     pub fn language_label(self) -> &'static str {
         match self {
             Self::CSharp => "C#",
+            Self::FSharp => "F#",
             Self::Clangd => "C/C++",
             Self::RustAnalyzer => "Rust",
             Self::Gopls => "Go",
@@ -150,7 +157,7 @@ impl ServerKind {
 
     pub fn toolchain(self) -> Option<Toolchain> {
         match self {
-            Self::CSharp => None,
+            Self::CSharp | Self::FSharp => None,
             Self::Clangd => Some(Toolchain::Cpp),
             Self::RustAnalyzer => Some(Toolchain::Rust),
             Self::Gopls => Some(Toolchain::Go),
@@ -208,6 +215,7 @@ impl Component {
             Self::Server(ServerKind::Html) => "vscode-html-language-server (installed with the JSON one): tags, attributes, CSS and JavaScript inside the page, formatting.",
             Self::Server(ServerKind::Css) => "vscode-css-language-server (installed with the JSON one): properties, values, colours and validation for CSS, SCSS and Less.",
             Self::Server(ServerKind::CSharp) => "Microsoft's Roslyn language server from nuget.org.",
+            Self::Server(ServerKind::FSharp) => "FsAutoComplete, the F# language server, installed with dotnet tool install from nuget.org.",
         }
     }
 
@@ -228,6 +236,7 @@ impl Component {
             // The HTML and CSS servers come in the same npm package as the JSON one.
             Self::Server(ServerKind::Json | ServerKind::Html | ServerKind::Css) => paths.tools.join("json-language-server"),
             Self::Server(ServerKind::CSharp) => sdk::language_server_dir(paths),
+            Self::Server(ServerKind::FSharp) => super::dotnettool::FSAUTOCOMPLETE.dir(paths),
         }
     }
 
@@ -639,6 +648,7 @@ pub fn server_command(paths: &WorkspacePaths, kind: ServerKind, executable: &Pat
     let env = environment(paths);
     match kind {
         ServerKind::CSharp => None,
+        ServerKind::FSharp => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: serde_json::json!({ "AutomaticWorkspaceInit": true }) }),
         ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--background-index".into(), "--header-insertion=never".into()], init_options: Value::Null }),
         ServerKind::RustAnalyzer | ServerKind::Gopls => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: Value::Null }),
         ServerKind::Pyright | ServerKind::Json | ServerKind::Html | ServerKind::Css => {
@@ -676,6 +686,11 @@ pub fn language_id(path: &Path) -> &'static str {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match Language::from_path(path) {
         Language::CSharp => "csharp",
+        Language::FSharp => "fsharp",
+        Language::VisualBasic => "vb",
+        Language::Razor => "razor",
+        Language::Dockerfile => "dockerfile",
+        Language::GdScript => "gdscript",
         Language::Rust => "rust",
         Language::Go => "go",
         Language::JavaScript if extension == "jsx" => "javascriptreact",
@@ -756,6 +771,19 @@ pub fn install(paths: &WorkspacePaths, component: Component, cancel: &CancelToke
         Component::Server(ServerKind::Html) => install_npm_server(paths, ServerKind::Html, &["vscode-langservers-extracted"], &extracted_server_script(paths, "vscode-html-language-server"), cancel, log),
         Component::Server(ServerKind::Css) => install_npm_server(paths, ServerKind::Css, &["vscode-langservers-extracted"], &extracted_server_script(paths, "vscode-css-language-server"), cancel, log),
         Component::Server(ServerKind::CSharp) => sdk::install_language_server(paths, cancel, progress),
+        Component::Server(ServerKind::FSharp) => {
+            let env = sdk::DotnetEnv::new(paths.clone());
+            let sink = move |line: &str, _: bool| log(line.to_string());
+            let _ = progress;
+            // A Fn + Send + Sync sink for the tool installer, forwarding to `log`.
+            let lines: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let collected = lines.clone();
+            let result = super::dotnettool::FSAUTOCOMPLETE.install(&env, None, cancel, move |line, _| collected.lock().unwrap_or_else(|p| p.into_inner()).push(line.to_string()));
+            for line in lines.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+                sink(line, false);
+            }
+            result.map(|_| super::dotnettool::FSAUTOCOMPLETE.version(paths).unwrap_or_default())
+        }
     }
 }
 

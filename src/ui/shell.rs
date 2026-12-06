@@ -212,6 +212,7 @@ impl App {
         self.http_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
         self.analysis_ui(ui, &th);
+        self.tech_ui(ui, &th);
         self.debug_overlays(ui, &th);
         self.update_notice(ui, &th);
         self.snackbar_ui(ui, &th);
@@ -333,7 +334,7 @@ impl App {
     }
 
     pub(super) fn pick_solution(&mut self) {
-        if let Some(file) = rfd::FileDialog::new().set_title("Open a solution or project").add_filter("Solutions and projects", &["sln", "slnx", "csproj"]).pick_file() {
+        if let Some(file) = rfd::FileDialog::new().set_title("Open a solution or project").add_filter("Solutions and projects", &["sln", "slnx", "csproj", "fsproj", "vbproj"]).pick_file() {
             self.request_open_solution(&file);
         }
     }
@@ -483,7 +484,7 @@ impl App {
                         let shown = current.clone().unwrap_or_else(|| "Add configuration…".into());
                         let mut choose: Option<String> = None;
                         let mut edit = false;
-                        let kind_of = |config: &crate::core::runconfig::RunConfig| solution.projects.iter().find(|p| p.path == config.project).map(|p| super::explorer::project_icon(p.kind)).unwrap_or(icons::ERROR);
+                        let kind_of = |config: &crate::core::runconfig::RunConfig| solution.projects.iter().find(|p| p.path == config.project).map(|p| super::explorer::project_icon(p.kind)).unwrap_or_else(|| super::compound::config_icon(config));
                         let glyph = self.run_configs.selected().map(kind_of).unwrap_or(icons::TUNE);
                         let icon = |glyph: &str| egui::RichText::new(glyph.to_string()).font(widgets::icon_font(16.0)).color(c.primary);
                         egui::ComboBox::from_id_salt("run-config").width(170.0).selected_text((icon(glyph), egui::RichText::new(shown).font(widgets::label()))).show_ui(ui, |ui| {
@@ -509,6 +510,8 @@ impl App {
                         if edit {
                             self.edit_run_configs();
                         }
+                        // A MAUI app: the device it starts on.
+                        self.maui_device_combo(ui, th);
                     }
                     egui::ComboBox::from_id_salt("configuration").width(86.0).selected_text(egui::RichText::new(&self.configuration).font(widgets::label())).show_ui(ui, |ui| {
                         for configuration in ["Debug", "Release"] {
@@ -1298,6 +1301,8 @@ impl App {
         // An .http file: its environment (http-client.env.json) and a send button.
         let environments = if http_file { self.http_environment_names(&doc_path) } else { Vec::new() };
         let mut environment = self.http.environments.get(&doc_path).cloned();
+        let tech_chips = self.tech_header_chips(&doc_path);
+        let mut tech_clicked = None;
         let mut send = false;
         let mut decompile = false;
         Frame::NONE.fill(c.surface).inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
@@ -1305,6 +1310,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_height(26.0);
                 ui.spacing_mut().item_spacing.x = 2.0;
+                // Chips of the .NET features (resx Grid / XML, code-behind, user secrets), first so
+                // a long path does not push them out.
+                tech_clicked = super::tech::header_chips(ui, th, &tech_chips);
                 for (index, (text, glyph, file)) in crumbs.iter().enumerate() {
                     if index > 0 {
                         widgets::icon(ui, icons::CHEVRON_RIGHT, 14.0, c.outline);
@@ -1369,6 +1377,9 @@ impl App {
         if decompile {
             self.decompile_metadata_doc(&doc_path);
         }
+        if let Some(action) = tech_clicked {
+            self.tech_header_clicked(&doc_path, action);
+        }
         if http_file {
             match environment {
                 Some(name) => self.http.environments.insert(doc_path.clone(), name),
@@ -1381,6 +1392,9 @@ impl App {
 
         if self.docs[active].media.is_some() {
             self.media_view(ui, th, active);
+            return targets;
+        }
+        if self.tech_editor_view(ui, th, active) {
             return targets;
         }
         let lsp_ready = self.doc_server_usable(active);
@@ -2056,6 +2070,7 @@ impl App {
                 "profiler" => Tool::Profiler,
                 "cve" | "security" => Tool::Security,
                 "database" | "db" => Tool::Database,
+                "docker" => Tool::Docker,
                 "http" | "rest" => Tool::Http,
                 "endpoints" => Tool::Endpoints,
                 "terminal" => Tool::Terminal,

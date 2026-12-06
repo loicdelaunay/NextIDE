@@ -506,6 +506,8 @@ pub struct App {
     pub(super) pending_open: Option<PathBuf>,
     /// Refactoring and code analysis (TODO window, Refactor This, Generate, hierarchies…).
     pub(super) analysis: super::analysis::AnalysisState,
+    /// .NET technologies around the code: .resx grids, EF Core, publish profiles, Docker…
+    pub(super) tech: super::tech::TechState,
 }
 
 impl App {
@@ -657,6 +659,7 @@ impl App {
             media: Default::default(),
             pending_open: None,
             analysis: Default::default(),
+            tech: Default::default(),
             startup: startup.clone(),
             paths,
             db,
@@ -1154,7 +1157,7 @@ impl App {
 
     pub(super) fn request_close_doc(&mut self, index: usize) {
         match self.docs.get(index) {
-            Some(doc) if doc.buffer.is_modified() => self.dialog = Some(Dialog::confirm_close(index, &doc.name)),
+            Some(doc) if doc.buffer.is_modified() || self.tech_unsaved(&doc.path) => self.dialog = Some(Dialog::confirm_close(index, &doc.name)),
             Some(_) => self.close_doc(index),
             None => {}
         }
@@ -1216,6 +1219,7 @@ impl App {
                 }
                 self.git_file_saved(&path);
                 self.analysis_file_saved(&path);
+                self.tech_file_saved(&path);
             }
             Err(error) => self.error(error),
         }
@@ -1472,7 +1476,12 @@ impl App {
                 EditorAction::Complete { .. } if !self.server_completes(index) => self.local_completion(index),
                 EditorAction::Hover { at, pinned } => self.hover_at(index, at, pinned),
                 EditorAction::ExplainHover => self.explain_hover(index),
-                EditorAction::GotoDefinition { at } => self.go_to_definition(index, at),
+                EditorAction::GotoDefinition { at } => {
+                    // XAML: x:Class and event handlers lead to the code-behind.
+                    if !self.xaml_go_to(index, at) {
+                        self.go_to_definition(index, at);
+                    }
+                }
                 EditorAction::GotoTypeDefinition { at, name } => self.go_to_type(index, at, name),
                 EditorAction::Zoom { step } => {
                     // Ctrl + mouse wheel: the code a point larger or smaller per notch, kept.
@@ -2382,6 +2391,9 @@ impl App {
             self.toast("No runnable project in this solution.", None);
             return;
         };
+        if self.run_special(&config) {
+            return;
+        }
         let Some(project) = solution.projects.iter().find(|x| x.path == config.project).cloned() else {
             self.toast(format!("The project of the run configuration \"{}\" is not in the solution.", config.name), None);
             return;

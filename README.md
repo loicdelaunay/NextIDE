@@ -70,6 +70,18 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Thèmes | Material You (couleur dynamique), VS Code, Visual Studio, Rider — clair et sombre ; densité super compacte, compacte, normale ou large (Réglages > Appearance) ; en super compact les icônes sont plus petites et les barres de gauche et de droite deviennent étroites (icônes seules, nom en infobulle) |
 | HTTP / REST / gRPC | Fichiers `.http` / `.rest` (format du client HTTP de JetBrains et de REST Client de VS Code, créés par les modèles ASP.NET) : coloration, structure, icône d'exécution devant chaque requête (ou `Ctrl+Entrée`, bouton « Send ») ; variables `@nom = valeur` et `{{nom}}`, variables dynamiques (`{{$uuid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$processEnv X}}`), environnements de `http-client.env.json` (et `http-client.private.env.json`, `$shared`) choisis dans la barre de l'éditeur, corps depuis un fichier (`< ./body.json`) ; scripts JavaScript (QuickJS intégré, 5 s au plus) avant la requête (`< {% … %}`, `< ./script.js`) et sur la réponse (`> {% … %}`, `> ./script.js`) avec l'API du client HTTP de JetBrains : `client.global.set/get/clear/clearAll`, `client.test`, `client.assert`, `client.log`, `client.exit`, `response.status`, `response.body` (objet si JSON), `response.headers.valueOf/valuesOf`, `response.contentType`, `request.variables.set/get`, `request.environment.get` ; variables globales réutilisables en `{{nom}}` (liste et effacement dans la fenêtre), variables de requête de REST Client (`# @name login` puis `{{login.response.body.$.token}}`, `{{login.response.headers.X}}`, la requête nommée est envoyée d'abord si besoin), `# @no-redirect`, `# @no-cookie-jar`, `# @timeout 30`, un cookie jar par environnement, `>> fichier` / `>>! fichier` (corps enregistré), corps multipart avec `< ./fichier` ; « Run all » (dans l'ordre, arrêt au premier échec en option, bilan) ; fenêtre « HTTP Client » : historique gardé par solution (fichiers sous le dossier de l'IDE, index dans la base, taille maximale réglable), recherche et filtres méthode / statut / hôte, statut, durée, taille, corps (JSON indenté), en-têtes, tests et log des scripts (requête rouge si un test échoue), requête envoyée, renvoyer, ouvrir dans un `.http` brouillon, comparer deux réponses ; « Paste cURL » (syntaxe bash et cmd de Windows : `-X`, `-H`, `-d`, `--json`, `-u`, `-F`, `-b`, `--url`, `-G`…) et « Copy as cURL » ; « Import OpenAPI… » (Swagger 2 / OpenAPI 3 en JSON ou YAML, fichier ou adresse) : un `.http` avec une requête par opération groupée par tag, `{{baseUrl}}`, variables de paramètres avec leur exemple, corps JSON tiré du schéma. Requêtes gRPC (`GRPC hôte:port/package.Service/Méthode` + corps JSON) envoyées avec grpcurl, téléchargé dans `workspace/tools` au premier besoin, avec les `.proto` de la solution (ou la réflexion du serveur) |
 | Protocol Buffers | Fichiers `.proto` : coloration, structure (messages, enums, services, rpc, champs, oneof) et index ; icône devant chaque rpc qui ajoute au fichier `.http` du projet une requête gRPC avec l'adresse de `launchSettings.json` et un corps JSON à remplir (champs du message) |
+| Ressources `.resx` | Éditeur en grille comme Rider (bascule « Grid » / « XML » dans l'en-tête de l'onglet) : une ligne par clé, une colonne par culture trouvée à côté (`Strings.resx`, `Strings.fr.resx`, `Strings.de-DE.resx`…) et le commentaire ; édition sur place (taper sur une cellule, `Entrée` / `F2`, éditeur multiligne par `Maj+Entrée`), ajouter / renommer / supprimer / dupliquer une clé dans toutes les cultures, ajouter une culture (fichier créé avec l'en-tête du fichier neutre), filtre, tri par colonne, traductions manquantes surlignées (puce « Missing »), copier / coller de lignes en TSV, annuler / rétablir de la grille (`Ctrl+Z` / `Ctrl+Y`) ; `Ctrl+S` écrit le fichier et les cultures modifiées en ne réécrivant que les nœuds `<data>` changés (en-tête, schéma, commentaires, ordre, BOM et fins de ligne conservés) ; les ressources non texte (fichiers, images, binaire) sont en lecture seule |
+| Entity Framework Core | Clic droit sur un projet qui référence EF Core ▸ Entity Framework Core : fenêtre des migrations (appliquées / en attente, `dotnet ef migrations list --json`), ajouter une migration, supprimer la dernière, mettre à jour la base (jusqu'à la dernière, jusqu'à une migration, ou tout annuler), script SQL ouvert dans un onglet (idempotent en option), supprimer la base (confirmation), scaffolding d'un DbContext depuis une chaîne de connexion (choix du fournisseur) ; projet de démarrage et DbContext au choix (`dotnet ef dbcontext list --json`) ; `dotnet-ef` installé à la demande dans `workspace/tools` (Réglages > SDK > .NET) ; bouton qui ajoute `Microsoft.EntityFrameworkCore.Design` s'il manque ; sortie dans la fenêtre Tools |
+| User secrets | Clic droit sur un projet ▸ Manage user secrets : `dotnet user-secrets init` si le projet n'a pas de `UserSecretsId`, puis son `secrets.json` (dans le profil de l'utilisateur, là où l'application le lit) dans un onglet, avec une puce « outside the repository » |
+| Publication | Clic droit sur un projet ▸ Publish… : profils `Properties/PublishProfiles/*.pubxml`, nouveau profil dossier (configuration, framework, runtime dont « portable », autonome, fichier unique, ReadyToRun, trimming, dossier de sortie → `.pubxml` standard), `dotnet publish -p:PublishProfile=…` dans la fenêtre Build et « Open output folder » à la fin ; dernier profil retenu par projet (« Advanced build ▸ Publish » reste la publication rapide) |
+| Configurations composées | Dans Run/Debug Configurations, « Compound » comme Rider : plusieurs configurations lancées ensemble, dans l'ordre, avec un délai entre elles, arrêtées toutes par Stop, sortie de chacune dans la fenêtre Run préfixée par `[nom]` ; en débogage, la première configuration de projet est déboguée, les autres lancées sans débogueur (une session de débogage à la fois) ; type « Program » : un exécutable, ses arguments et son dossier |
+| Docker | Fenêtre « Docker » (CLI `docker … --format json`, rafraîchie toutes les 4 s quand elle est visible, hors du fil de l'interface) : conteneurs (état, ports ; démarrer, arrêter, redémarrer, supprimer, logs suivis et shell `docker exec -it` dans le terminal intégré, inspect dans un onglet), images (lancer, inspecter, supprimer), volumes, réseaux, projets Compose (up, up --build, logs, restart, down) ; clic droit sur un `Dockerfile` ▸ Build image… (tag, contexte) / Run… (ports, variables, nom, `--rm`, construit d'abord), sur un `compose.yaml` / `docker-compose.yml` ▸ Compose up / up (build) / down / logs ; coloration des Dockerfile (instructions, `FROM … AS`, variables, options) ; « Add Docker support » sur un projet .NET : Dockerfile multi-étapes (SDK → runtime de la version du projet, couche de restauration en cache, utilisateur non root) et `.dockerignore` ; message clair quand Docker n'est pas installé ou pas démarré |
+| Serveurs de bases | Fenêtre « Database » : PostgreSQL à côté de SQLite — connexions de la solution (enregistrées sans mot de passe, gardé pour la session), chaînes de connexion trouvées dans les `appsettings*.json` (« Add from appsettings », fichiers SQLite ouverts), schémas › tables / vues › colonnes, types, clés, index, données par pages (tri, filtre `WHERE`), console SQL (1 000 lignes au plus par requête lues par un curseur, annulation de la requête en cours), export CSV ; SSL disable / prefer / require / verify-full (rustls) |
+| Razor / Blazor | Coloration des `.razor` et `.cshtml` : balisage HTML, transitions `@`, blocs `@code` / `@functions` / `@{ }`, `@if` / `@foreach` / `@switch`… avec leur balisage imbriqué, `@(…)`, expressions implicites `@Model.X`, `@* commentaires *@`, directives (`@page`, `@using`, `@inject`, `@inherits`, `@model`, `@layout`, `@rendermode`…), attributs `@onclick` / `@bind-Value`, composants (balises PascalCase) colorés comme des types ; le C# est coloré par la grammaire C# ; structure : directives et membres des blocs `@code` |
+| F# / Visual Basic | Coloration et structure des `.fs` / `.fsi` / `.fsx` et des `.vb` (lexers : mots-clés, chaînes, commentaires, attributs, `#Region`, doc XML) ; `.fsproj` / `.vbproj` traités comme les `.csproj` ; FsAutoComplete (serveur de langage F#, outil .NET installé à la demande, Réglages > SDK > .NET) : complétion, survol, diagnostics, navigation ; Visual Basic : coloration et structure seulement ; « New F# module… » (ajouté au `.fsproj` avant le dernier fichier) et « New VB class… » dans le menu du projet |
+| XAML | `.xaml` / `.axaml` (WPF, WinUI, .NET MAUI, Avalonia) : extensions de balisage colorées dans les attributs (`{Binding Path=…, Mode=…}`, `{StaticResource …}`, `{x:Static …}`), arbre des éléments avec `x:Name` / `x:Key` dans la structure, puce « Code-behind » / « Markup » pour passer de `X.xaml` à `X.xaml.cs`, Ctrl+clic sur `x:Class` ou sur un gestionnaire d'événement (`Click="OnSave"`) → classe ou méthode du code-behind |
+| .NET MAUI | Choix de l'appareil à côté de la configuration de lancement pour les cibles Android (`adb devices -l`, émulateurs `emulator -list-avds` à démarrer) et iOS (`xcrun simctl`, sous macOS), lancement par `dotnet build -t:Run -f net*-android -p:AdbTarget=-s …` ; workloads manquants détectés (`dotnet workload list`) et installés dans le terminal |
+| Moteurs de jeu | Unity (`Assets/` + `ProjectSettings/ProjectVersion.txt`), Godot (`project.godot`), Unreal (`*.uproject`) : bandeau dans l'explorateur (moteur, version, conseils) ; Unity : `Library/`, `Temp/`, `Logs/` hors de l'explorateur, de l'index et de la recherche, `.meta` masqués, solution générée à ouvrir, shaders (`.shader`, `.cginc`, `.hlsl`) colorés ; Godot : configurations « Godot: run game » / « Godot: run editor » (exécutable de Godot, `--path`), coloration et structure GDScript, `.tscn` / `.tres` comme des fichiers INI ; Unreal : association du moteur et modules affichés |
 | Clavier | Préréglages VS Code, Visual Studio, Rider, y compris les accords (`Ctrl+K Ctrl+D`) et `Shift Shift` |
 | Corrections rapides | Clic droit sur un problème (erreur, avertissement, suggestion) : jusqu'à trois corrections du serveur de langage en tête du menu, la correction préférée d'abord (ajouter un `using`, simplifier…), sinon des refactorisations ; au survol, l'aperçu des lignes changées (supprimées en rouge, ajoutées en vert) à côté du menu |
 | Inlay hints | Comme Rider, activés par défaut : type des `var`, des paramètres de lambdas et des `new()`, noms des paramètres (sauf quand l'argument les dit déjà), affichés dans des pastilles discrètes par le serveur de langage (C#, TypeScript, Go, Rust, C/C++), le type après le nom comme Rider (`var total :int`) ; un clic sur un type ouvre sa déclaration ; chaque sorte se règle dans Réglages > Features |
@@ -165,7 +177,20 @@ src/core/      indépendant de l'interface
   codevision.rs Code Vision : usages, implémentations, overrides, héritiers, méthodes d'extension
   completion.rs ce qui suit une complétion validée (espace, parenthèses, nouvelle ligne)
   sqlite.rs    bases SQLite : schéma, pages de lignes, scripts SQL
-  runconfig.rs configurations de lancement (projet, profil de launchSettings.json, arguments, environnement)
+  dbserver.rs  serveurs PostgreSQL : connexions, chaînes de connexion des appsettings, schéma, pages, scripts (curseur, annulation), CSV
+  runconfig.rs configurations de lancement (projet, profil de launchSettings.json, arguments, environnement ; composées, programmes)
+  resx.rs      fichiers .resx : lecture, cultures voisines, modifications réécrites nœud par nœud (en-tête, BOM, fins de ligne gardés), TSV
+  efcore.rs    Entity Framework Core : commandes dotnet ef, sorties JSON (--prefix-output), fournisseurs du scaffolding
+  dotnettool.rs outils .NET de NuGet installés dans workspace/tools (dotnet-ef, FsAutoComplete)
+  usersecrets.rs UserSecretsId d'un projet et emplacement de son secrets.json
+  publish.rs   profils de publication .pubxml : lecture, profil dossier, dotnet publish -p:PublishProfile
+  docker.rs    Docker : sorties JSON de la CLI, lignes de commande, fichiers Compose, Dockerfile et .dockerignore d'un projet .NET
+  razor.rs     Razor : découpage balisage / C#, coloration (HTML + C#), structure
+  fsharp.rs    F# : lexer, structure par indentation, modules ajoutés au .fsproj
+  langs.rs     lexers et structures de Dockerfile, Visual Basic .NET et GDScript
+  xaml.rs      XAML : extensions de balisage, arbre des éléments, code-behind, cible d'un attribut
+  mobile.rs    .NET MAUI : appareils Android / simulateurs iOS, workloads, dotnet build -t:Run
+  engines.rs   Unity, Godot, Unreal : détection, version, dossiers ignorés, configurations Godot
   terminal.rs  terminal intégré : shell dans un pseudo-terminal (ConPTY sous Windows), émulateur VT100, touches et souris en séquences xterm, liens
   httpfile.rs  fichiers .http / .rest : requêtes, scripts, options, variables, environnements, envoi HTTP, gRPC (grpcurl)
   httprun.rs   envoi complet d'une requête : script avant, variables, cookie jar, redirections, script sur la réponse, `>> fichier`
@@ -209,7 +234,11 @@ src/ui/        interface (egui) : thème M3, composants, éditeur (editor_carets
                refactor.rs popups Refactor This / Generate, typefile.rs fichier ⇄ type, cleanup.rs, inspections.rs,
                todo.rs, hierarchy.rs, assemblies.rs, spell.rs ; httpclient.rs, endpoints.rs, coverage.rs,
                profiler.rs, unittests.rs fenêtres HTTP Client, Endpoints, Coverage, Profiler, Tests ; devtools.rs crochets
-               (après un enregistrement, barre d'état)
+               (après un enregistrement, barre d'état) ;
+               tech.rs état et crochets des technologies .NET
+               (resxview.rs grille .resx, efcore.rs, usersecrets.rs, publish.rs, compound.rs configurations
+               composées, docker.rs, dbservers.rs serveurs de bases, xamlview.rs, fsharpserver.rs FsAutoComplete,
+               projectkinds.rs moteurs de jeu, appareils MAUI, modèles F# / VB)
 assets/dictionary/ liste de mots anglaise du correcteur (SCOWL taille 60, anglais + américain, gzip ; licence de Kevin Atkinson : copie, modification et distribution permises)
 assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécutable Windows par build.rs)
 ```
@@ -218,8 +247,28 @@ assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécut
 
 - La coloration et l'index fonctionnent sans SDK ; la complétion et les diagnostics
   demandent le serveur de langage (qui tourne sur le runtime .NET 10).
-- Les fichiers `.razor` / `.cshtml` s'ouvrent comme du texte (pas encore de coloration ni
-  d'intelligence Razor).
+- Razor (`.razor`, `.cshtml`) : coloration et structure seulement ; il n'y a pas de serveur de
+  langage Razor, donc ni complétion ni diagnostics dans ces fichiers.
+- F#, Visual Basic, Dockerfile, GDScript : colorés par des lexers (pas d'arbre syntaxique :
+  le repliement suit l'indentation). La grammaire tree-sitter de F# n'a pas été intégrée (75 Mo
+  de C générés, trop lourds à compiler et pour l'exécutable). L'intelligence F# vient de
+  FsAutoComplete (installé à la demande). Visual Basic n'a pas de serveur : le serveur Roslyn
+  utilisé pour C# ne répond pas pour les fichiers `.vb` (essayé : ni diagnostics ni survol).
+- Shaders (`.shader`, `.cginc`, `.hlsl`) : colorés par la grammaire C++ ; si clangd est
+  installé, il les analyse aussi et peut y signaler des erreurs.
+- Bases de données : PostgreSQL seulement à côté de SQLite. MySQL / MariaDB et SQL Server ne
+  sont pas pris en charge (crates `mysql` et `tiberius` non ajoutées : poids et, pour SQL
+  Server, un runtime asynchrone) ; leurs chaînes de connexion sont signalées comme telles. Les
+  mots de passe ne sont gardés que pour la session (pas de trousseau du système).
+- Docker : le démon doit tourner (Docker Desktop, service docker) ; pas de marqueurs dans la
+  gouttière des fichiers Compose ; « Run… » d'un Dockerfile enchaîne build et run avec `&&`
+  (PowerShell 7 ou cmd sous Windows).
+- .NET MAUI : le choix d'appareil, le lancement sur Android / iOS et la détection des
+  workloads n'ont pas pu être essayés ici (pas de SDK Android ni de Mac).
+- Unity : attacher le débogueur à l'éditeur Unity n'est pas possible (Unity utilise le
+  protocole de débogage Mono, que netcoredbg ne parle pas). Unreal : détection seulement
+  (pas de génération des fichiers de projet ni de build par les scripts du moteur).
+- XAML : pas de complétion des éléments et attributs (aucun serveur XAML).
 - Débogage : le hot reload pendant une session de débogage (Edit and Continue) n'existe pas
   avec netcoredbg (« Run with hot reload » lance sans débogueur) ; netcoredbg ne permet pas
   « Set next statement » ; les points d'arrêt ne suivent pas encore les lignes insérées ou

@@ -18,7 +18,8 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "config", "resx", "md", "txt", "yml", "yaml", "css", "scss", "js", "ts", "html", "htm", "sql", "editorconfig", "gitignore", "http", "rest",
     "proto", "sh", "ps1", "cmd", "bat", "fs", "vb", "toml", "ini", "env", "plist", "manifest", "svg", "jsonc", "rs", "go", "mod", "sum",
     "mjs", "cjs", "jsx", "mts", "cts", "tsx", "vue", "svelte", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "ipp", "inl", "ixx",
-    "cppm", "cmake", "py", "lock", "vcxproj", "filters", "gradle", "kt", "java", "swift", "less",
+    "cppm", "cmake", "py", "lock", "vcxproj", "filters", "gradle", "kt", "java", "swift", "less", "fsi", "fsx", "gd", "tscn", "tres", "shader",
+    "cginc", "hlsl", "uproject",
 ];
 
 pub fn is_text_file(path: &Path) -> bool {

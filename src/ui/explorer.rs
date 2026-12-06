@@ -45,6 +45,8 @@ pub enum ExplorerAction {
     Preview(PathBuf),
     /// The projects a .NET project references (its file).
     ManageReferences(PathBuf),
+    /// EF Core, user secrets, publish, Docker… of a project or file (`super::tech`).
+    Tech(PathBuf, super::tech::TechAction),
 }
 
 /// The explorer's options, as in Rider (its ⋮ menu).
@@ -232,6 +234,10 @@ impl Explorer {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let is_dir = entry.file_type().ok()?.is_dir();
                 if is_dir && !self.options.show_all_files && (is_ignored_dir(&name) || name.starts_with('.')) {
+                    return None;
+                }
+                // Unity's .meta files are hidden (unless all files are shown).
+                if !is_dir && !self.options.show_all_files && crate::core::engines::hide_file(&name) {
                     return None;
                 }
                 (name != ".DS_Store" && name != ".git").then(|| Entry { path: entry.path(), name, is_dir })
@@ -577,6 +583,9 @@ impl Explorer {
                             if project.is_some_and(|p| p.is_dotnet()) && item(ui, icons::HUB, "Manage references…") {
                                 actions.push(ExplorerAction::ManageReferences(row.path.clone()));
                             }
+                            if let Some(project) = project {
+                                actions.extend(super::tech::project_menu(ui, th, project).into_iter().map(|a| ExplorerAction::Tech(row.path.clone(), a)));
+                            }
                             let file = row.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                             if item(ui, icons::EDIT, &format!("Edit {file}")) {
                                 actions.push(ExplorerAction::Open(row.path.clone()));
@@ -636,6 +645,7 @@ impl Explorer {
                     }
                     ui.separator();
                     if matches!(row.kind, RowKind::File) {
+                        actions.extend(super::tech::file_menu(ui, th, &row.path).into_iter().map(|a| ExplorerAction::Tech(row.path.clone(), a)));
                         if Language::from_path(&row.path) == Language::Html && item(ui, icons::OPEN_IN_BROWSER, "Open preview in browser") {
                             actions.push(ExplorerAction::Preview(row.path.clone()));
                         }

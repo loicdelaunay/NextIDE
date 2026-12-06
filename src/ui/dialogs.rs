@@ -1222,11 +1222,15 @@ impl App {
                         let selected = index == state.current;
                         let (rect, response) = widgets::row(ui, th, ("run-config", index), 40.0, selected);
                         let fg = if selected { c.on_secondary_container } else { c.on_surface };
-                        let kind = state.projects.iter().find(|p| p.path == config.project).map(|p| project_icon(p.kind)).unwrap_or(icons::ERROR);
+                        let kind = state.projects.iter().find(|p| p.path == config.project).map(|p| project_icon(p.kind)).unwrap_or_else(|| super::compound::config_icon(config));
                         ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, kind, widgets::icon_font(18.0), if selected { fg } else { c.primary });
                         let name = if config.name.trim().is_empty() { "(no name)" } else { config.name.as_str() };
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 38.0, rect.top() + 13.0), rect.width() - 46.0, name, widgets::label(), fg);
-                        let detail = config.launch_profile.as_ref().map(|p| format!("profile {p}")).unwrap_or_else(|| config.project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                        let detail = match config.kind {
+                            runconfig::RunKind::Compound => format!("compound of {}", config.members.len()),
+                            runconfig::RunKind::Executable => Path::new(&config.program).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "program".into()),
+                            runconfig::RunKind::Project => config.launch_profile.as_ref().map(|p| format!("profile {p}")).unwrap_or_else(|| config.project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                        };
                         widgets::paint_text_clipped(ui, pos2(rect.left() + 38.0, rect.top() + 29.0), rect.width() - 46.0, &detail, widgets::small(), Theme::alpha(fg, 0.7));
                         if response.clicked() {
                             state.current = index;
@@ -1245,6 +1249,14 @@ impl App {
                         }
                         if state.projects.is_empty() {
                             widgets::text(ui, "No runnable project in the solution.", widgets::small(), c.outline);
+                        }
+                        ui.separator();
+                        let names = RunConfigs { configs: state.configs.clone(), selected: String::new() };
+                        if widgets::menu_item(ui, th, icons::PLAYLIST_PLAY, "Compound (several together)", "", true) {
+                            add = Some(RunConfig::compound(&names.unique_name("Compound"), vec![]));
+                        }
+                        if widgets::menu_item(ui, th, icons::TERMINAL, "Program", "", true) {
+                            add = Some(RunConfig { name: names.unique_name("Program"), kind: runconfig::RunKind::Executable, build_before: false, ..Default::default() });
                         }
                     })
                     .response
@@ -1267,6 +1279,8 @@ impl App {
 
             // The configuration.
             ui.vertical(|ui| {
+                // What a compound can start: the other configurations, with their icon.
+                let others: Vec<(String, &'static str)> = state.configs.iter().enumerate().filter(|(i, x)| *i != state.current && !x.is_compound()).map(|(_, x)| (x.name.clone(), state.projects.iter().find(|p| p.path == x.project).map(|p| project_icon(p.kind)).unwrap_or_else(|| super::compound::config_icon(x)))).collect();
                 let Some(config) = state.configs.get_mut(state.current) else {
                     widgets::text(ui, "Choose or add a configuration.", widgets::body(), c.outline);
                     return;
@@ -1283,6 +1297,10 @@ impl App {
                 field(ui, "Name", &mut |ui| {
                     widgets::text_field(ui, th, &mut config.name, "Configuration name", None, field_width, false);
                 });
+                if config.kind != runconfig::RunKind::Project {
+                    super::compound::special_editor(ui, th, config, &others, label_width, field_width);
+                    return;
+                }
                 let project = state.projects.iter().find(|p| p.path == config.project);
                 field(ui, "Project", &mut |ui| {
                     let shown = project.map(|p| p.name.clone()).unwrap_or_else(|| format!("{} (not in the solution)", config.project.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));

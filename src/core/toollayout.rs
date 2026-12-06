@@ -37,6 +37,8 @@ pub enum Tool {
     Hierarchy,
     /// The assemblies a .NET project references, decompiled with ILSpy.
     Assemblies,
+    /// Containers, images, volumes, networks and Compose projects of the local Docker.
+    Docker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -67,7 +69,7 @@ impl Anchor {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 22] = [
+    pub const ALL: [Tool; 23] = [
         Tool::Explorer,
         Tool::Search,
         Tool::Git,
@@ -86,6 +88,7 @@ impl Tool {
         Tool::Security,
         Tool::Tools,
         Tool::Database,
+        Tool::Docker,
         Tool::Http,
         Tool::Endpoints,
         Tool::Terminal,
@@ -116,6 +119,7 @@ impl Tool {
             Tool::Todo => "TODO",
             Tool::Hierarchy => "Hierarchy",
             Tool::Assemblies => "Assemblies",
+            Tool::Docker => "Docker",
         }
     }
 

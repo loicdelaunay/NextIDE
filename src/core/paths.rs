@@ -163,7 +163,7 @@ pub fn is_ignored_dir(name: &str) -> bool {
         "bin" | "obj" | ".git" | ".vs" | ".idea" | ".vscode" | "node_modules" | "packages" | "testresults" | "artifacts" | "target"
             // Python: virtual environments and caches.
             | ".venv" | "venv" | "__pycache__" | ".mypy_cache" | ".pytest_cache" | ".ruff_cache" | ".tox" | "site-packages"
-    )
+    ) || super::engines::unity_ignored(name)
 }
 
 #[cfg(test)]

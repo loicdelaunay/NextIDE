@@ -31,7 +31,7 @@ impl App {
         let dropped: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for path in dropped {
             let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if path.is_dir() || matches!(extension.as_str(), "sln" | "slnx" | "csproj") {
+            if path.is_dir() || matches!(extension.as_str(), "sln" | "slnx" | "csproj" | "fsproj" | "vbproj") {
                 self.request_open_solution(&path);
             } else if path.is_file() {
                 self.open_file(&path);
