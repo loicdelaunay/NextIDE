@@ -5,6 +5,7 @@
 use super::app::{App, LspState};
 use super::servers::LangServer;
 use crate::core::dotnettool::FSAUTOCOMPLETE;
+use crate::core::i18n::tr;
 use crate::core::lsp::{self, LspClient, LspLaunch};
 use crate::core::toolchain::{self, ServerKind};
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ impl App {
     pub(super) fn start_fsharp_server(&mut self) {
         let kind = ServerKind::FSharp;
         let Some(executable) = FSAUTOCOMPLETE.executable(&self.paths) else {
-            self.servers.insert(kind, LangServer::off("FsAutoComplete is not installed: Settings > SDKs > .NET > .NET tools.".into()));
+            self.servers.insert(kind, LangServer::off(tr("FsAutoComplete is not installed: Settings > SDKs > .NET > .NET tools.").into()));
             return;
         };
         let Some(installation) = self.env.active() else {
@@ -36,7 +37,7 @@ impl App {
                 server.client = Some(client);
                 server.base_settings = settings.clone();
                 server.state = LspState::Starting;
-                server.status = "Starting FsAutoComplete (loading the F# projects)…".into();
+                server.status = tr("Starting FsAutoComplete (loading the F# projects)…").into();
                 self.servers.insert(kind, server);
                 for doc in self.docs.iter_mut().filter(|d| ServerKind::for_language(d.language) == Some(kind)) {
                     doc.synced_version = None;
@@ -53,7 +54,7 @@ impl App {
 
     pub(super) fn install_fsautocomplete(&mut self) {
         self.servers.remove(&ServerKind::FSharp);
-        self.run_tool(&format!("Install {}", FSAUTOCOMPLETE.title), false, move |env, sink| FSAUTOCOMPLETE.install(env, None, &crate::core::process::CancelToken::new(), sink));
+        self.run_tool(tr(&format!("Install {}", FSAUTOCOMPLETE.title)), false, move |env, sink| FSAUTOCOMPLETE.install(env, None, &crate::core::process::CancelToken::new(), sink));
         self.show_tool(super::app::Tool::Tools);
     }
 }

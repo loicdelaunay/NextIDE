@@ -8,6 +8,7 @@ use super::icons;
 use super::tech;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
+use crate::core::i18n::{tr, trf};
 use crate::core::resx::{ResxFile, ResxSet};
 use egui::{Align, CornerRadius, Id, Key, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -258,7 +259,7 @@ impl App {
             self.files_changed(&paths);
         }
         if !errors.is_empty() {
-            self.error(format!("Could not write {}", errors.join(", ")));
+            self.error(trf("Could not write {0}", &[&errors.join(", ")]));
         }
     }
 
@@ -429,20 +430,20 @@ impl App {
                 widgets::text_field(ui, th, &mut editor.filter, "Filter keys, values, comments", Some(icons::FILTER_LIST), 260.0, true);
                 ui.add_space(4.0);
                 let missing_total: usize = editor.set.names().iter().map(|n| editor.set.missing_count(n)).sum();
-                let label = if missing_total > 0 { format!("Missing ({missing_total})") } else { "Missing".to_string() };
-                if widgets::chip(ui, th, Some(icons::WARNING), &label, editor.missing_only).on_hover_text("Only the resources whose translation is missing in a culture").clicked() {
+                let label = if missing_total > 0 { trf("Missing ({0})", &[&missing_total.to_string()]) } else { tr("Missing").to_string() };
+                if widgets::chip(ui, th, Some(icons::WARNING), &label, editor.missing_only).on_hover_text(tr("Only the resources whose translation is missing in a culture")).clicked() {
                     editor.missing_only = !editor.missing_only;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(modified, |ui| {
-                        if widgets::button(ui, th, Btn::Tonal, Some(icons::SAVE), "Save").on_hover_text("Save this file and the culture files changed (Ctrl+S)").clicked() {
+                        if widgets::button(ui, th, Btn::Tonal, Some(icons::SAVE), "Save").on_hover_text(tr("Save this file and the culture files changed (Ctrl+S)")).clicked() {
                             save = true;
                         }
                     });
-                    let mut status = format!("{} resources · {} files", editor.set.names().len(), editor.set.files.len());
+                    let mut status = trf("{0} resources · {1} files", &[&editor.set.names().len().to_string(), &editor.set.files.len().to_string()]);
                     if !pending.is_empty() {
                         let names: Vec<String> = pending.iter().map(|i| editor.set.files[*i].path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
-                        status = format!("{status} · unsaved: {}", names.join(", "));
+                        status = trf("{0} · unsaved: {1}", &[&status, &names.join(", ")]);
                     }
                     widgets::paint_text_clipped(ui, pos2(ui.max_rect().left(), ui.max_rect().center().y), (ui.available_width() - 8.0).max(0.0), &status, widgets::small(), c.on_surface_variant);
                 });
@@ -481,12 +482,12 @@ fn resx_grid(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, rows: &[String], 
     let headers: Vec<String> = (0..editor.columns())
         .map(|col| {
             if col == 0 {
-                "Name".to_string()
+                tr("Name").to_string()
             } else if col == comment_col {
-                "Comment".to_string()
+                tr("Comment").to_string()
             } else {
                 let file = &editor.set.files[col - 1];
-                let mut title = if file.culture.is_empty() { "Default (neutral)".to_string() } else { file.culture.clone() };
+                let mut title = if file.culture.is_empty() { tr("Default (neutral)").to_string() } else { file.culture.clone() };
                 if col - 1 == editor.primary && files > 1 {
                     title.push_str(" ●");
                 }
@@ -578,7 +579,7 @@ fn resx_grid(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, rows: &[String], 
             ui.painter().vline(cell.right(), cell.y_range(), Stroke::new(1.0, Theme::alpha(c.outline_variant, 0.6)));
             let tip = if col > 0 && col < comment_col { editor.set.files[col - 1].path.display().to_string() } else { String::new() };
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let response = if tip.is_empty() { response } else { response.on_hover_text(format!("{tip}\nClick to sort")) };
+            let response = if tip.is_empty() { response } else { response.on_hover_text(trf("{0}\nClick to sort", &[&tip])) };
             if response.clicked() {
                 editor.sort = match editor.sort {
                     Some((s, false)) if s == col => Some((col, true)),
@@ -591,7 +592,7 @@ fn resx_grid(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, rows: &[String], 
         if rows.is_empty() {
             ui.add_space(20.0);
             let text = if editor.set.names().is_empty() { "No resources yet: add one with +, or paste rows (Ctrl+V)." } else { "No resource matches the filter." };
-            widgets::text(ui, format!("   {text}"), widgets::body(), c.on_surface_variant);
+            widgets::text(ui, format!("   {}", tr(text)), widgets::body(), c.on_surface_variant);
         }
         let mut scroll = egui::ScrollArea::vertical().id_salt(grid_id.with("v")).auto_shrink([false, false]).max_height(height - row_height - 2.0);
         if let Some(target) = scroll_to.as_ref().and_then(|t| rows.iter().position(|r| r == t)) {
@@ -682,12 +683,12 @@ fn resx_grid(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, rows: &[String], 
                         th.syntax(crate::core::syntax::Token::String)
                     };
                     if missing && text.is_empty() {
-                        widgets::paint_text_clipped(ui, pos2(left, cell.center().y), cell.right() - left - 6.0, "missing", widgets::small(), Theme::alpha(c.error, 0.8));
+                        widgets::paint_text_clipped(ui, pos2(left, cell.center().y), cell.right() - left - 6.0, tr("missing"), widgets::small(), Theme::alpha(c.error, 0.8));
                     } else {
                         widgets::paint_text_clipped(ui, pos2(left, cell.center().y), cell.right() - left - 6.0, &shown, if col == comment_col { widgets::small() } else { font.clone() }, color);
                     }
                     ui.painter().vline(cell.right(), cell.y_range(), Stroke::new(1.0, Theme::alpha(c.outline_variant, 0.35)));
-                    let response = if missing { response.on_hover_text("Missing translation: the neutral value is used") } else if text.contains('\n') || shown.len() > 40 { response.on_hover_text(&text) } else { response };
+                    let response = if missing { response.on_hover_text(tr("Missing translation: the neutral value is used")) } else if text.contains('\n') || shown.len() > 40 { response.on_hover_text(&text) } else { response };
                     if response.clicked() || response.secondary_clicked() {
                         editor.active = true;
                         let modifiers = ui.input(|i| i.modifiers);
@@ -727,7 +728,7 @@ fn resx_grid(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, rows: &[String], 
                         if widgets::menu_item(ui, th, icons::EDIT_NOTE, "Rename…", "", chosen.len() == 1) {
                             editor.prompt = Some(Prompt { kind: PromptKind::Rename(name.clone()), text: name.clone(), error: None });
                         }
-                        if widgets::menu_item(ui, th, icons::DELETE, &format!("Delete ({})", chosen.len()), "Delete", true) {
+                        if widgets::menu_item(ui, th, icons::DELETE, &trf("Delete ({0})", &[&chosen.len().to_string()]), "Delete", true) {
                             ops.push(Op::Delete(chosen.clone()));
                         }
                         ui.separator();
@@ -771,9 +772,9 @@ fn resx_dialogs(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, ops: &mut Vec<
     let c = th.c;
     if let Some(mut popup) = editor.popup.take() {
         let title = if popup.col == editor.comment_col() {
-            format!("Comment of {}", popup.row)
+            trf("Comment of {0}", &[&popup.row])
         } else {
-            let culture = editor.set.files.get(popup.col.wrapping_sub(1)).map(|f| if f.culture.is_empty() { "neutral".to_string() } else { f.culture.clone() }).unwrap_or_default();
+            let culture = editor.set.files.get(popup.col.wrapping_sub(1)).map(|f| if f.culture.is_empty() { tr("neutral").to_string() } else { f.culture.clone() }).unwrap_or_default();
             format!("{} ({culture})", popup.row)
         };
         let mut result = None;
@@ -801,7 +802,7 @@ fn resx_dialogs(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, ops: &mut Vec<
     if let Some(mut prompt) = editor.prompt.take() {
         let (glyph, title, hint, ok) = match &prompt.kind {
             PromptKind::Add => (icons::ADD, "New resource".to_string(), "Name, e.g. Login.Title", "Add"),
-            PromptKind::Rename(from) => (icons::EDIT, format!("Rename {from}"), "New name (renamed in every culture)", "Rename"),
+            PromptKind::Rename(from) => (icons::EDIT, trf("Rename {0}", &[from]), "New name (renamed in every culture)", "Rename"),
             PromptKind::Culture => (icons::LANGUAGE, "Add a culture".to_string(), "Culture, e.g. fr, de-DE, zh-Hans", "Add"),
         };
         let mut result = None;
@@ -813,7 +814,7 @@ fn resx_dialogs(ui: &mut Ui, th: &Theme, editor: &mut ResxEditor, ops: &mut Vec<
             }
             if let PromptKind::Culture = prompt.kind {
                 let file = format!("{}.{}.resx", editor.set.base, if prompt.text.trim().is_empty() { "<culture>" } else { prompt.text.trim() });
-                widgets::text(ui, format!("Creates {file} with the header of the neutral file."), widgets::small(), c.on_surface_variant);
+                widgets::text(ui, trf("Creates {0} with the header of the neutral file.", &[&file]), widgets::small(), c.on_surface_variant);
             }
             if let Some(error) = &prompt.error {
                 widgets::text(ui, error, widgets::small(), c.error);

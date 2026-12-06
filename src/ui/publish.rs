@@ -10,6 +10,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::build::OutputKind;
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::process::CancelToken;
 use crate::core::publish::{self, Profile};
 use egui::{Ui, pos2, vec2};
@@ -105,7 +106,7 @@ impl App {
         let frameworks = project.as_ref().map(|p| p.target_frameworks.clone()).unwrap_or_default();
         let building = self.build_cancel.is_some();
 
-        egui::Window::new(format!("Publish — {name}"))
+        egui::Window::new(trf("Publish — {0}", &[&name]))
             .id(egui::Id::unique("publish-window"))
             .open(&mut open)
             .collapsible(false)
@@ -149,7 +150,7 @@ impl App {
                             open_file = Some(profile.path.clone());
                         }
                         if !profile.method.is_empty() && profile.method != "FileSystem" {
-                            widgets::text(ui, format!("{} profiles may need credentials that only Visual Studio asks for.", profile.method), widgets::small(), c.warning);
+                            widgets::text(ui, trf("{0} profiles may need credentials that only Visual Studio asks for.", &[&profile.method]), widgets::small(), c.warning);
                         }
                     }
                 });
@@ -174,7 +175,7 @@ impl App {
                         });
                     });
                     tech::field(ui, th, "Target framework", width, |ui| {
-                        let shown = if p.framework.is_empty() { "The project's".to_string() } else { p.framework.clone() };
+                        let shown = if p.framework.is_empty() { tr("The project's").to_string() } else { p.framework.clone() };
                         egui::ComboBox::from_id_salt("publish-framework").width(200.0).selected_text(shown).show_ui(ui, |ui| {
                             for framework in &frameworks {
                                 if ui.selectable_label(p.framework == *framework, framework).clicked() {
@@ -202,13 +203,13 @@ impl App {
                                 (&mut p.single_file, "Single file", "One executable file"),
                                 (&mut p.ready_to_run, "ReadyToRun", "Precompile to native code for a faster start"),
                             ] {
-                                if widgets::chip(ui, th, (*flag).then_some(icons::CHECK), text, *flag).on_hover_text(tip).clicked() {
+                                if widgets::chip(ui, th, (*flag).then_some(icons::CHECK), text, *flag).on_hover_text(tr(tip)).clicked() {
                                     *flag = !*flag;
                                 }
                             }
                         });
                         ui.add_enabled_ui(has_runtime && p.self_contained, |ui| {
-                            if widgets::chip(ui, th, p.trimmed.then_some(icons::CHECK), "Trim unused code", p.trimmed).on_hover_text("Remove unused framework code (self-contained only; test the result: reflection may break)").clicked() {
+                            if widgets::chip(ui, th, p.trimmed.then_some(icons::CHECK), "Trim unused code", p.trimmed).on_hover_text(tr("Remove unused framework code (self-contained only; test the result: reflection may break)")).clicked() {
                                 p.trimmed = !p.trimmed;
                             }
                         });
@@ -246,7 +247,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let chosen = window.selected.as_ref().and_then(|s| window.profiles.iter().find(|p| p.name == *s)).cloned();
                     ui.add_enabled_ui(chosen.is_some() && !building && !window.running, |ui| {
-                        if widgets::button(ui, th, Btn::Filled, Some(icons::ROCKET_LAUNCH), "Publish").on_hover_text("dotnet publish -p:PublishProfile=… (output in the Build window)").clicked() {
+                        if widgets::button(ui, th, Btn::Filled, Some(icons::ROCKET_LAUNCH), "Publish").on_hover_text(tr("dotnet publish -p:PublishProfile=… (output in the Build window)")).clicked() {
                             publish_now = chosen.clone();
                         }
                     });
@@ -277,7 +278,7 @@ impl App {
             if let Some(form) = window.form.as_mut() {
                 form.profile.name = form.profile.name.trim().to_string();
                 if window.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&form.profile.name)) {
-                    form.error = Some(format!("A profile named {} exists.", form.profile.name));
+                    form.error = Some(trf("A profile named {0} exists.", &[&form.profile.name]));
                 } else {
                     match publish::write_profile(&window.project, &form.profile) {
                         Ok(_) => {

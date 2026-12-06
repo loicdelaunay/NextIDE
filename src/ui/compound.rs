@@ -8,6 +8,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::build::{self, OutputKind};
+use crate::core::i18n::{tr, trf};
 use crate::core::process::{self, CancelToken, ProcessSpec};
 use crate::core::project::Project;
 use crate::core::runconfig::{RunConfig, RunKind};
@@ -32,7 +33,7 @@ impl App {
             RunKind::Compound => {
                 let members = self.run_configs.members_of(config);
                 if members.is_empty() {
-                    self.toast(format!("The compound \"{}\" has no configuration to start: edit it.", config.name), None);
+                    self.toast(trf("The compound \"{0}\" has no configuration to start: edit it.", &[&config.name]), None);
                 } else {
                     let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
                     let intro = format!("Compound {}: {}", config.name, names.join(", "));
@@ -141,7 +142,7 @@ impl App {
                     Ok(Ok(Some(c))) => code = code.filter(|v| *v != 0).or(Some(c)),
                     Ok(Ok(None)) => code = None,
                     Ok(Err(error)) => errors.push(format!("{name}: {error}")),
-                    Err(_) => errors.push(format!("{name}: the run stopped unexpectedly")),
+                    Err(_) => errors.push(trf("{0}: the run stopped unexpectedly", &[&name])),
                 }
             }
             let result = if errors.is_empty() { Ok(if master.is_cancelled() { None } else { code }) } else { Err(errors.join("\n")) };
@@ -154,14 +155,14 @@ impl App {
 fn run_member(env: &crate::core::sdk::DotnetEnv, paths: &crate::core::paths::WorkspacePaths, projects: &[Project], config: &RunConfig, configuration: &str, cancel: &CancelToken, output: impl Fn(String, OutputKind) + Send + Sync + 'static) -> Result<Option<i32>, String> {
     match config.kind {
         RunKind::Project => {
-            let project = projects.iter().find(|p| p.path == config.project).ok_or_else(|| format!("{} is not in the solution.", config.project.display()))?;
+            let project = projects.iter().find(|p| p.path == config.project).ok_or_else(|| trf("{0} is not in the solution.", &[&config.project.display().to_string()]))?;
             let launch = config.resolve();
             if project.is_dotnet() { build::run_project(env, project, configuration, &launch, cancel, output) } else { build::run_native_project(paths, project, configuration, &launch, cancel, output) }
         }
         RunKind::Executable => {
             let program = PathBuf::from(config.program.trim());
             if config.program.trim().is_empty() {
-                return Err("No program is set: edit the run configuration.".into());
+                return Err(tr("No program is set: edit the run configuration.").into());
             }
             let working = if config.working_directory.trim().is_empty() { std::env::current_dir().unwrap_or_default() } else { PathBuf::from(config.working_directory.trim()) };
             let mut env_vars = crate::core::toolchain::environment(paths);
@@ -178,7 +179,7 @@ fn run_member(env: &crate::core::sdk::DotnetEnv, paths: &crate::core::paths::Wor
             }
             Ok(code)
         }
-        RunKind::Compound => Err("Compounds cannot contain compounds.".into()),
+        RunKind::Compound => Err(tr("Compounds cannot contain compounds.").into()),
     }
 }
 
@@ -215,7 +216,7 @@ pub fn special_editor(ui: &mut Ui, th: &Theme, config: &mut RunConfig, others: &
             let available: Vec<&(String, &'static str)> = others.iter().filter(|(n, _)| !config.members.contains(n)).collect();
             ui.horizontal(|ui| {
                 ui.add_space(label_width);
-                egui::ComboBox::from_id_salt("compound-add").width(field_width.min(260.0)).selected_text("Add a configuration…").show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("compound-add").width(field_width.min(260.0)).selected_text(tr("Add a configuration…")).show_ui(ui, |ui| {
                     for (name, glyph) in &available {
                         let icon = egui::RichText::new(glyph.to_string()).font(widgets::icon_font(15.0)).color(c.primary);
                         if ui.selectable_label(false, (icon, egui::RichText::new(name).font(widgets::body()))).clicked() {
@@ -237,14 +238,14 @@ pub fn special_editor(ui: &mut Ui, th: &Theme, config: &mut RunConfig, others: &
             ui.horizontal(|ui| {
                 ui.add_space(label_width);
                 widgets::icon(ui, icons::INFO, 15.0, c.outline);
-                ui.add(egui::Label::new(egui::RichText::new("Debug debugs the first project configuration and runs the others without the debugger: the debugger handles one session at a time.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr("Debug debugs the first project configuration and runs the others without the debugger: the debugger handles one session at a time.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
             });
         }
         RunKind::Executable => {
             super::tech::field(ui, th, "Program", label_width, |ui| {
                 widgets::text_field(ui, th, &mut config.program, "Path of the executable", None, field_width - 44.0, false);
                 if widgets::icon_button(ui, th, icons::FOLDER_OPEN, "Choose the program").clicked() {
-                    if let Some(file) = rfd::FileDialog::new().set_title("Choose the program").pick_file() {
+                    if let Some(file) = rfd::FileDialog::new().set_title(tr("Choose the program")).pick_file() {
                         config.program = file.to_string_lossy().to_string();
                     }
                 }

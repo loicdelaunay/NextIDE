@@ -11,6 +11,7 @@ use super::theme::Theme;
 use super::widgets;
 use crate::core::build::Severity;
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::inspections::{self, INSPECTIONS};
 use crate::core::lsp::CodeAction;
 use egui::{Align, Layout, Ui};
@@ -55,15 +56,15 @@ pub fn problem_menu(ui: &mut Ui, th: &Theme, path: Option<&Path>, code: &str, li
     let mut chosen = None;
     if let Some(index) = INSPECTIONS.iter().position(|i| i.id == code) {
         ui.separator();
-        if widgets::menu_item(ui, th, icons::VISIBILITY_OFF, &format!("Disable inspection {code} ({})", INSPECTIONS[index].title), "", true) {
+        if widgets::menu_item(ui, th, icons::VISIBILITY_OFF, &trf("Disable inspection {0} ({1})", &[code, tr(INSPECTIONS[index].title)]), "", true) {
             chosen = Some(ProblemAction::Disable(code.to_string()));
         }
     } else if inspections::configurable(code) {
         ui.separator();
-        if widgets::menu_item(ui, th, icons::TUNE, &format!("Configure {code} severity (.editorconfig)…"), "", true) {
+        if widgets::menu_item(ui, th, icons::TUNE, &trf("Configure {0} severity (.editorconfig)…", &[code]), "", true) {
             chosen = Some(ProblemAction::Severity { file: path.to_path_buf(), code: code.to_string() });
         }
-        if widgets::menu_item(ui, th, icons::CODE_OFF, &format!("Suppress {code} with #pragma"), "", line > 0) {
+        if widgets::menu_item(ui, th, icons::CODE_OFF, &trf("Suppress {0} with #pragma", &[code]), "", line > 0) {
             chosen = Some(ProblemAction::Pragma { file: path.to_path_buf(), line, code: code.to_string() });
         }
     }
@@ -109,11 +110,11 @@ impl App {
             seen.push(diagnostic.code.clone());
             let code = diagnostic.code.as_str();
             if let Some(inspection) = INSPECTIONS.iter().find(|i| i.id == code) {
-                let raw = json!({ "nextide": { "action": "disable", "code": code, "preview": "Settings > Inspections" } });
-                actions.push(own_action(format!("Disable inspection {code} ({})", inspection.title), "quickfix.nextide.configure", raw));
+                let raw = json!({ "nextide": { "action": "disable", "code": code, "preview": tr("Settings > Inspections") } });
+                actions.push(own_action(trf("Disable inspection {0} ({1})", &[code, tr(inspection.title)]), "quickfix.nextide.configure", raw));
             } else if doc.is_csharp() && inspections::configurable(code) {
                 let raw = json!({ "nextide": { "action": "severity", "code": code, "preview": ".editorconfig" } });
-                actions.push(own_action(format!("Configure {code} severity (.editorconfig)…"), "quickfix.nextide.configure", raw));
+                actions.push(own_action(trf("Configure {0} severity (.editorconfig)…", &[code]), "quickfix.nextide.configure", raw));
                 let text = doc.buffer.text();
                 if let Some(((before_at, before), (after_at, after))) = inspections::pragma_edits(&text, line, code) {
                     let position = |byte: usize| {
@@ -125,7 +126,7 @@ impl App {
                         { "range": { "start": position(before_at), "end": position(before_at) }, "newText": before },
                         { "range": { "start": position(after_at), "end": position(after_at) }, "newText": after },
                     ] } });
-                    actions.push(own_action(format!("Suppress {code} with #pragma"), "quickfix.nextide.suppress", json!({ "edit": edit })));
+                    actions.push(own_action(trf("Suppress {0} with #pragma", &[code]), "quickfix.nextide.suppress", json!({ "edit": edit })));
                 }
             }
         }
@@ -178,13 +179,13 @@ impl App {
                 let Some(((before_at, before), (after_at, after))) = inspections::pragma_edits(&text, line.saturating_sub(1), &code) else { return };
                 let new_text = format!("{}{}{}{}{}", &text[..before_at], before, &text[before_at..after_at], after, &text[after_at..]);
                 self.replace_doc_text(index, &new_text);
-                self.toast(format!("{code} suppressed on line {line} (#pragma warning disable / restore)."), None);
+                self.toast(trf("{0} suppressed on line {1} (#pragma warning disable / restore).", &[&code, &line.to_string()]), None);
             }
             ProblemAction::Disable(code) => {
                 let Some(position) = INSPECTIONS.iter().position(|i| i.id == code) else { return };
                 let bits = DISABLED.load(Ordering::Relaxed) | (1 << position);
                 self.set_disabled_inspections(bits);
-                self.toast(format!("Inspection {code} disabled (Settings > Inspections)."), None);
+                self.toast(trf("Inspection {0} disabled (Settings > Inspections).", &[&code]), None);
             }
         }
     }
@@ -200,7 +201,7 @@ impl App {
         let text = std::fs::read_to_string(editorconfig).unwrap_or_default();
         let updated = inspections::set_severity(&text, code, severity);
         if let Err(error) = std::fs::write(editorconfig, &updated) {
-            self.error(format!("Could not write {}: {error}", editorconfig.display()));
+            self.error(trf("Could not write {0}: {1}", &[&editorconfig.display().to_string(), &error.to_string()]));
             return;
         }
         if let Some(index) = self.doc_index(editorconfig) {
@@ -212,7 +213,7 @@ impl App {
         for doc in &mut self.docs {
             doc.diagnostics_pulled_version = None;
         }
-        self.toast(format!("{code}: severity {severity} in {}.", editorconfig.display()), None);
+        self.toast(trf("{0}: severity {1} in {2}.", &[code, severity, &editorconfig.display().to_string()]), None);
     }
 
     /// NextIDE's inspections of the open C# files that no language server analyses.
@@ -264,9 +265,9 @@ impl App {
             ui.set_width(460.0);
             ui.horizontal(|ui| {
                 widgets::icon(ui, icons::TUNE, 20.0, c.primary);
-                widgets::text(ui, format!("Severity of {code}"), widgets::title(), c.on_surface);
+                widgets::text(ui, trf("Severity of {0}", &[&code]), widgets::title(), c.on_surface);
             });
-            ui.add(egui::Label::new(egui::RichText::new(format!("Written as dotnet_diagnostic.{code}.severity in {}. The language server and builds follow it.", editorconfig.display())).font(widgets::small()).color(c.on_surface_variant)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(trf("Written as dotnet_diagnostic.{0}.severity in {1}. The language server and builds follow it.", &[&code, &editorconfig.display().to_string()])).font(widgets::small()).color(c.on_surface_variant)).wrap());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 for severity in inspections::SEVERITIES {
@@ -297,7 +298,7 @@ impl App {
         let heading = |ui: &mut Ui, text: &str, detail: &str| {
             widgets::text(ui, text, egui::FontId::new(14.0, super::theme::medium()), c.primary);
             if !detail.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr(detail)).font(widgets::small()).color(c.on_surface_variant)).wrap());
             }
             ui.add_space(6.0);
         };
@@ -328,9 +329,9 @@ impl App {
             let current = value.load(Ordering::Relaxed) as usize;
             let mut selected = current;
             ui.horizontal(|ui| {
-                ui.add_sized([260.0, 20.0], egui::Label::new(egui::RichText::new(title).font(widgets::label()).color(c.on_surface)));
+                ui.add_sized([260.0, 20.0], egui::Label::new(egui::RichText::new(tr(title)).font(widgets::label()).color(c.on_surface)));
                 for (index, (_, label)) in SCOPES.iter().enumerate() {
-                    ui.radio_value(&mut selected, index, *label);
+                    ui.radio_value(&mut selected, index, tr(label));
                 }
             });
             if selected != current {
@@ -366,7 +367,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.add_space(52.0);
-                ui.add(egui::Label::new(egui::RichText::new(inspection.description).font(widgets::small()).color(c.outline)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr(inspection.description)).font(widgets::small()).color(c.outline)).wrap());
             });
         }
         if bits != DISABLED.load(Ordering::Relaxed) {
@@ -383,10 +384,10 @@ impl App {
         let mut chosen = current.clone();
         ui.horizontal(|ui| {
             widgets::text(ui, "Run code cleanup on save", widgets::label(), c.on_surface);
-            egui::ComboBox::from_id_salt("cleanup-on-save").selected_text(if chosen.is_empty() { "Off".to_string() } else { chosen.clone() }).width(240.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut chosen, String::new(), "Off");
+            egui::ComboBox::from_id_salt("cleanup-on-save").selected_text(if chosen.is_empty() { tr("Off").to_string() } else { tr(&chosen).to_string() }).width(240.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, String::new(), tr("Off"));
                 for profile in &profiles {
-                    ui.selectable_value(&mut chosen, profile.name.clone(), &profile.name);
+                    ui.selectable_value(&mut chosen, profile.name.clone(), tr(&profile.name));
                 }
             });
         });
@@ -401,9 +402,9 @@ impl App {
             let current = self.db.setting_or(key, "ask");
             let mut value = current.clone();
             ui.horizontal(|ui| {
-                ui.add_sized([300.0, 20.0], egui::Label::new(egui::RichText::new(title).font(widgets::label()).color(c.on_surface)));
+                ui.add_sized([300.0, 20.0], egui::Label::new(egui::RichText::new(tr(title)).font(widgets::label()).color(c.on_surface)));
                 for (option, label) in [("ask", "Ask"), ("always", "Always"), ("never", "Never")] {
-                    ui.radio_value(&mut value, option.to_string(), label);
+                    ui.radio_value(&mut value, option.to_string(), tr(label));
                 }
             });
             if value != current {

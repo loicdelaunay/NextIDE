@@ -9,6 +9,7 @@ use super::tech;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::docker::{self, ComposeProject, Container, Image, Network, Problem, RunOptions, Volume};
+use crate::core::i18n::{tr, trf};
 use crate::core::process::{self, ProcessSpec};
 use egui::{Align, Layout, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -181,7 +182,7 @@ impl App {
         let references = docker::transitive_references(project, &solution.projects);
         let text = docker::dotnet_dockerfile(project, &context, &references);
         if let Err(error) = std::fs::write(&dockerfile, text) {
-            self.error(format!("Could not write {}: {error}", dockerfile.display()));
+            self.error(trf("Could not write {0}: {1}", &[&dockerfile.display().to_string(), &error.to_string()]));
             return;
         }
         let ignore = context.join(".dockerignore");
@@ -190,7 +191,7 @@ impl App {
         }
         self.files_changed(&[dockerfile.clone(), ignore]);
         self.open_file(&dockerfile);
-        self.toast(format!("Dockerfile added. Build it from the solution folder: right click > Build image… (context {}).", context.display()), Some(crate::core::build::Severity::Info));
+        self.toast(trf("Dockerfile added. Build it from the solution folder: right click > Build image… (context {0}).", &[&context.display().to_string()]), Some(crate::core::build::Severity::Info));
     }
 
     // ------------------------------------------------------------------ tool window
@@ -253,7 +254,11 @@ impl App {
                         Problem::Other(_) => "Docker reported an error",
                     };
                     widgets::text(ui, title, widgets::title(), c.on_surface);
-                    ui.add(egui::Label::new(egui::RichText::new(problem.message()).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    let message = match problem {
+                        Problem::NoDaemon(detail) => trf("Docker is installed but its daemon does not answer: start Docker Desktop, or the docker service (sudo systemctl start docker).\n{0}", &[detail]),
+                        _ => tr(&problem.message()).to_string(),
+                    };
+                    ui.add(egui::Label::new(egui::RichText::new(message).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     ui.add_space(6.0);
                     if widgets::button(ui, &th, Btn::Tonal, Some(icons::REFRESH), "Try again").clicked() {
                         act = Some(PanelAct::Refresh);
@@ -303,7 +308,7 @@ impl App {
                                 ui.painter().circle_filled(button.center(), 13.0, Theme::alpha(c.primary, 0.12));
                             }
                             widgets::paint_icon(ui, button, glyph, 17.0, c.on_surface_variant);
-                            if click.on_hover_text(tip).clicked() {
+                            if click.on_hover_text(tr(tip)).clicked() {
                                 act = Some(PanelAct::Container(action, container.clone()));
                             }
                             x -= 30.0;
@@ -343,7 +348,7 @@ impl App {
                         let button = egui::Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(26.0, 26.0));
                         let click = ui.interact(button, ui.scope_id().with(("docker-image-run", &image.id, &image.tag)), egui::Sense::click());
                         widgets::paint_icon(ui, button, icons::PLAY_ARROW, 18.0, if click.hovered() { c.primary } else { c.on_surface_variant });
-                        if click.on_hover_text("Run a container of this image…").clicked() {
+                        if click.on_hover_text(tr("Run a container of this image…")).clicked() {
                             act = Some(PanelAct::RunImage(image.reference()));
                         }
                         response.context_menu(|ui| {
@@ -488,8 +493,8 @@ impl App {
                 });
                 ui.horizontal_top(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(110.0, 28.0), egui::Sense::hover());
-                    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, "Environment", widgets::body(), c.on_surface_variant);
-                    ui.add(egui::TextEdit::multiline(environment).font(widgets::mono(12.5)).desired_rows(3).desired_width(380.0).hint_text("KEY=value, one per line"));
+                    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, tr("Environment"), widgets::body(), c.on_surface_variant);
+                    ui.add(egui::TextEdit::multiline(environment).font(widgets::mono(12.5)).desired_rows(3).desired_width(380.0).hint_text(tr("KEY=value, one per line")));
                 });
                 tech::field(ui, th, "Options", 110.0, |ui| {
                     if widgets::chip(ui, th, remove.then_some(icons::CHECK), "Remove when it stops (--rm)", *remove).clicked() {
@@ -500,14 +505,14 @@ impl App {
                     }
                 });
                 if let Some((file, context)) = build {
-                    widgets::text(ui, format!("Built first from {} (context {}).", file.display(), context.display()), widgets::small(), c.outline);
+                    widgets::text(ui, trf("Built first from {0} (context {1}).", &[&file.display().to_string(), &context.display().to_string()]), widgets::small(), c.outline);
                 }
                 result = tech::ok_cancel(ui, th, "Run", !image.trim().is_empty());
                 result.is_none()
             }),
             DockerDialog::Remove { what, label, .. } => tech::modal(ui, th, "docker-remove", 420.0, |ui| {
                 tech::dialog_title(ui, th, icons::DELETE, &format!("Remove the {what}?"));
-                tech::paragraph(ui, th, &format!("{label} will be removed (forced for a running container)."));
+                tech::paragraph(ui, th, &trf("{0} will be removed (forced for a running container).", &[label.as_str()]));
                 result = tech::ok_cancel(ui, th, "Remove", true);
                 result.is_none()
             }),
@@ -526,7 +531,7 @@ impl App {
                 };
                 self.run_in_terminal(&line, None, false);
             }
-            (Some(true), DockerDialog::Remove { what, args, label }) => self.docker_action(format!("Remove {what} {label}"), args),
+            (Some(true), DockerDialog::Remove { what, args, label }) => self.docker_action(trf(&format!("Remove {what} {{0}}"), &[&label]), args),
             (None, dialog) if keep => self.tech.docker.dialog = Some(dialog),
             _ => {}
         }
@@ -556,5 +561,5 @@ enum PanelAct {
 
 fn empty(ui: &mut Ui, th: &Theme, text: &str) {
     ui.add_space(12.0);
-    widgets::text(ui, format!("   {text}"), widgets::small(), th.c.on_surface_variant);
+    widgets::text(ui, format!("   {}", tr(text)), widgets::small(), th.c.on_surface_variant);
 }

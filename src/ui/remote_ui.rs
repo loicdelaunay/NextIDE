@@ -129,7 +129,7 @@ impl App {
                 if let Some(parent) = local.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                std::fs::write(&local, bytes).map_err(|e| format!("Cannot write the local copy: {e}"))
+                std::fs::write(&local, bytes).map_err(|e| crate::core::i18n::trf("Cannot write the local copy: {0}", &[&e.to_string()]))
             });
             let _ = tx.send(Msg::Remote(Box::new(move |app: &mut App| {
                 app.remote.downloading.remove(&path);
@@ -146,7 +146,7 @@ impl App {
                             app.remote.open_files.insert(local, (target, path));
                         }
                     }
-                    Err(error) => app.error(format!("Cannot open {path} on {}: {error}", target.label())),
+                    Err(error) => app.error(crate::core::i18n::trf("Cannot open {0} on {1}: {2}", &[&path, &target.label(), &error])),
                 }
             })));
             ctx.request_repaint();
@@ -161,7 +161,7 @@ impl App {
             let result = std::fs::read(&local).map_err(|e| e.to_string()).and_then(|bytes| target.write(&remote_path, &bytes));
             let _ = tx.send(Msg::Remote(Box::new(move |app: &mut App| match result {
                 Ok(()) => app.toast(crate::core::i18n::trf("Saved to {0}", &[&format!("{}:{remote_path}", target.label())]), None),
-                Err(error) => app.error(format!("Not saved to {}:{remote_path} — {error}. The local copy is kept: save again to retry.", target.label())),
+                Err(error) => app.error(crate::core::i18n::trf("Not saved to {0} — {1}. The local copy is kept: save again to retry.", &[&format!("{}:{remote_path}", target.label()), &error])),
             })));
             ctx.request_repaint();
         });
@@ -275,7 +275,7 @@ impl App {
                 run = true;
             }
             ui.add_enabled_ui(!self.remote.command.trim().is_empty(), |ui| {
-                if widgets::button(ui, &th, Btn::Tonal, None, "Run").on_hover_text("Runs in the integrated terminal, on the target").clicked() {
+                if widgets::button(ui, &th, Btn::Tonal, None, "Run").on_hover_text(crate::core::i18n::tr("Runs in the integrated terminal, on the target")).clicked() {
                     run = true;
                 }
             });

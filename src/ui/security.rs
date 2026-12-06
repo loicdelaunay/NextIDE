@@ -8,6 +8,7 @@ use super::theme::Theme;
 use super::widgets;
 use crate::core::audit::{self, Dependency, Ecosystem, Severity, Vulnerability};
 use crate::core::codescan::{self, CodeFinding, Source};
+use crate::core::i18n::{tr, trf};
 use crate::core::process::CancelToken;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -72,9 +73,9 @@ pub fn fix_command(dependency: &Dependency, version: &str) -> String {
 fn ago(instant: Instant) -> String {
     let seconds = instant.elapsed().as_secs();
     match seconds {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        _ => format!("{} h ago", seconds / 3600),
+        0..=59 => tr("just now").into(),
+        60..=3599 => trf("{0} min ago", &[&(seconds / 60).to_string()]),
+        _ => trf("{0} h ago", &[&(seconds / 3600).to_string()]),
     }
 }
 
@@ -201,9 +202,9 @@ impl App {
             self.security.reviewing = None;
             let found = self.security.code.iter().filter(|f| f.source == Source::Ai).count();
             if let Some(error) = self.security.review_errors.first().cloned() {
-                self.error(format!("AI review: {error}"));
+                self.error(trf("AI review: {0}", &[&error]));
             } else {
-                self.toast(format!("AI review done: {found} finding(s)."), None);
+                self.toast(trf("AI review done: {0} finding(s).", &[&found.to_string()]), None);
             }
         }
     }
@@ -265,7 +266,7 @@ impl App {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 4.0;
             let views = [("", "Dependencies"), ("", "Code")];
-            let labels = [format!("Dependencies  {}", self.security.vulnerabilities.len()), format!("Code  {}", self.security.code.len())];
+            let labels = [trf("Dependencies  {0}", &[&self.security.vulnerabilities.len().to_string()]), format!("Code  {}", self.security.code.len())];
             let options: Vec<(&str, &str)> = views.iter().zip(&labels).map(|((g, _), l)| (*g, l.as_str())).collect();
             let selected = if self.security.view == View::Dependencies { 0 } else { 1 };
             if let Some(index) = widgets::segmented(ui, &th, &options, selected) {
@@ -304,7 +305,7 @@ impl App {
                     View::Code => self.security.code.iter().filter(|f| f.severity == severity).count(),
                 };
                 let shown = !self.security.hidden.contains(&severity);
-                if widgets::chip(ui, &th, None, &format!("{} {count}", severity.label()), shown && count > 0).clicked() {
+                if widgets::chip(ui, &th, None, &format!("{} {count}", tr(severity.label())), shown && count > 0).clicked() {
                     if shown {
                         self.security.hidden.push(severity);
                     } else {
@@ -319,14 +320,14 @@ impl App {
                 ui.add_space(12.0);
                 let status = if reviewing {
                     let (done, total) = self.security.review_progress;
-                    format!("AI review… {done} / {total}")
+                    trf("AI review… {0} / {1}", &[&done.to_string(), &total.to_string()])
                 } else if scanning {
                     match self.security.progress {
-                        Some((done, total)) if total > 0 => format!("Reading advisories… {done} / {total}"),
-                        _ => format!("Checking {} packages…", self.security.dependencies.len()),
+                        Some((done, total)) if total > 0 => trf("Reading advisories… {0} / {1}", &[&done.to_string(), &total.to_string()]),
+                        _ => trf("Checking {0} packages…", &[&self.security.dependencies.len().to_string()]),
                     }
                 } else if let Some(at) = self.security.checked_at {
-                    format!("{} packages checked {}", self.security.dependencies.len(), ago(at))
+                    trf("{0} packages checked {1}", &[&self.security.dependencies.len().to_string(), &ago(at)])
                 } else {
                     String::new()
                 };
@@ -370,7 +371,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 widgets::icon(ui, icons::ERROR, 18.0, c.error);
-                ui.add(egui::Label::new(egui::RichText::new(format!("The vulnerability database could not be reached: {error}")).font(widgets::body()).color(c.error)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(trf("The vulnerability database could not be reached: {0}", &[&error])).font(widgets::body()).color(c.error)).wrap());
             });
         }
 
@@ -382,7 +383,7 @@ impl App {
             let (glyph, title, detail) = match self.security.view {
                 View::Dependencies if scanning => (icons::SHIELD, "Checking the packages…", String::new()),
                 View::Dependencies if self.security.vulnerabilities.is_empty() && self.security.checked_at.is_some() => {
-                    let mut detail = format!("{} package(s) checked against OSV (CVE, GitHub advisories, RustSec, Go).", self.security.dependencies.len());
+                    let mut detail = trf("{0} package(s) checked against OSV (CVE, GitHub advisories, RustSec, Go).", &[&self.security.dependencies.len().to_string()]);
                     for note in &self.security.notes {
                         detail.push('\n');
                         detail.push_str(note);
@@ -423,22 +424,22 @@ impl App {
                         View::Dependencies => {
                             let v = &self.security.vulnerabilities[index];
                             let id = v.advisory.cve().unwrap_or(&v.advisory.id).to_string();
-                            let fixed = v.fixed.as_ref().map(|f| format!(", fixed in {f}")).unwrap_or_default();
+                            let fixed = v.fixed.as_ref().map(|f| trf(", fixed in {0}", &[f])).unwrap_or_default();
                             let project = v.dependency.project.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
-                            let how = if v.dependency.direct { "direct" } else { "transitive" };
+                            let how = tr(if v.dependency.direct { "direct" } else { "transitive" });
                             (v.advisory.severity, format!("{id}  ·  {}", v.advisory.title()), format!("{} {}{fixed}   ·   {how}, {project}", v.dependency.name, v.dependency.version))
                         }
                         View::Code => {
                             let f = &self.security.code[index];
                             let shown = f.file.strip_prefix(&root).unwrap_or(&f.file).display().to_string();
-                            let source = if f.source == Source::Ai { "AI" } else { "Rule" };
+                            let source = tr(if f.source == Source::Ai { "AI" } else { "Rule" });
                             (f.severity, f.title.clone(), format!("{shown}:{}   ·   {source}", f.line))
                         }
                     };
                     let (bg, fg) = severity_colors(&th, severity);
                     let pill = Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 10.0), vec2(64.0, 20.0));
                     ui.painter().rect_filled(pill, CornerRadius::same(10), bg);
-                    ui.painter().text(pill.center(), Align2::CENTER_CENTER, severity.label(), widgets::label_small(), fg);
+                    ui.painter().text(pill.center(), Align2::CENTER_CENTER, tr(severity.label()), widgets::label_small(), fg);
                     let x = pill.right() + 10.0;
                     let width = rect.right() - x - 10.0;
                     widgets::paint_text_clipped(ui, pos2(x, rect.top() + 14.0), width, &first, widgets::body(), c.on_surface);
@@ -512,7 +513,7 @@ fn sort_code(code: &mut Vec<CodeFinding>) {
 fn severity_line(ui: &mut Ui, th: &Theme, severity: Severity, extra: &str) {
     ui.horizontal(|ui| {
         let (bg, fg) = severity_colors(th, severity);
-        widgets::badge(ui, severity.label(), bg, fg);
+        widgets::badge(ui, tr(severity.label()), bg, fg);
         if !extra.is_empty() {
             widgets::text(ui, extra, widgets::small(), th.c.on_surface_variant);
         }
@@ -542,7 +543,7 @@ fn vulnerability_details(ui: &mut Ui, th: &Theme, vulnerability: &Vulnerability)
     });
     ui.add_space(8.0);
     widgets::section(ui, th, "Package");
-    let kind = if dependency.direct { "direct dependency" } else { "transitive dependency (brought in by another package)" };
+    let kind = tr(if dependency.direct { "direct dependency" } else { "transitive dependency (brought in by another package)" });
     widgets::text(ui, format!("{} {} {} — {kind}", dependency.ecosystem.label(), dependency.name, dependency.version), widgets::body(), c.on_surface);
     let manifest = dependency.manifest.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
     let label = if dependency.line > 0 { format!("{manifest}:{}", dependency.line) } else { manifest };
@@ -553,7 +554,7 @@ fn vulnerability_details(ui: &mut Ui, th: &Theme, vulnerability: &Vulnerability)
     widgets::section(ui, th, "Fix");
     match &vulnerability.fixed {
         Some(version) => {
-            widgets::text(ui, format!("Update to {version} or later."), widgets::body(), c.success);
+            widgets::text(ui, trf("Update to {0} or later.", &[version]), widgets::body(), c.success);
             let command = fix_command(dependency, version);
             ui.horizontal(|ui| {
                 egui::Frame::NONE.fill(c.surface_container_highest).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
@@ -582,7 +583,7 @@ fn vulnerability_details(ui: &mut Ui, th: &Theme, vulnerability: &Vulnerability)
         widgets::text(ui, vector, widgets::mono(11.5), c.outline);
     }
     if !advisory.published.is_empty() {
-        widgets::text(ui, format!("Published {}", advisory.published.split('T').next().unwrap_or("")), widgets::small(), c.outline);
+        widgets::text(ui, trf("Published {0}", &[advisory.published.split('T').next().unwrap_or("")]), widgets::small(), c.outline);
     }
     if !advisory.references.is_empty() {
         ui.add_space(8.0);
@@ -599,7 +600,7 @@ fn finding_details(ui: &mut Ui, th: &Theme, finding: &CodeFinding, root: &Path) 
     let mut open = None;
     ui.add(egui::Label::new(egui::RichText::new(&finding.title).font(widgets::title()).color(c.on_surface)).wrap());
     ui.add_space(4.0);
-    let source = if finding.source == Source::Ai { "found by the AI review" } else { "found by a rule" };
+    let source = tr(if finding.source == Source::Ai { "found by the AI review" } else { "found by a rule" });
     severity_line(ui, th, finding.severity, &format!("{}  ·  {source}", finding.reference));
     ui.add_space(4.0);
     let shown = finding.file.strip_prefix(root).unwrap_or(&finding.file).display().to_string();

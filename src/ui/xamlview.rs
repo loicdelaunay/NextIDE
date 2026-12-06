@@ -3,6 +3,7 @@
 //! code-behind at the class or method (found in the code-behind, else with the code index).
 
 use super::app::App;
+use crate::core::i18n::trf;
 use crate::core::xaml::{self, Target};
 use std::path::Path;
 
@@ -40,8 +41,8 @@ impl App {
             }
         }
         match target {
-            Target::Class(full) => self.toast(format!("The class {full} was not found."), None),
-            Target::Handler(method) => self.toast(format!("No method {method} in the code-behind."), None),
+            Target::Class(full) => self.toast(trf("The class {0} was not found.", &[&full]), None),
+            Target::Handler(method) => self.toast(trf("No method {0} in the code-behind.", &[&method]), None),
         }
         true
     }
@@ -53,7 +54,7 @@ impl App {
         Some(super::tech::HeaderChip {
             glyph: if to_code { super::icons::CODE } else { super::icons::WIDGETS },
             text: if to_code { "Code-behind".into() } else { "Markup".into() },
-            tooltip: format!("Open {}", other.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+            tooltip: trf("Open {0}", &[&other.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]),
             selected: false,
             action: super::tech::ChipAction::Open(other),
         })

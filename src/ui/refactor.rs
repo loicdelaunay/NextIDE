@@ -11,6 +11,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::generate::{self, TypeShape};
+use crate::core::i18n::{tr, trf};
 use crate::core::lsp::{self, CodeAction};
 use crate::core::refactor::{self, Group};
 use crate::core::syntax::Language;
@@ -58,6 +59,17 @@ impl Item {
         }
     }
 
+    /// The title as shown: NextIDE's own entries in the interface language, the server's as sent.
+    pub fn label(&self) -> String {
+        match self {
+            Item::Server(action) => action.title.clone(),
+            Item::MoveType(name) => trf("Move type to {0}.cs", &[name]),
+            Item::RenameFile(name) => trf("Rename file to {0}.cs", &[name]),
+            Item::SafeDelete(name) => trf("Safe delete '{0}'…", &[name]),
+            _ => tr(&self.title()).to_string(),
+        }
+    }
+
     fn icon(&self) -> &'static str {
         match self {
             Item::Rename => icons::EDIT_NOTE,
@@ -101,7 +113,7 @@ impl ActionsPopup {
     /// The entries shown: filtered by the typed text, in group order.
     pub fn visible(&self) -> Vec<(Group, Item)> {
         let filter = self.filter.to_lowercase();
-        let mut items: Vec<(Group, Item)> = self.items.iter().filter(|(_, item)| filter.is_empty() || item.title().to_lowercase().contains(&filter)).cloned().collect();
+        let mut items: Vec<(Group, Item)> = self.items.iter().filter(|(_, item)| filter.is_empty() || item.title().to_lowercase().contains(&filter) || item.label().to_lowercase().contains(&filter)).cloned().collect();
         items.sort_by_key(|(group, _)| *group);
         items
     }
@@ -200,9 +212,9 @@ impl App {
         }
         let kind = self.server_kind(index).filter(|k| self.client(*k).is_some());
         let note = match (kind, self.server_kind(index)) {
-            (None, Some(server)) => Some(format!("{} is not running: only NextIDE's own entries are listed.", server.label())),
-            (None, None) => Some("No language server for this file type: only NextIDE's own entries are listed.".to_string()),
-            (Some(server), _) if !self.server_ready(server) => Some(format!("{} is still loading the projects: some entries may be missing.", server.label())),
+            (None, Some(server)) => Some(trf("{0} is not running: only NextIDE's own entries are listed.", &[server.label()])),
+            (None, None) => Some(tr("No language server for this file type: only NextIDE's own entries are listed.").to_string()),
+            (Some(server), _) if !self.server_ready(server) => Some(trf("{0} is still loading the projects: some entries may be missing.", &[server.label()])),
             _ => None,
         };
         let anchor = self.caret_anchor().unwrap_or(pos2(240.0, 200.0));
@@ -390,11 +402,11 @@ impl App {
     /// Renames a file on disk and the documents showing it, and tells the servers.
     pub(super) fn rename_file(&mut self, from: &Path, to: &Path) -> bool {
         if to.exists() {
-            self.error(format!("{} already exists.", to.display()));
+            self.error(trf("{0} already exists.", &[&to.display().to_string()]));
             return false;
         }
         if let Err(error) = std::fs::rename(from, to) {
-            self.error(format!("Could not rename: {error}"));
+            self.error(trf("Could not rename: {0}", &[&error.to_string()]));
             return false;
         }
         for (_, client) in self.all_clients() {
@@ -414,7 +426,7 @@ impl App {
             }
         }
         self.files_changed(&[from.to_path_buf(), to.to_path_buf()]);
-        self.toast(format!("Renamed to {}.", to.file_name().and_then(|n| n.to_str()).unwrap_or("")), None);
+        self.toast(trf("Renamed to {0}.", &[to.file_name().and_then(|n| n.to_str()).unwrap_or("")]), None);
         true
     }
 
@@ -430,19 +442,19 @@ impl App {
         };
         let target = doc.path.with_file_name(format!("{}.cs", moved.name));
         if target.exists() {
-            self.error(format!("{} already exists.", target.display()));
+            self.error(trf("{0} already exists.", &[&target.display().to_string()]));
             return;
         }
         let bom = if doc.bom { "\u{feff}" } else { "" };
         let new_file = if doc.buffer.text_for_save().contains("\r\n") { moved.new_file.replace('\n', "\r\n") } else { moved.new_file.clone() };
         if let Err(error) = std::fs::write(&target, format!("{bom}{new_file}")) {
-            self.error(format!("Could not write {}: {error}", target.display()));
+            self.error(trf("Could not write {0}: {1}", &[&target.display().to_string(), &error.to_string()]));
             return;
         }
         self.replace_doc_text(index, &moved.remaining);
         self.save_doc(index);
         self.files_changed(&[target.clone()]);
-        self.toast(format!("{} moved to {}.cs.", moved.name, moved.name), None);
+        self.toast(trf("{0} moved to {1}.cs.", &[&moved.name, &moved.name]), None);
     }
 
     /// Safe delete: the declaration at the caret is removed when nothing uses it; otherwise its
@@ -505,8 +517,8 @@ impl App {
         let Some(index) = self.doc_index(path) else { return };
         if !usages.is_empty() {
             let items: Vec<Usage> = self.locations_to_usages(&usages);
-            let title = format!("{} — {} usage(s): not deleted", declaration.name, items.len());
-            self.toast(format!("'{}' is used {} time(s): nothing was deleted.", declaration.name, items.len()), None);
+            let title = trf("{0} — {1} usage(s): not deleted", &[&declaration.name, &items.len().to_string()]);
+            self.toast(trf("'{0}' is used {1} time(s): nothing was deleted.", &[&declaration.name, &items.len().to_string()]), None);
             self.usages = (title.clone(), items.clone());
             self.show_usages(title, items, None);
             return;
@@ -517,7 +529,7 @@ impl App {
         }
         let text = self.docs[index].buffer.text();
         self.replace_doc_text(index, &refactor::delete_range(&text, declaration.delete));
-        self.toast(format!("'{}' had no usages: deleted.", declaration.name), None);
+        self.toast(trf("'{0}' had no usages: deleted.", &[&declaration.name]), None);
     }
 
     fn locations_to_usages(&self, locations: &[lsp::Location]) -> Vec<Usage> {
@@ -618,7 +630,7 @@ impl App {
                         if section != Some(*group) {
                             section = Some(*group);
                             ui.add_space(4.0);
-                            widgets::text(ui, format!("  {}", group.title()), widgets::label_small(), c.primary);
+                            widgets::text(ui, format!("  {}", tr(group.title())), widgets::label_small(), c.primary);
                             ui.add_space(2.0);
                         }
                         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
@@ -636,9 +648,9 @@ impl App {
                         widgets::paint_icon(ui, Rect::from_min_size(rect.min + vec2(6.0, 3.0), egui::Vec2::splat(20.0)), item.icon(), 16.0, c.primary);
                         let source = item.source();
                         let source_width = if source.is_empty() { 0.0 } else { 64.0 };
-                        widgets::paint_text_clipped(ui, pos2(rect.left() + 32.0, rect.center().y), rect.width() - 44.0 - source_width, &item.title(), widgets::body(), fg);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 32.0, rect.center().y), rect.width() - 44.0 - source_width, &item.label(), widgets::body(), fg);
                         if !source.is_empty() {
-                            widgets::paint_text_clipped(ui, pos2(rect.right() - source_width, rect.center().y), source_width - 6.0, source, widgets::small(), c.outline);
+                            widgets::paint_text_clipped(ui, pos2(rect.right() - source_width, rect.center().y), source_width - 6.0, tr(source), widgets::small(), c.outline);
                         }
                         if response.clicked() {
                             clicked = Some(row);
@@ -727,13 +739,13 @@ impl App {
                 self.analysis.actions.as_mut()?.previews.insert(title, preview.clone());
                 Some(preview)
             }
-            Item::Rename => Some(note_preview("Renames the symbol and every usage in the solution (language server).")),
-            Item::RenameFile(name) => Some(note_preview(&format!("Renames the file to {name}.cs. The code does not change."))),
-            Item::MoveToFolder => Some(note_preview("Moves the file to another folder of the project, then offers to change its namespace to the folder's.")),
+            Item::Rename => Some(note_preview(tr("Renames the symbol and every usage in the solution (language server)."))),
+            Item::RenameFile(name) => Some(note_preview(&trf("Renames the file to {0}.cs. The code does not change.", &[name]))),
+            Item::MoveToFolder => Some(note_preview(tr("Moves the file to another folder of the project, then offers to change its namespace to the folder's."))),
             Item::MoveType(_) => {
                 let moved = refactor::move_type_to_file(&text, &stem, byte)?;
                 let lines = lsp::preview_lines(&text, &moved.remaining, 1, 24);
-                Some(CodePreview::Ready { lines, others: vec![(format!("{}.cs (new file, {} lines)", moved.name, moved.new_file.lines().count()), 1)], resolved: Value::Null })
+                Some(CodePreview::Ready { lines, others: vec![(trf("{0}.cs (new file, {1} lines)", &[&moved.name, &moved.new_file.lines().count().to_string()]), 1)], resolved: Value::Null })
             }
             Item::SafeDelete(_) => {
                 let declaration = refactor::declaration_at(doc.language, &text, byte)?;
@@ -765,7 +777,7 @@ impl App {
             ui.set_width(420.0);
             ui.horizontal(|ui| {
                 widgets::icon(ui, icons::NOTE_ADD, 20.0, c.primary);
-                widgets::text(ui, format!("Generate a constructor for {}", dialog.shape.name), widgets::title(), c.on_surface);
+                widgets::text(ui, trf("Generate a constructor for {0}", &[&dialog.shape.name]), widgets::title(), c.on_surface);
             });
             ui.add_space(4.0);
             widgets::text(ui, "Members the constructor sets:", widgets::body(), c.on_surface_variant);
@@ -774,8 +786,8 @@ impl App {
                 let m = &dialog.shape.members[*member];
                 ui.horizontal(|ui| {
                     ui.checkbox(on, "");
-                    widgets::text(ui, &m.name, widgets::mono(12.5), c.on_surface);
-                    widgets::text(ui, format!("{}{}", m.ty, if m.property { " (property)" } else { "" }), widgets::small(), c.outline);
+                    ui.label(egui::RichText::new(&m.name).font(widgets::mono(12.5)).color(c.on_surface));
+                    widgets::text(ui, format!("{}{}", m.ty, if m.property { tr(" (property)") } else { "" }), widgets::small(), c.outline);
                 });
             }
             let chosen: Vec<usize> = dialog.members.iter().filter(|(_, on)| *on).map(|(i, _)| *i).collect();

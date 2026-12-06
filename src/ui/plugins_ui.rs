@@ -250,7 +250,7 @@ impl App {
     /// Runs an external tool (menu, shortcut, command palette): asks first what must be asked.
     pub(super) fn run_external_tool(&mut self, id: &str, file: Option<PathBuf>) {
         let Some(tool) = plugins::tools(&plugins::registry()).into_iter().find(|t| t.id == id) else {
-            self.error(format!("The external tool {id} is not available any more"));
+            self.error(crate::core::i18n::trf("The external tool {0} is not available any more", &[id]));
             return;
         };
         let trust = !self.plugin_trusted(tool.source, &tool.plugin_dir, &tool.fingerprint);
@@ -382,7 +382,8 @@ impl App {
         if query.is_empty() {
             return Vec::new();
         }
-        let mut scored: Vec<(i32, Action)> = Command::ALL.iter().filter_map(|c| Some((crate::core::index::match_score(query, c.title())?, Action::Command(*c)))).collect();
+        // The title as shown matches too (the interface may be in another language).
+        let mut scored: Vec<(i32, Action)> = Command::ALL.iter().filter_map(|c| Some((crate::core::index::match_score(query, c.title()).max(crate::core::index::match_score(query, crate::core::i18n::tr(c.title())))?, Action::Command(*c)))).collect();
         for tool in plugins::tools(&plugins::registry()) {
             if let Some(score) = crate::core::index::match_score(query, &tool.tool.name) {
                 scored.push((score, Action::Tool(tool.id.clone())));
@@ -426,7 +427,7 @@ impl App {
         let kind = ServerKind::Plugin(index);
         let Some(plugins::ServerRef { server, source, fingerprint, plugin_dir }) = plugins::servers(&plugins::registry()).into_iter().nth(index as usize) else { return };
         if !self.plugin_trusted(source, &plugin_dir, &fingerprint) {
-            self.servers.insert(kind, LangServer::off(format!("{} comes with this solution and waits for your permission to run.", server.name)));
+            self.servers.insert(kind, LangServer::off(crate::core::i18n::trf("{0} comes with this solution and waits for your permission to run.", &[&server.name])));
             if self.plugins.pending_server.is_none() {
                 self.plugins.pending_server = Some(PendingServer { plugin_dir, fingerprint, name: server.name.clone() });
             }
@@ -454,7 +455,7 @@ impl App {
                 state.client = Some(client);
                 state.base_settings = settings;
                 state.state = LspState::Starting;
-                state.status = format!("Starting {}…", kind.label());
+                state.status = crate::core::i18n::trf("Starting {0}…", &[&kind.label()]);
                 self.servers.insert(kind, state);
                 for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
                     doc.synced_version = None;
@@ -481,14 +482,11 @@ impl App {
                 ui.set_width(520.0);
                 ui.horizontal(|ui| {
                     widgets::icon(ui, if pending.trust { icons::SHIELD } else { icons::BUILD }, 24.0, c.secondary);
-                    widgets::text(ui, &pending.tool.tool.name, widgets::title_large(), c.on_surface);
+                    ui.label(egui::RichText::new(&pending.tool.tool.name).font(widgets::title_large()).color(c.on_surface));
                 });
                 ui.add_space(8.0);
                 if pending.trust {
-                    let message = format!(
-                        "This tool comes with the solution (.nextide/plugins/{}). It runs a command on your computer:",
-                        pending.tool.plugin.trim_start_matches("solution.")
-                    );
+                    let message = crate::core::i18n::trf("This tool comes with the solution (.nextide/plugins/{0}). It runs a command on your computer:", &[pending.tool.plugin.trim_start_matches("solution.")]);
                     ui.add(egui::Label::new(egui::RichText::new(message).font(widgets::body()).color(c.on_surface_variant)).wrap());
                     widgets::card(ui, c.surface_container_highest, |ui| {
                         ui.set_width(ui.available_width());
@@ -537,10 +535,10 @@ impl App {
                 ui.set_width(520.0);
                 ui.horizontal(|ui| {
                     widgets::icon(ui, icons::SHIELD, 24.0, c.secondary);
-                    widgets::text(ui, format!("Start {}?", pending.name), widgets::title_large(), c.on_surface);
+                    widgets::text(ui, crate::core::i18n::trf("Start {0}?", &[&pending.name]), widgets::title_large(), c.on_surface);
                 });
                 ui.add_space(8.0);
-                let message = format!("This language server is declared by the solution ({}). Starting it runs a program on your computer. Start it only if you trust where this repository comes from.", pending.plugin_dir.display());
+                let message = crate::core::i18n::trf("This language server is declared by the solution ({0}). Starting it runs a program on your computer. Start it only if you trust where this repository comes from.", &[&pending.plugin_dir.display().to_string()]);
                 ui.add(egui::Label::new(egui::RichText::new(message).font(widgets::body()).color(c.on_surface_variant)).wrap());
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::right_to_left(Align::Center), |ui| {
@@ -574,7 +572,7 @@ impl App {
             let mut create = false;
             let modal = egui::Modal::new(Id::unique("plugin-new-file")).frame(widgets::dialog_frame(th)).show(ui.ctx(), |ui| {
                 ui.set_width(420.0);
-                widgets::text(ui, format!("New .{} file", new_file.extension), widgets::title_large(), c.on_surface);
+                widgets::text(ui, crate::core::i18n::trf("New .{0} file", &[&new_file.extension]), widgets::title_large(), c.on_surface);
                 ui.add_space(8.0);
                 let response = widgets::text_field(ui, th, &mut new_file.name, "File name", Some(icons::DESCRIPTION), 0.0, false);
                 if new_file.focus > 0 {
@@ -602,7 +600,7 @@ impl App {
                 let stem = name.strip_suffix(&format!(".{}", new_file.extension)).unwrap_or(name).to_string();
                 let path = new_file.directory.join(format!("{stem}.{}", new_file.extension));
                 if path.exists() {
-                    self.error(format!("{} already exists", path.display()));
+                    self.error(crate::core::i18n::trf("{0} already exists", &[&path.display().to_string()]));
                     self.plugins.new_file = Some(new_file);
                 } else {
                     match std::fs::write(&path, new_file.body.replace("$NAME$", &stem)) {
@@ -610,7 +608,7 @@ impl App {
                             self.explorer.refresh();
                             self.open_file(&path);
                         }
-                        Err(error) => self.error(format!("Cannot create {}: {error}", path.display())),
+                        Err(error) => self.error(crate::core::i18n::trf("Cannot create {0}: {1}", &[&path.display().to_string(), &error.to_string()])),
                     }
                 }
             } else if keep {
@@ -636,7 +634,7 @@ impl App {
                     self.error(error);
                 }
             }
-            if widgets::button(ui, th, Btn::Text, Some(icons::REFRESH), "Reload").on_hover_text("Read the plugin folders again").clicked() {
+            if widgets::button(ui, th, Btn::Text, Some(icons::REFRESH), "Reload").on_hover_text(crate::core::i18n::tr("Read the plugin folders again")).clicked() {
                 reload = true;
             }
             if widgets::button(ui, th, Btn::Text, Some(icons::BUILD), "New external tool…").clicked() && self.plugins.form.is_none() {
@@ -648,7 +646,7 @@ impl App {
             let mut name = std::mem::take(&mut self.plugins.new_plugin);
             let response = widgets::text_field(ui, th, &mut name, "New plugin name", Some(icons::EXTENSION), 260.0, false);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if (widgets::button(ui, th, Btn::Text, Some(icons::ADD), "New plugin…").on_hover_text("Creates the folder and a commented plugin.json, opened in the editor").clicked() || enter) && !name.trim().is_empty() {
+            if (widgets::button(ui, th, Btn::Text, Some(icons::ADD), "New plugin…").on_hover_text(crate::core::i18n::tr("Creates the folder and a commented plugin.json, opened in the editor")).clicked() || enter) && !name.trim().is_empty() {
                 match plugins::create_plugin(&global, &name) {
                     Ok(path) => {
                         name.clear();
@@ -683,16 +681,16 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     widgets::icon(ui, icons::EXTENSION, 20.0, if plugin.active() { c.primary } else { c.outline });
-                    widgets::text(ui, plugin.title(), widgets::label(), c.on_surface);
+                    ui.label(egui::RichText::new(plugin.title()).font(widgets::label()).color(c.on_surface));
                     if !plugin.manifest.version.is_empty() {
-                        widgets::text(ui, &plugin.manifest.version, widgets::small(), c.on_surface_variant);
+                        ui.label(egui::RichText::new(&plugin.manifest.version).font(widgets::small()).color(c.on_surface_variant));
                     }
                     if plugin.source == Source::Solution {
-                        widgets::badge(ui, "this solution", c.tertiary_container, c.on_tertiary_container);
+                        widgets::badge(ui, crate::core::i18n::tr("this solution"), c.tertiary_container, c.on_tertiary_container);
                     }
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::right_to_left(Align::Center), |ui| {
                         let mut on = plugin.enabled;
-                        if widgets::switch(ui, th, &mut on).on_hover_text(if on { "Disable this plugin" } else { "Enable this plugin" }).changed() {
+                        if widgets::switch(ui, th, &mut on).on_hover_text(crate::core::i18n::tr(if on { "Disable this plugin" } else { "Enable this plugin" })).changed() {
                             toggle = Some((plugin.id.clone(), on));
                         }
                         if widgets::icon_button(ui, th, icons::EDIT, "Open plugin.json").clicked() {
@@ -722,7 +720,7 @@ impl App {
                     let detail = if shortcut.is_empty() { tool.command.clone() } else { format!("{}   ·   {shortcut}", tool.command) };
                     ui.horizontal(|ui| {
                         widgets::icon(ui, icons::BUILD, 15.0, c.on_surface_variant);
-                        widgets::text(ui, &tool.name, widgets::body(), c.on_surface);
+                        ui.label(egui::RichText::new(&tool.name).font(widgets::body()).color(c.on_surface));
                         widgets::text(ui, detail, widgets::mono(11.5), c.on_surface_variant);
                     });
                 }
@@ -735,7 +733,7 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         widgets::icon(ui, icons::AUTO_AWESOME, 15.0, c.on_surface_variant);
-                        widgets::text(ui, &server.name, widgets::body(), c.on_surface);
+                        ui.label(egui::RichText::new(&server.name).font(widgets::body()).color(c.on_surface));
                         let extensions = server.extensions.iter().map(|e| format!(".{}", e.trim_start_matches('.'))).collect::<Vec<_>>().join(" ");
                         let detail = match state {
                             Some(state) => format!("{extensions}   ·   {state}"),
@@ -769,7 +767,7 @@ impl App {
             let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(130.0, 34.0), egui::Sense::hover());
-                    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, widgets::label(), c.on_surface);
+                    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, crate::core::i18n::tr(label), widgets::label(), c.on_surface);
                     add(ui);
                 });
             };
@@ -821,7 +819,7 @@ impl App {
             form.error = if form.tool.name.trim().is_empty() || form.tool.command.trim().is_empty() {
                 Some("A name and a command are needed.".to_string())
             } else if !shortcut.is_empty() && keymap::normalize_shortcut(&shortcut).is_none() {
-                Some(format!("“{shortcut}” is not a shortcut (examples: Ctrl+Alt+G, Ctrl+K G, F7)."))
+                Some(crate::core::i18n::trf("“{0}” is not a shortcut (examples: Ctrl+Alt+G, Ctrl+K G, F7).", &[&shortcut]))
             } else {
                 None
             };

@@ -9,6 +9,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::db::keys;
 use crate::core::engines::{self, Engine};
+use crate::core::i18n::{tr, trf};
 use crate::core::mobile::{self, Device};
 use egui::Ui;
 use std::path::{Path, PathBuf};
@@ -72,12 +73,12 @@ impl App {
                 widgets::icon(ui, icons::DEVELOPER_BOARD, 18.0, c.on_secondary_container);
                 widgets::text(ui, engine.label(), widgets::label(), c.on_secondary_container);
             });
-            ui.add(egui::Label::new(egui::RichText::new(engine.note()).font(widgets::small()).color(c.on_secondary_container)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(tr(engine.note())).font(widgets::small()).color(c.on_secondary_container)).wrap());
             ui.horizontal_wrapped(|ui| match &engine {
                 Engine::Unity { .. } => {
                     let current = self.solution.as_ref().map(|s| s.path.clone());
                     if let Some(sln) = engines::unity_solution(&root).filter(|s| current.as_ref() != Some(s)) {
-                        if widgets::button(ui, th, Btn::Text, Some(icons::FOLDER_OPEN), &format!("Open {}", sln.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).clicked() {
+                        if widgets::button(ui, th, Btn::Text, Some(icons::FOLDER_OPEN), &trf("Open {0}", &[&sln.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()])).clicked() {
                             open_solution = Some(sln);
                         }
                     }
@@ -89,7 +90,7 @@ impl App {
                 }
                 Engine::Unreal { modules, .. } => {
                     if !modules.is_empty() {
-                        widgets::text(ui, format!("Modules: {}", modules.join(", ")), widgets::small(), c.on_secondary_container);
+                        widgets::text(ui, trf("Modules: {0}", &[&modules.join(", ")]), widgets::small(), c.on_secondary_container);
                     }
                 }
             });
@@ -100,7 +101,7 @@ impl App {
         if godot {
             let mut executable = self.db.setting_or(keys::GODOT_EXECUTABLE, "");
             if executable.is_empty() {
-                if let Some(file) = rfd::FileDialog::new().set_title("Godot's executable (Godot .NET for C# projects)").pick_file() {
+                if let Some(file) = rfd::FileDialog::new().set_title(tr("Godot's executable (Godot .NET for C# projects)")).pick_file() {
                     executable = file.to_string_lossy().to_string();
                     self.db.set_setting(keys::GODOT_EXECUTABLE, &executable);
                 }
@@ -172,12 +173,12 @@ impl App {
         let mut rescan = false;
         let mut start_avd: Option<String> = None;
         let mut install: Option<&'static str> = None;
-        let shown = if platform == "maccatalyst" { "This Mac".to_string() } else { current.unwrap_or_else(|| "No device".into()) };
+        let shown = if platform == "maccatalyst" { tr("This Mac").to_string() } else { current.unwrap_or_else(|| tr("No device").into()) };
         let icon = egui::RichText::new(icons::SMARTPHONE).font(widgets::icon_font(16.0)).color(if missing.is_some() { c.warning } else { c.primary });
         egui::ComboBox::from_id_salt("maui-device").width(130.0).selected_text((icon, egui::RichText::new(shown).font(widgets::label()))).show_ui(ui, |ui| {
             ui.set_min_width(260.0);
             if let Some(workload) = missing {
-                if widgets::menu_item(ui, th, icons::DOWNLOAD, &format!("Install the {workload} workload…"), "", true) {
+                if widgets::menu_item(ui, th, icons::DOWNLOAD, &trf("Install the {0} workload…", &[workload]), "", true) {
                     install = Some(workload);
                 }
                 ui.separator();
@@ -195,7 +196,7 @@ impl App {
             if platform == "android" && !self.tech.kinds.avds.is_empty() {
                 ui.separator();
                 for avd in self.tech.kinds.avds.clone() {
-                    if widgets::menu_item(ui, th, icons::PLAY_ARROW, &format!("Start emulator {avd}"), "", true) {
+                    if widgets::menu_item(ui, th, icons::PLAY_ARROW, &trf("Start emulator {0}", &[&avd]), "", true) {
                         start_avd = Some(avd);
                     }
                 }
@@ -206,7 +207,7 @@ impl App {
             }
         })
         .response
-        .on_hover_text("The device the MAUI app starts on (dotnet build -t:Run)");
+        .on_hover_text(tr("The device the MAUI app starts on (dotnet build -t:Run)"));
         if let Some(id) = choose {
             self.tech.kinds.device = Some(id);
         }
@@ -217,7 +218,7 @@ impl App {
             if let Some(emulator) = mobile::android_tool("emulator") {
                 let spec = crate::core::process::ProcessSpec { program: emulator, args: vec!["-avd".into(), avd], cwd: None, env: Default::default() };
                 if let Err(error) = spec.command().spawn() {
-                    self.error(format!("Could not start the emulator: {error}"));
+                    self.error(trf("Could not start the emulator: {0}", &[&error.to_string()]));
                 }
             }
         }

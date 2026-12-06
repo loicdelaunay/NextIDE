@@ -10,6 +10,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::lsp::CodeAction;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -39,17 +40,17 @@ fn typo_at(doc: &Doc, at: usize) -> Option<(std::ops::Range<usize>, String)> {
 /// "Change to …" and "Add to dictionary" in the editor's context menu, on a typo.
 pub fn context_menu(ui: &mut Ui, th: &Theme, doc: &Doc, actions: &mut Vec<EditorAction>) {
     let Some((range, word)) = typo_at(doc, doc.sel.head) else { return };
-    ui.label(egui::RichText::new(format!("  SPELLING: {word}")).font(widgets::label_small()).color(th.c.primary));
+    ui.label(egui::RichText::new(trf("  SPELLING: {0}", &[&word])).font(widgets::label_small()).color(th.c.primary));
     for suggestion in crate::core::spell::suggestions(&word, 3) {
         let replacement = match_case(&word, &suggestion);
-        if widgets::menu_item(ui, th, icons::ABC, &format!("Change to '{replacement}'"), "", !doc.read_only) {
+        if widgets::menu_item(ui, th, icons::ABC, &trf("Change to '{0}'", &[&replacement]), "", !doc.read_only) {
             actions.push(EditorAction::Spelling { range: range.clone(), replacement: Some(replacement), solution: false });
         }
     }
-    if widgets::menu_item(ui, th, icons::ADD, &format!("Add '{word}' to the dictionary"), "", true) {
+    if widgets::menu_item(ui, th, icons::ADD, &trf("Add '{0}' to the dictionary", &[&word]), "", true) {
         actions.push(EditorAction::Spelling { range: range.clone(), replacement: None, solution: false });
     }
-    if widgets::menu_item(ui, th, icons::ADD, &format!("Add '{word}' to the solution's dictionary"), "", true) {
+    if widgets::menu_item(ui, th, icons::ADD, &trf("Add '{0}' to the solution's dictionary", &[&word]), "", true) {
         actions.push(EditorAction::Spelling { range, replacement: None, solution: true });
     }
     ui.separator();
@@ -101,10 +102,10 @@ impl App {
         for suggestion in crate::core::spell::suggestions(&word, 3) {
             let replacement = match_case(&word, &suggestion);
             let edit = json!({ "changes": { uri.clone(): [{ "range": { "start": { "line": start.0, "character": start.1 }, "end": { "line": end.0, "character": end.1 } }, "newText": replacement }] } });
-            actions.push(action(format!("Typo: change to '{replacement}'"), "quickfix.nextide.spelling", json!({ "edit": edit })));
+            actions.push(action(trf("Typo: change to '{0}'", &[&replacement]), "quickfix.nextide.spelling", json!({ "edit": edit })));
         }
-        actions.push(action(format!("Typo: add '{word}' to the dictionary"), "quickfix.nextide.spelling", json!({ "nextide": { "action": "spell-add", "word": word, "solution": false, "preview": "your dictionary (Settings > Inspections)" } })));
-        actions.push(action(format!("Typo: add '{word}' to the solution's dictionary"), "quickfix.nextide.spelling", json!({ "nextide": { "action": "spell-add", "word": word, "solution": true, "preview": ".nextide/dictionary.dic" } })));
+        actions.push(action(trf("Typo: add '{0}' to the dictionary", &[&word]), "quickfix.nextide.spelling", json!({ "nextide": { "action": "spell-add", "word": word, "solution": false, "preview": tr("your dictionary (Settings > Inspections)") } })));
+        actions.push(action(trf("Typo: add '{0}' to the solution's dictionary", &[&word]), "quickfix.nextide.spelling", json!({ "nextide": { "action": "spell-add", "word": word, "solution": true, "preview": ".nextide/dictionary.dic" } })));
         actions
     }
 
@@ -150,10 +151,10 @@ impl App {
             text.push_str(&word);
             text.push('\n');
             if let Err(error) = std::fs::create_dir_all(file.parent().unwrap_or(&root)).and_then(|_| std::fs::write(&file, text)) {
-                self.error(format!("Could not write {}: {error}", file.display()));
+                self.error(trf("Could not write {0}: {1}", &[&file.display().to_string(), &error.to_string()]));
                 return;
             }
-            self.toast(format!("'{word}' added to {}.", file.display()), None);
+            self.toast(trf("'{0}' added to {1}.", &[&word, &file.display().to_string()]), None);
         } else {
             let mut words = self.db.setting_or(keys::SPELL_WORDS, "");
             if !words.is_empty() && !words.ends_with('\n') {
@@ -161,7 +162,7 @@ impl App {
             }
             words.push_str(&word);
             self.db.set_setting(keys::SPELL_WORDS, &words);
-            self.toast(format!("'{word}' added to your dictionary."), None);
+            self.toast(trf("'{0}' added to your dictionary.", &[&word]), None);
         }
         self.analysis.spell_words = None;
         self.analysis_marks_outdated();
@@ -171,7 +172,7 @@ impl App {
     pub(super) fn spelling_settings(&mut self, ui: &mut Ui, th: &Theme) {
         let c = th.c;
         widgets::text(ui, "Spell checker", egui::FontId::new(14.0, super::theme::medium()), c.primary);
-        ui.add(egui::Label::new(egui::RichText::new("English words of comments and strings (SCOWL word list, ~77,000 words, with suffix rules and programming terms), underlined with a discreet wavy line — not problems. Alt+Enter or a right click on a typo: suggestions, Add to dictionary. Only English is included.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(tr("English words of comments and strings (SCOWL word list, ~77,000 words, with suffix rules and programming terms), underlined with a discreet wavy line — not problems. Alt+Enter or a right click on a typo: suggestions, Add to dictionary. Only English is included.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
         ui.add_space(6.0);
         let mut changed = false;
         for (key, title, value, default) in [(keys::SPELL_CHECK, "Check spelling", &SPELL_CHECK, true), (keys::SPELL_IDENTIFIERS, "Also check identifiers (camelCase and snake_case words; noisier)", &SPELL_IDENTIFIERS, false)] {
@@ -196,7 +197,7 @@ impl App {
             changed = true;
         }
         if let Some(root) = self.solution.as_ref().map(|s| s.root.clone()) {
-            widgets::text(ui, format!("The solution's words: {}", solution_dictionary(&root).display()), widgets::small(), c.outline);
+            widgets::text(ui, trf("The solution's words: {0}", &[&solution_dictionary(&root).display().to_string()]), widgets::small(), c.outline);
         }
         if changed {
             self.analysis_marks_outdated();

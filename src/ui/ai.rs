@@ -10,6 +10,7 @@ use super::widgets::{self, Btn};
 use crate::core::ai::{self, AiConfig, ApiMode, FimTemplate, InlineRequest, LocalServer};
 use crate::core::buffer::Buffer;
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::lsp::CompletionItem;
 use crate::core::paths::format_size;
 use crate::core::process::CancelToken;
@@ -414,7 +415,7 @@ impl App {
                     ui.set_width(330.0);
                     widgets::text(ui, title, widgets::label(), c.on_surface);
                     if !detail.is_empty() {
-                        ui.add(egui::Label::new(egui::RichText::new(detail).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(tr(detail)).font(widgets::small()).color(c.on_surface_variant)).wrap());
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
@@ -524,8 +525,8 @@ impl App {
                 Some(Ok((text, seconds))) => {
                     widgets::card(ui, c.surface_container_highest, |ui| {
                         ui.set_width(ui.available_width());
-                        widgets::text(ui, format!("var total = Calculator.Add(1, 2);\nConsole.WriteLine(  ← suggested in {seconds:.2}s:"), widgets::small(), c.on_surface_variant);
-                        widgets::text(ui, if text.is_empty() { "(nothing)" } else { text.as_str() }, widgets::mono(12.5), c.on_surface);
+                        widgets::text(ui, trf("var total = Calculator.Add(1, 2);\nConsole.WriteLine(  ← suggested in {0}s:", &[&format!("{seconds:.2}")]), widgets::small(), c.on_surface_variant);
+                        ui.label(egui::RichText::new(if text.is_empty() { tr("(nothing)") } else { text.as_str() }).font(widgets::mono(12.5)).color(c.on_surface));
                     });
                 }
                 Some(Err(error)) => {
@@ -534,14 +535,14 @@ impl App {
                 None => {}
             }
             if let Some(error) = &self.ai.last_error {
-                ui.add(egui::Label::new(egui::RichText::new(format!("Last request failed: {error}")).font(widgets::small()).color(c.error)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(trf("Last request failed: {0}", &[error])).font(widgets::small()).color(c.error)).wrap());
             }
         });
 
         ui.add_space(10.0);
         ui.add(
             egui::Label::new(
-                egui::RichText::new("Privacy: the code around the caret is sent to the provider you choose. The local model keeps everything on this machine. The API key is stored in nextide.db next to the executable.")
+                egui::RichText::new(tr("Privacy: the code around the caret is sent to the provider you choose. The local model keeps everything on this machine. The API key is stored in nextide.db next to the executable."))
                     .font(widgets::small())
                     .color(c.outline),
             )
@@ -586,16 +587,16 @@ impl App {
                         (Some(_), Some(card)) => {
                             widgets::text(ui, card.summary(), widgets::label(), c.on_surface);
                             let place = match runtime {
-                                Some(r) if r.uses_gpu() => format!("Models run on the graphics card ({}).", r.label()),
-                                Some(_) => format!("The runtime installed uses the CPU: download a model (or click Use the graphics card) to switch to {}.", wanted.label()),
-                                None => format!("Models will run on the graphics card ({}): all their layers in its memory.", wanted.label()),
+                                Some(r) if r.uses_gpu() => trf("Models run on the graphics card ({0}).", &[tr(r.label())]),
+                                Some(_) => trf("The runtime installed uses the CPU: download a model (or click Use the graphics card) to switch to {0}.", &[tr(wanted.label())]),
+                                None => trf("Models will run on the graphics card ({0}): all their layers in its memory.", &[tr(wanted.label())]),
                             };
                             ui.add(egui::Label::new(egui::RichText::new(place).font(widgets::small()).color(c.on_surface_variant)).wrap());
                         }
                         (Some(_), None) => {
                             widgets::text(ui, "No NVIDIA graphics card found", widgets::label(), c.on_surface);
-                            let memory = self.ai.ram_mb.map(|m| format!(" ({:.0} GB of memory)", m as f64 / 1024.0)).unwrap_or_default();
-                            ui.add(egui::Label::new(egui::RichText::new(format!("Models run on the CPU{memory}: the small ones are recommended.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                            let memory = self.ai.ram_mb.map(|m| trf(" ({0} GB of memory)", &[&format!("{:.0}", m as f64 / 1024.0)])).unwrap_or_default();
+                            ui.add(egui::Label::new(egui::RichText::new(trf("Models run on the CPU{0}: the small ones are recommended.", &[&memory])).font(widgets::small()).color(c.on_surface_variant)).wrap());
                         }
                     }
                 });
@@ -630,12 +631,12 @@ impl App {
                         ui.horizontal(|ui| {
                             widgets::text(ui, model.title, widgets::title(), if chosen { c.on_secondary_container } else { c.on_surface });
                             if model.id == recommended.id {
-                                widgets::badge(ui, if gpu.is_some() { "Recommended for your graphics card" } else { "Recommended for your computer" }, c.success, c.surface);
+                                widgets::badge(ui, tr(if gpu.is_some() { "Recommended for your graphics card" } else { "Recommended for your computer" }), c.success, c.surface);
                             }
                         });
-                        widgets::text(ui, format!("{} · {}", model.detail, format_size(model.size_mb as u64 * 1024 * 1024)), widgets::small(), c.on_surface_variant);
+                        widgets::text(ui, format!("{} · {}", tr(model.detail), format_size(model.size_mb as u64 * 1024 * 1024)), widgets::small(), c.on_surface_variant);
                         if too_big {
-                            let need = format!("Needs {:.0} GB of video memory to run fast; on the CPU it is slow.", model.min_vram_mb as f64 / 1024.0);
+                            let need = trf("Needs {0} GB of video memory to run fast; on the CPU it is slow.", &[&format!("{:.0}", model.min_vram_mb as f64 / 1024.0)]);
                             widgets::text(ui, need, widgets::small(), c.warning);
                         }
                     });
@@ -647,7 +648,7 @@ impl App {
                             if !chosen && widgets::button(ui, th, Btn::Text, None, "Use").clicked() {
                                 select = Some(model.id);
                             }
-                            widgets::badge(ui, "downloaded", c.tertiary_container, c.on_tertiary_container);
+                            widgets::badge(ui, tr("downloaded"), c.tertiary_container, c.on_tertiary_container);
                         } else {
                             ui.add_enabled_ui(installing.is_none(), |ui| {
                                 if widgets::button(ui, th, Btn::Filled, Some(icons::DOWNLOAD), "Download").clicked() {
@@ -662,8 +663,8 @@ impl App {
         }
         if let Some(progress) = installing {
             let (text, fraction) = match progress {
-                InstallProgress::Downloading { done, total } if total > 0 => (format!("Downloading… {} / {}", format_size(done), format_size(total)), Some(done as f32 / total as f32)),
-                InstallProgress::Downloading { done, .. } => (format!("Downloading… {}", format_size(done)), None),
+                InstallProgress::Downloading { done, total } if total > 0 => (trf("Downloading… {0} / {1}", &[&format_size(done), &format_size(total)]), Some(done as f32 / total as f32)),
+                InstallProgress::Downloading { done, .. } => (trf("Downloading… {0}", &[&format_size(done)]), None),
                 InstallProgress::Verifying => ("Verifying…".to_string(), None),
                 InstallProgress::Extracting => ("Unpacking the llama.cpp runtime…".to_string(), None),
             };
@@ -673,11 +674,11 @@ impl App {
 
         let runtime = ai::server_executable(&self.paths).is_some();
         let (glyph, color, status) = match &self.ai.local_status {
-            LocalStatus::Ready => (icons::CHECK_CIRCLE, c.success, format!("Running on {}", self.ai.local.as_ref().map(|s| s.base_url()).unwrap_or_default())),
-            LocalStatus::Starting => (icons::HOURGLASS_EMPTY, c.primary, "Loading the model…".to_string()),
-            LocalStatus::Failed(error) => (icons::ERROR, c.error, format!("Could not start: {error}")),
-            LocalStatus::Off if !runtime => (icons::INFO, c.outline, "The llama.cpp runtime (≈ 20–40 MB, from GitHub) is downloaded with the first model.".to_string()),
-            LocalStatus::Off => (icons::INFO, c.outline, "Stopped. It starts automatically when AI assistance is on.".to_string()),
+            LocalStatus::Ready => (icons::CHECK_CIRCLE, c.success, trf("Running on {0}", &[&self.ai.local.as_ref().map(|s| s.base_url()).unwrap_or_default()])),
+            LocalStatus::Starting => (icons::HOURGLASS_EMPTY, c.primary, tr("Loading the model…").to_string()),
+            LocalStatus::Failed(error) => (icons::ERROR, c.error, trf("Could not start: {0}", &[error])),
+            LocalStatus::Off if !runtime => (icons::INFO, c.outline, tr("The llama.cpp runtime (≈ 20–40 MB, from GitHub) is downloaded with the first model.").to_string()),
+            LocalStatus::Off => (icons::INFO, c.outline, tr("Stopped. It starts automatically when AI assistance is on.").to_string()),
         };
         ui.horizontal(|ui| {
             widgets::icon(ui, glyph, 16.0, color);
@@ -688,7 +689,7 @@ impl App {
             if matches!(self.ai.local_status, LocalStatus::Ready | LocalStatus::Starting) {
                 if widgets::button(ui, th, Btn::Text, Some(icons::STOP), "Stop").clicked() {
                     self.stop_local_ai();
-                    self.ai.local_status = LocalStatus::Failed("Stopped by the user.".into());
+                    self.ai.local_status = LocalStatus::Failed(tr("Stopped by the user.").into());
                 }
             } else if can_start && widgets::button(ui, th, Btn::Tonal, Some(icons::PLAY_ARROW), "Start").clicked() {
                 self.start_local_ai();

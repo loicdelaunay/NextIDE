@@ -10,6 +10,7 @@ use super::theme::Theme;
 use super::widgets::{self, Btn};
 use crate::core::build::OutputKind;
 use crate::core::efcore::{self, Command, DbContextInfo, Migration, Target};
+use crate::core::i18n::{tr, trf};
 use crate::core::process::{self, CancelToken};
 use egui::{Align, Layout, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -96,7 +97,7 @@ impl App {
             .or_else(|| self.env.active().and_then(|i| i.sdks().iter().map(|s| s.major).max()));
         let version = major.map(|m| format!("{m}.0.*"));
         let reopen = self.tech.ef.as_ref().map(|w| w.project.clone());
-        self.run_tool(&format!("Install {}", efcore::TOOL.title), false, move |env, sink| efcore::TOOL.install(env, version.as_deref(), &CancelToken::new(), sink));
+        self.run_tool(tr(&format!("Install {}", efcore::TOOL.title)), false, move |env, sink| efcore::TOOL.install(env, version.as_deref(), &CancelToken::new(), sink));
         self.show_tool(Tool::Tools);
         self.tech.ef_after_install = reopen;
     }
@@ -106,7 +107,7 @@ impl App {
         let Some(solution) = self.solution.clone() else { return };
         let version = solution.projects.iter().find(|p| p.path == project).and_then(efcore::ef_version).or_else(|| solution.projects.iter().find_map(efcore::ef_version));
         let project = project.to_path_buf();
-        self.run_tool(&format!("Add {}", efcore::DESIGN_PACKAGE), true, move |env, sink| {
+        self.run_tool(&trf("Add {0}", &[efcore::DESIGN_PACKAGE]), true, move |env, sink| {
             let path = project.to_string_lossy().to_string();
             let mut args = vec!["add", path.as_str(), "package", efcore::DESIGN_PACKAGE];
             if let Some(version) = &version {
@@ -116,7 +117,7 @@ impl App {
             sink(&spec.display(), false);
             match process::run(&spec, &CancelToken::new(), sink)? {
                 Some(0) => Ok(()),
-                Some(code) => Err(format!("dotnet add package exited with code {code}.")),
+                Some(code) => Err(trf("dotnet add package exited with code {0}.", &[&code.to_string()])),
                 None => Err("Cancelled.".into()),
             }
         });
@@ -195,9 +196,9 @@ impl App {
                         (efcore::Level::Error, text) => Some(text),
                         _ => None,
                     }).collect();
-                    Err(if reason.is_empty() { format!("dotnet ef exited with code {code} (see the Tools log).") } else { reason.iter().map(|r| r.trim()).collect::<Vec<_>>().join(" ") })
+                    Err(if reason.is_empty() { trf("dotnet ef exited with code {0} (see the Tools log).", &[&code.to_string()]) } else { reason.iter().map(|r| r.trim()).collect::<Vec<_>>().join(" ") })
                 }
-                Ok(None) => Err("Cancelled.".into()),
+                Ok(None) => Err(tr("Cancelled.").to_string()),
                 Err(error) => Err(error),
             };
             tech::send(tx, move |app| app.ef_finished(command, result));
@@ -307,7 +308,7 @@ impl App {
                 let label_width = 130.0;
                 let dotnet: Vec<&crate::core::project::Project> = solution.projects.iter().filter(|p| p.is_dotnet()).collect();
                 tech::field(ui, th, "Migrations in", label_width, |ui| {
-                    widgets::text(ui, &name, widgets::body(), c.on_surface);
+                    ui.label(egui::RichText::new(&name).font(widgets::body()).color(c.on_surface));
                     if let Some(version) = efcore::TOOL.version(&self.paths) {
                         widgets::text(ui, format!("  ·  dotnet-ef {version}"), widgets::small(), c.outline);
                     }
@@ -337,7 +338,7 @@ impl App {
                             widgets::text(ui, "No DbContext in the project", widgets::small(), c.on_surface_variant);
                         }
                         Some(Ok(list)) => {
-                            let shown = if window.context.is_empty() { "Choose one".to_string() } else { window.context.clone() };
+                            let shown = if window.context.is_empty() { tr("Choose one").to_string() } else { window.context.clone() };
                             egui::ComboBox::from_id_salt("ef-context").width(260.0).selected_text(shown).show_ui(ui, |ui| {
                                 for context in list {
                                     if ui.selectable_label(context.name == window.context, &context.name).on_hover_text(&context.full_name).clicked() && context.name != window.context {
@@ -364,7 +365,7 @@ impl App {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 widgets::icon(ui, icons::WARNING, 17.0, c.warning);
-                                ui.add(egui::Label::new(egui::RichText::new(format!("{} does not reference {}: dotnet ef needs it in the startup project.", startup.name, efcore::DESIGN_PACKAGE)).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(trf("{0} does not reference {1}: dotnet ef needs it in the startup project.", &[&startup.name, efcore::DESIGN_PACKAGE])).font(widgets::small()).color(c.on_surface_variant)).wrap());
                             });
                             if widgets::button(ui, th, Btn::Tonal, Some(icons::ADD), "Add the package").on_hover_text(format!("dotnet add {} package {}", startup.name, efcore::DESIGN_PACKAGE)).clicked() {
                                 add_design = Some(startup.path.clone());
@@ -395,20 +396,20 @@ impl App {
                 // The other commands.
                 ui.horizontal_wrapped(|ui| {
                     ui.add_enabled_ui(ready && !busy, |ui| {
-                        if widgets::button(ui, th, Btn::Tonal, Some(icons::UPGRADE), "Update database").on_hover_text("Apply every pending migration (dotnet ef database update)").clicked() {
+                        if widgets::button(ui, th, Btn::Tonal, Some(icons::UPGRADE), "Update database").on_hover_text(tr("Apply every pending migration (dotnet ef database update)")).clicked() {
                             run = Some(Command::UpdateDatabase(None));
                         }
-                        if widgets::button(ui, th, Btn::Outlined, Some(icons::UNDO), "Remove last migration").on_hover_text("dotnet ef migrations remove --force (reverts it in the database first when applied)").clicked() {
+                        if widgets::button(ui, th, Btn::Outlined, Some(icons::UNDO), "Remove last migration").on_hover_text(tr("dotnet ef migrations remove --force (reverts it in the database first when applied)")).clicked() {
                             run = Some(Command::RemoveMigration);
                         }
-                        if widgets::button(ui, th, Btn::Outlined, Some(icons::DESCRIPTION), "SQL script").on_hover_text("Generate the SQL of every migration and open it in a tab").clicked() {
+                        if widgets::button(ui, th, Btn::Outlined, Some(icons::DESCRIPTION), "SQL script").on_hover_text(tr("Generate the SQL of every migration and open it in a tab")).clicked() {
                             let output = efcore::script_path(&window.project.parent().unwrap_or(Path::new(".")).to_path_buf(), &window.context, None, None);
                             run = Some(Command::Script { from: None, to: None, idempotent: window.idempotent, output });
                         }
                         if widgets::button(ui, th, Btn::Danger, Some(icons::DELETE_SWEEP), "Drop database…").clicked() {
                             window.confirm_drop = true;
                         }
-                        if widgets::button(ui, th, Btn::Text, Some(icons::SCHEMA), "Scaffold…").on_hover_text("Generate a DbContext and entities from an existing database").clicked() {
+                        if widgets::button(ui, th, Btn::Text, Some(icons::SCHEMA), "Scaffold…").on_hover_text(tr("Generate a DbContext and entities from an existing database")).clicked() {
                             window.scaffold = Some(Scaffold { connection: String::new(), provider: 0, output_dir: "Models".into(), context_name: String::new(), force: false });
                         }
                     });
@@ -420,7 +421,7 @@ impl App {
                 if let Some(title) = &window.busy {
                     ui.horizontal(|ui| {
                         widgets::progress(ui, th, None, 120.0);
-                        widgets::text(ui, format!("{title}… (output in the Tools window)"), widgets::small(), c.on_surface_variant);
+                        widgets::text(ui, trf("{0}… (output in the Tools window)", &[tr(title)]), widgets::small(), c.on_surface_variant);
                         if widgets::button(ui, th, Btn::Text, Some(icons::STOP), "Stop").clicked() {
                             if let Some(cancel) = &window.cancel {
                                 cancel.cancel();
@@ -443,7 +444,7 @@ impl App {
                     Some(Ok(list)) => {
                         let applied = list.iter().filter(|m| m.applied == Some(true)).count();
                         let unknown = list.iter().any(|m| m.applied.is_none());
-                        let summary = if unknown { format!("   {} migrations — the database could not be reached, their state is unknown", list.len()) } else { format!("   {} migrations — {applied} applied, {} pending", list.len(), list.len() - applied) };
+                        let summary = if unknown { trf("   {0} migrations — the database could not be reached, their state is unknown", &[&list.len().to_string()]) } else { trf("   {0} migrations — {1} applied, {2} pending", &[&list.len().to_string(), &applied.to_string(), &(list.len() - applied).to_string()]) };
                         widgets::text(ui, summary, widgets::small(), c.on_surface_variant)
                     }
                 };
@@ -458,7 +459,7 @@ impl App {
                         };
                         widgets::paint_icon(ui, egui::Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(18.0, 18.0)), glyph, 17.0, color);
                         ui.painter().text(pos2(rect.left() + 36.0, rect.top() + rect.height() * 0.34), egui::Align2::LEFT_CENTER, &migration.name, widgets::label(), c.on_surface);
-                        ui.painter().text(pos2(rect.left() + 36.0, rect.top() + rect.height() * 0.72), egui::Align2::LEFT_CENTER, format!("{}  ·  {state}", migration.created()), widgets::small(), c.on_surface_variant);
+                        ui.painter().text(pos2(rect.left() + 36.0, rect.top() + rect.height() * 0.72), egui::Align2::LEFT_CENTER, format!("{}  ·  {}", migration.created(), tr(state)), widgets::small(), c.on_surface_variant);
                         let previous = index.checked_sub(1).map(|i| list[i].id.clone());
                         response.context_menu(|ui| {
                             ui.set_min_width(260.0);
@@ -477,7 +478,7 @@ impl App {
                         if response.hovered() || ui.rect_contains_pointer(button) {
                             let click = ui.interact(button, ui.scope_id().with(("ef-to", &migration.id)), Sense::click());
                             widgets::paint_icon(ui, button, icons::UPGRADE, 18.0, if click.hovered() { c.primary } else { c.on_surface_variant });
-                            if click.on_hover_text("Update the database to this migration").clicked() && !busy {
+                            if click.on_hover_text(tr("Update the database to this migration")).clicked() && !busy {
                                 run = Some(Command::UpdateDatabase(Some(migration.id.clone())));
                             }
                         }
@@ -498,7 +499,7 @@ impl App {
             let mut answer = None;
             let keep = tech::modal(ui, th, "ef-drop", 420.0, |ui| {
                 tech::dialog_title(ui, th, icons::WARNING, "Drop the database?");
-                tech::paragraph(ui, th, &format!("dotnet ef database drop deletes the database of {} and all its data. This cannot be undone.", if window.context.is_empty() { name.clone() } else { window.context.clone() }));
+                tech::paragraph(ui, th, &trf("dotnet ef database drop deletes the database of {0} and all its data. This cannot be undone.", &[if window.context.is_empty() { &name } else { &window.context }]));
                 answer = tech::ok_cancel(ui, th, "Drop database", true);
                 answer.is_none()
             });
@@ -535,7 +536,7 @@ impl App {
                 });
                 let has_package = project.as_ref().is_some_and(|p| p.packages.iter().any(|x| x.id.eq_ignore_ascii_case(efcore::PROVIDERS[form.provider].1)));
                 if !has_package {
-                    widgets::text(ui, format!("{} is not referenced by {name}: add it with Manage NuGet packages first.", efcore::PROVIDERS[form.provider].1), widgets::small(), c.warning);
+                    widgets::text(ui, trf("{0} is not referenced by {1}: add it with Manage NuGet packages first.", &[efcore::PROVIDERS[form.provider].1, &name]), widgets::small(), c.warning);
                 }
                 answer = tech::ok_cancel(ui, th, "Scaffold", !form.connection.trim().is_empty());
                 answer.is_none()

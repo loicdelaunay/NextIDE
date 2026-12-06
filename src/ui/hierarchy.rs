@@ -9,6 +9,7 @@ use super::icons;
 use super::panels::empty_state;
 use super::widgets;
 use crate::core::hierarchy::{self, Item};
+use crate::core::i18n::{tr, trf};
 use crate::core::index::{CodeIndex, TextSearchOptions};
 use crate::core::lsp;
 use crate::core::syntax::Language;
@@ -90,7 +91,7 @@ fn index_item(index: &CodeIndex, root: &Path, name: &str, types: bool) -> Option
 }
 
 fn unresolved(name: &str, kind: u8) -> Item {
-    Item { name: name.to_string(), detail: "not in the solution".to_string(), kind, path: None, line: 0, column: 0, raw: serde_json::Value::Null, calls: 0, sites: Vec::new() }
+    Item { name: name.to_string(), detail: tr("not in the solution").to_string(), kind, path: None, line: 0, column: 0, raw: serde_json::Value::Null, calls: 0, sites: Vec::new() }
 }
 
 /// The next level of a hierarchy without the language server (off the UI thread).
@@ -203,7 +204,7 @@ impl App {
                 positions.push(Self::lsp_position(doc, doc.buffer.char_at(line, column)));
             }
             self.analysis.hierarchy.server = Some(kind);
-            self.analysis.hierarchy.message = Some(format!("Asking {}…", kind.label()));
+            self.analysis.hierarchy.message = Some(trf("Asking {0}…", &[kind.label()]));
             self.prepare_hierarchy(kind, path, positions, types, generation);
             return;
         }
@@ -212,7 +213,7 @@ impl App {
         let root = self.solution.as_ref().map(|s| s.root.clone());
         let Some(root) = root else { return };
         if types && language != Language::CSharp {
-            self.analysis.hierarchy.message = Some(format!("The type hierarchy of {} files needs their language server (C# works from the code index too).", language.label()));
+            self.analysis.hierarchy.message = Some(trf("The type hierarchy of {0} files needs their language server (C# works from the code index too).", &[language.label()]));
             return;
         }
         let item = if types {
@@ -234,14 +235,14 @@ impl App {
                 self.analysis.hierarchy.nodes = vec![TreeNode { item, depth: 0, children: None, expanded: true, loading: false }];
                 self.load_hierarchy_children(0);
             }
-            None => self.analysis.hierarchy.message = Some(format!("No {} found at the caret.", if types { "type" } else { "method or function" })),
+            None => self.analysis.hierarchy.message = Some(tr(if types { "No type found at the caret." } else { "No method or function found at the caret." }).to_string()),
         }
     }
 
     /// `textDocument/prepare…Hierarchy` at the first position; the next ones when it finds nothing.
     fn prepare_hierarchy(&mut self, kind: ServerKind, path: PathBuf, mut positions: Vec<lsp::LspPosition>, types: bool, generation: u64) {
         if positions.is_empty() {
-            self.analysis.hierarchy.message = Some(format!("No {} hierarchy here: put the caret on a {}.", if types { "type" } else { "call" }, if types { "type" } else { "method or function" }));
+            self.analysis.hierarchy.message = Some(tr(if types { "No type hierarchy here: put the caret on a type." } else { "No call hierarchy here: put the caret on a method or function." }).to_string());
             return;
         }
         let position = positions.remove(0);
@@ -338,7 +339,7 @@ impl App {
 
     fn open_hierarchy_item(&mut self, item: &Item) {
         let Some(path) = item.path.clone() else {
-            self.toast(format!("{} is not declared in the solution.", item.name), None);
+            self.toast(trf("{0} is not declared in the solution.", &[&item.name]), None);
             return;
         };
         self.open_at(&path, item.line + 1, item.column, item.name.chars().count());
@@ -348,7 +349,7 @@ impl App {
         let th = self.th.clone();
         let c = th.c;
         let Some(mode) = self.analysis.hierarchy.mode else {
-            empty_state(ui, &th, icons::SCHEMA, "No hierarchy yet", &format!("Type hierarchy ({}) or call hierarchy ({}) of the symbol at the caret, also in the editor's Refactor menu.", self.keymap.label(super::keymap::Command::TypeHierarchy), self.keymap.label(super::keymap::Command::CallHierarchy)));
+            empty_state(ui, &th, icons::SCHEMA, "No hierarchy yet", &trf("Type hierarchy ({0}) or call hierarchy ({1}) of the symbol at the caret, also in the editor's Refactor menu.", &[&self.keymap.label(super::keymap::Command::TypeHierarchy), &self.keymap.label(super::keymap::Command::CallHierarchy)]));
             return;
         };
         let mut switch: Option<Mode> = None;
@@ -363,9 +364,9 @@ impl App {
             }
             ui.add_space(8.0);
             let source = match self.analysis.hierarchy.server {
-                Some(kind) => format!("from {}", kind.label()),
-                None if mode.is_type() => "from the code index (C# base lists)".to_string(),
-                None => "from the code index: calls found by name, overloads not told apart".to_string(),
+                Some(kind) => trf("from {0}", &[kind.label()]),
+                None if mode.is_type() => tr("from the code index (C# base lists)").to_string(),
+                None => tr("from the code index: calls found by name, overloads not told apart").to_string(),
             };
             widgets::text(ui, source, widgets::small(), c.outline);
         });
@@ -411,7 +412,7 @@ impl App {
                 let width = widgets::paint_text_clipped(ui, pos2(x + 42.0, rect.center().y), rect.right() - x - 60.0, &entry.item.name, widgets::body(), name_color);
                 let mut detail = entry.item.detail.clone();
                 if entry.item.calls > 1 {
-                    detail = format!("{} calls  {detail}", entry.item.calls);
+                    detail = trf("{0} calls  {1}", &[&entry.item.calls.to_string(), &detail]);
                 }
                 widgets::paint_text_clipped(ui, pos2(x + 52.0 + width, rect.center().y), (rect.right() - x - width - 70.0).max(0.0), &detail, widgets::small(), c.outline);
                 let chevron_hit = ui.interact(chevron, ui.scope_id().with(("hierarchy-chevron", node)), Sense::click());

@@ -10,6 +10,7 @@ use super::panels::empty_state;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::decompiler::{self, Assembly, TypeEntry};
+use crate::core::i18n::{tr, trf};
 use crate::core::syntax::{Language, SymbolKind};
 use egui::{Rect, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -49,7 +50,7 @@ fn mtime(path: &Path) -> Option<std::time::SystemTime> {
 impl App {
     pub(super) fn install_decompiler(&mut self) {
         let paths = self.paths.clone();
-        self.run_tool("Install ILSpy (ilspycmd)", false, move |env, sink| decompiler::install_ilspy(env, &paths, move |line, is_error| sink(line, is_error)));
+        self.run_tool(tr("Install ILSpy (ilspycmd)"), false, move |env, sink| decompiler::install_ilspy(env, &paths, move |line, is_error| sink(line, is_error)));
     }
 
     fn load_assemblies(&mut self, project: PathBuf) {
@@ -103,7 +104,7 @@ impl App {
         }
         let env = self.env.clone();
         let file = decompiler::cache_file(&self.paths, &dll, &type_name);
-        self.toast(format!("Decompiling {type_name}…"), None);
+        self.toast(trf("Decompiling {0}…", &[&type_name]), None);
         self.spawn(move |tx, _| {
             let result = if file.is_file() {
                 std::fs::read_to_string(&file).map_err(|e| e.to_string())
@@ -147,7 +148,7 @@ impl App {
         let Some(index) = self.doc_index(path) else { return };
         match decompiler::metadata_source_info(&self.docs[index].buffer.text()) {
             Some((dll, type_name)) if dll.is_file() => self.decompile_type(dll, type_name, None),
-            Some((dll, _)) => self.toast(format!("{} is not on this machine.", dll.display()), None),
+            Some((dll, _)) => self.toast(trf("{0} is not on this machine.", &[&dll.display().to_string()]), None),
             None => self.toast("This file does not say which assembly it comes from.", None),
         }
     }
@@ -199,12 +200,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 widgets::icon(ui, icons::INFO, 16.0, c.primary);
-                ui.add(egui::Label::new(egui::RichText::new("Types are listed and decompiled by ILSpy's command line (ilspycmd), not installed yet.").font(widgets::small()).color(c.on_surface_variant)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr("Types are listed and decompiled by ILSpy's command line (ilspycmd), not installed yet.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
             });
             ui.horizontal(|ui| {
                 ui.add_space(34.0);
                 let busy = self.sdk.busy_tool.is_some();
-                if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, &th, widgets::Btn::Tonal, Some(icons::DOWNLOAD), "Install")).inner.on_hover_text("dotnet tool install ilspycmd --tool-path workspace/tools/ilspycmd (from nuget.org)").clicked() {
+                if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, &th, widgets::Btn::Tonal, Some(icons::DOWNLOAD), "Install")).inner.on_hover_text(tr("dotnet tool install ilspycmd --tool-path workspace/tools/ilspycmd (from nuget.org)")).clicked() {
                     install = true;
                 }
                 if busy {
@@ -306,7 +307,7 @@ impl App {
                     Row::Namespace { dll, name, count } => {
                         let key = format!("n|{}|{name}", dll.display());
                         chevron(1.0, view.expanded.contains(&key) || !filter.is_empty(), ui);
-                        label(1.0, icons::DATA_ARRAY, c.on_surface_variant, if name.is_empty() { "(global namespace)" } else { name }, &count.to_string(), ui);
+                        label(1.0, icons::DATA_ARRAY, c.on_surface_variant, if name.is_empty() { tr("(global namespace)") } else { name }, &count.to_string(), ui);
                         if response.clicked() {
                             toggle = Some(key);
                         }
@@ -327,19 +328,19 @@ impl App {
                             if !view.decompiled.contains_key(&(dll.clone(), entry.top_level().to_string())) {
                                 open = Some((dll.clone(), entry.top_level().to_string(), None));
                             }
-                        } else if response.on_hover_text(format!("{} — click to decompile", entry.full_name)).clicked() {
+                        } else if response.on_hover_text(trf("{0} — click to decompile", &[&entry.full_name])).clicked() {
                             open = Some((dll.clone(), entry.top_level().to_string(), None));
                         }
                     }
                     Row::Member { dll, entry, member } => {
                         let glyph = super::shell::symbol_icon(member.1);
-                        label(3.0, glyph, c.on_surface_variant, &member.0, member.1.label(), ui);
+                        label(3.0, glyph, c.on_surface_variant, &member.0, tr(member.1.label()), ui);
                         if response.clicked() {
                             open = Some((dll.clone(), entry.top_level().to_string(), Some(member.2)));
                         }
                     }
                     Row::Note(text) => {
-                        widgets::paint_text_clipped(ui, pos2(rect.left() + 40.0, rect.center().y), rect.width() - 50.0, text, widgets::small(), c.outline);
+                        widgets::paint_text_clipped(ui, pos2(rect.left() + 40.0, rect.center().y), rect.width() - 50.0, tr(text), widgets::small(), c.outline);
                     }
                 }
             }
@@ -382,7 +383,7 @@ impl App {
                 ui.horizontal(|ui| {
                     widgets::icon(ui, if installed { icons::CHECK_CIRCLE } else { icons::INFO }, 17.0, if installed { c.success } else { c.outline });
                     let text = if installed { "ILSpy's command line (ilspycmd) is installed — the Assembly Explorer decompiles types to C#" } else { "ILSpy's command line (ilspycmd, MIT) is installed from nuget.org into workspace/tools/ilspycmd" };
-                    ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(tr(text)).font(widgets::small()).color(c.on_surface_variant)).wrap());
                 });
                 ui.add_enabled_ui(self.sdk.busy_tool.is_none() && self.env.active().is_some(), |ui| {
                     if widgets::button(ui, th, widgets::Btn::Tonal, Some(icons::DOWNLOAD), if installed { "Update" } else { "Install" }).clicked() {

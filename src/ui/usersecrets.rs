@@ -2,6 +2,7 @@
 //! `UserSecretsId` yet, then its `secrets.json` (in the user's profile) in an editor tab.
 
 use super::app::{App, Tool};
+use crate::core::i18n::trf;
 use crate::core::process::{self, CancelToken};
 use crate::core::usersecrets;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ impl App {
                     line_ctx.request_repaint();
                 })?;
                 if code != Some(0) {
-                    return Err(format!("dotnet user-secrets init exited with code {}.", code.unwrap_or(-1)));
+                    return Err(trf("dotnet user-secrets init exited with code {0}.", &[&code.unwrap_or(-1).to_string()]));
                 }
                 let text = std::fs::read_to_string(&project).map_err(|e| e.to_string())?;
                 usersecrets::secrets_id(&text).ok_or_else(|| "dotnet user-secrets init did not add a UserSecretsId.".to_string())
@@ -53,7 +54,7 @@ impl App {
         if !file.is_file() {
             let created = file.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&file, "{\n}\n"));
             if let Err(error) = created {
-                self.error(format!("Could not create {}: {error}", file.display()));
+                self.error(trf("Could not create {0}: {1}", &[&file.display().to_string(), &error.to_string()]));
                 return;
             }
         }

@@ -9,6 +9,7 @@ use super::icons;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::refactor;
 use egui::{Key, Ui};
 use std::path::{Path, PathBuf};
@@ -134,7 +135,7 @@ impl App {
                 let at = doc.buffer.rope.byte_to_char(top.name_range.start);
                 match self.server_kind(index).filter(|k| self.server_ready(*k)) {
                     Some(_) => self.rename_symbol(&file, at, &new),
-                    None => self.toast(format!("Renaming {old} needs the C# language server (still loading or not installed): the type keeps its name."), None),
+                    None => self.toast(trf("Renaming {0} needs the C# language server (still loading or not installed): the type keeps its name.", &[&old]), None),
                 }
             }
             Offer::RenameFile { file, name } => {
@@ -175,7 +176,7 @@ impl App {
                     let wanted = format!("change namespace to '{}'", name.to_lowercase());
                     match actions.into_iter().find(|a| a.title.to_lowercase().starts_with(&wanted)) {
                         Some(action) => {
-                            app.toast(format!("Namespace changed to {name} (usages updated by the language server)."), None);
+                            app.toast(trf("Namespace changed to {0} (usages updated by the language server).", &[&name]), None);
                             app.apply_code_action(index, action);
                         }
                         None => app.namespace_line_edit(index, &name),
@@ -194,7 +195,7 @@ impl App {
         let new_text = format!("{}{}{}", &text[..range.start], name, &text[range.end..]);
         self.replace_doc_text(index, &new_text);
         self.save_doc(index);
-        self.toast(format!("Namespace {old} → {name} in this file (other files may need a using)."), None);
+        self.toast(trf("Namespace {0} → {1} in this file (other files may need a using).", &[&old, name]), None);
     }
 
     /// "Move to folder…" of Refactor This: asks for the folder.
@@ -221,7 +222,7 @@ impl App {
             return;
         }
         if let Err(error) = std::fs::create_dir_all(&directory) {
-            self.error(format!("Could not create {}: {error}", directory.display()));
+            self.error(trf("Could not create {0}: {1}", &[&directory.display().to_string(), &error.to_string()]));
             return;
         }
         if !self.rename_file(file, &target) || !is_csharp(&target) {
@@ -241,9 +242,9 @@ impl App {
         let c = th.c;
         if let Some(dialog) = self.analysis.offer.as_mut() {
             let (title, message, yes) = match &dialog.offer {
-                Offer::RenameType { old, new, .. } => (format!("Rename the type {old}?"), format!("The file is now {new}.cs. Rename the type {old} to {new} as well? Every usage follows (language server rename)."), "Rename the type"),
-                Offer::RenameFile { file, name } => (format!("Rename {}?", file.file_name().and_then(|n| n.to_str()).unwrap_or("the file")), format!("The type is now {name}. Rename its file to {name}.cs as well?"), "Rename the file"),
-                Offer::Namespace { name, .. } => ("Change the namespace?".to_string(), format!("The file moved to another folder. Change its namespace to {name}? The language server's refactoring updates the usages when it offers one; otherwise only this file's namespace line changes."), "Change the namespace"),
+                Offer::RenameType { old, new, .. } => (trf("Rename the type {0}?", &[old]), trf("The file is now {0}.cs. Rename the type {1} to {0} as well? Every usage follows (language server rename).", &[new, old]), "Rename the type"),
+                Offer::RenameFile { file, name } => (trf("Rename {0}?", &[file.file_name().and_then(|n| n.to_str()).unwrap_or(tr("the file"))]), trf("The type is now {0}. Rename its file to {0}.cs as well?", &[name]), "Rename the file"),
+                Offer::Namespace { name, .. } => (tr("Change the namespace?").to_string(), trf("The file moved to another folder. Change its namespace to {0}? The language server's refactoring updates the usages when it offers one; otherwise only this file's namespace line changes.", &[name]), "Change the namespace"),
             };
             let mut answer: Option<bool> = None;
             egui::Modal::new(egui::Id::unique("nextide-typefile-offer")).frame(widgets::dialog_frame(th)).show(ui.ctx(), |ui| {
@@ -255,7 +256,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(egui::RichText::new(&message).font(widgets::body()).color(c.on_surface_variant)).wrap());
                 ui.add_space(6.0);
-                ui.checkbox(&mut dialog.dont_ask, "Don't ask again (Settings > Inspections)");
+                ui.checkbox(&mut dialog.dont_ask, tr("Don't ask again (Settings > Inspections)"));
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::button(ui, th, widgets::Btn::Filled, None, yes).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -284,7 +285,7 @@ impl App {
                 ui.set_width(440.0);
                 ui.horizontal(|ui| {
                     widgets::icon(ui, icons::SWAP_HORIZ, 20.0, c.primary);
-                    widgets::text(ui, format!("Move {}", dialog.file.file_name().and_then(|n| n.to_str()).unwrap_or("")), widgets::title(), c.on_surface);
+                    widgets::text(ui, trf("Move {0}", &[dialog.file.file_name().and_then(|n| n.to_str()).unwrap_or("")]), widgets::title(), c.on_surface);
                 });
                 widgets::text(ui, "Folder, relative to the project (created if needed):", widgets::body(), c.on_surface_variant);
                 ui.add_space(4.0);

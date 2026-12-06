@@ -6,6 +6,7 @@ use super::app::{App, Msg};
 use super::icons;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
+use crate::core::i18n::{tr, trf};
 use crossbeam_channel::Sender;
 use egui::{Id, Ui};
 use std::path::{Path, PathBuf};
@@ -109,11 +110,12 @@ pub fn project_menu(ui: &mut Ui, th: &Theme, project: &crate::core::project::Pro
     actions
 }
 
-/// A label and its field on one row of a form.
+/// A label and its field on one row of a form (the label is translated; one already
+/// translated by the caller is drawn unchanged).
 pub fn field(ui: &mut Ui, th: &Theme, label: &str, label_width: f32, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(label_width, widgets::dense(32.0)), egui::Sense::hover());
-        ui.painter().text(egui::pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, widgets::body(), th.c.on_surface_variant);
+        ui.painter().text(egui::pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, tr(label), widgets::body(), th.c.on_surface_variant);
         add(ui);
     });
 }
@@ -169,9 +171,9 @@ pub fn dialog_title(ui: &mut Ui, th: &Theme, glyph: &str, title: &str) {
     ui.add_space(6.0);
 }
 
-/// A wrapped paragraph in a dialog.
+/// A wrapped paragraph in a dialog (translated like `field`).
 pub fn paragraph(ui: &mut Ui, th: &Theme, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).font(widgets::body()).color(th.c.on_surface_variant)).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(tr(text)).font(widgets::body()).color(th.c.on_surface_variant)).wrap());
 }
 
 /// A modal dialog surface; `add` returns whether it stays open. Escape or a click outside
@@ -212,8 +214,8 @@ impl App {
         let mut chips = Vec::new();
         if crate::core::resx::is_resx(path) {
             let grid = self.resx_grid_shown(path);
-            chips.push(HeaderChip { glyph: icons::TABLE, text: "Grid".into(), tooltip: "Edit the resources of every culture in a table".into(), selected: grid, action: ChipAction::ResxGrid(true) });
-            chips.push(HeaderChip { glyph: icons::CODE, text: "XML".into(), tooltip: "Edit the XML of this file".into(), selected: !grid, action: ChipAction::ResxGrid(false) });
+            chips.push(HeaderChip { glyph: icons::TABLE, text: "Grid".into(), tooltip: tr("Edit the resources of every culture in a table").into(), selected: grid, action: ChipAction::ResxGrid(true) });
+            chips.push(HeaderChip { glyph: icons::CODE, text: "XML".into(), tooltip: tr("Edit the XML of this file").into(), selected: !grid, action: ChipAction::ResxGrid(false) });
         }
         if let Some(chip) = self.xaml_counterpart_chip(path) {
             chips.push(chip);
@@ -222,7 +224,7 @@ impl App {
             chips.push(HeaderChip {
                 glyph: icons::KEY,
                 text: "User secrets — outside the repository".into(),
-                tooltip: format!("{}\nStored in your user profile, never committed. The app reads it in the Development environment.", path.display()),
+                tooltip: trf("{0}\nStored in your user profile, never committed. The app reads it in the Development environment.", &[&path.display().to_string()]),
                 selected: false,
                 action: ChipAction::None,
             });
@@ -310,11 +312,11 @@ impl App {
             let (glyph, color) = if version.is_some() { (icons::CHECK_CIRCLE, c.success) } else { (icons::RADIO_BUTTON_UNCHECKED, c.outline) };
             widgets::paint_icon(ui, egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Vec2::splat(20.0)), glyph, 18.0, color);
             let title = match &version {
-                Some(v) => format!("{} {v}", tool.title),
-                None => tool.title.to_string(),
+                Some(v) => format!("{} {v}", tr(tool.title)),
+                None => tr(tool.title).to_string(),
             };
             ui.painter().text(egui::pos2(rect.left() + 42.0, rect.top() + 15.0), egui::Align2::LEFT_CENTER, title, widgets::label(), c.on_surface);
-            let detail = if version.is_some() { tool.dir(&self.paths).display().to_string() } else { format!("Installed on demand from NuGet into {}", tool.dir(&self.paths).display()) };
+            let detail = if version.is_some() { tool.dir(&self.paths).display().to_string() } else { trf("Installed on demand from NuGet into {0}", &[&tool.dir(&self.paths).display().to_string()]) };
             widgets::paint_text_clipped(ui, egui::pos2(rect.left() + 42.0, rect.top() + 33.0), rect.width() - 100.0, &detail, widgets::mono(10.5), c.on_surface_variant);
             let button = egui::Rect::from_center_size(egui::pos2(rect.right() - 26.0, rect.center().y), egui::Vec2::splat(30.0));
             let response = ui.interact(button, ui.scope_id().with(("dotnet-tool-install", tool.package)), egui::Sense::click());
@@ -322,7 +324,7 @@ impl App {
                 ui.painter().circle_filled(button.center(), 15.0, Theme::alpha(c.primary, 0.12));
             }
             widgets::paint_icon(ui, button, if version.is_some() { icons::UPDATE } else { icons::DOWNLOAD }, 19.0, c.primary);
-            if response.on_hover_text(if version.is_some() { "Update" } else { "Install" }).clicked() {
+            if response.on_hover_text(tr(if version.is_some() { "Update" } else { "Install" })).clicked() {
                 install = Some(tool);
             }
         }

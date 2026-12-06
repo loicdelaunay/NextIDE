@@ -8,6 +8,7 @@ use super::panels::empty_state;
 use super::theme::Theme;
 use super::widgets;
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::todo::{self, TodoItem};
 use egui::{Color32, Ui, pos2, vec2};
 use std::collections::{BTreeSet, HashSet};
@@ -119,7 +120,7 @@ impl App {
                 let count = items.iter().filter(|i| i.kind.eq_ignore_ascii_case(pattern)).count();
                 let key = pattern.to_ascii_lowercase();
                 let on = !view.hidden.contains(&key);
-                if widgets::chip(ui, &th, None, &format!("{pattern}  {count}"), on).on_hover_text(if on { format!("Hide the {pattern} comments") } else { format!("Show the {pattern} comments") }).clicked() {
+                if widgets::chip(ui, &th, None, &format!("{pattern}  {count}"), on).on_hover_text(if on { trf("Hide the {0} comments", &[pattern]) } else { trf("Show the {0} comments", &[pattern]) }).clicked() {
                     if on {
                         view.hidden.insert(key);
                     } else {
@@ -153,7 +154,7 @@ impl App {
             let detail = if view.scanning {
                 "Looking for TODO comments…".to_string()
             } else if items.is_empty() {
-                format!("No {} comment in the solution.", patterns.join(", "))
+                trf("No {0} comment in the solution.", &[&patterns.join(", ")])
             } else {
                 "No comment matches the filter or the patterns shown.".to_string()
             };
@@ -161,7 +162,7 @@ impl App {
         } else {
             // Project › file › comment, with counts; folded groups keep their header.
             let mut rows: Vec<Row> = Vec::new();
-            let project_of = |path: &Path| solution.project_for_file(path).map(|p| (p.name.clone(), p.dir().to_path_buf())).unwrap_or_else(|| ("Other files".to_string(), solution.root.clone()));
+            let project_of = |path: &Path| solution.project_for_file(path).map(|p| (p.name.clone(), p.dir().to_path_buf())).unwrap_or_else(|| (tr("Other files").to_string(), solution.root.clone()));
             let mut groups: Vec<((String, PathBuf), Vec<usize>)> = Vec::new();
             for &i in &visible {
                 let key = project_of(&items[i].path);

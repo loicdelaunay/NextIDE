@@ -13,6 +13,7 @@ use super::widgets;
 use crate::core::build::OutputKind;
 use crate::core::cleanup::{self, Profile, Scope, Step};
 use crate::core::db::keys;
+use crate::core::i18n::{tr, trf};
 use crate::core::lsp;
 use crate::core::syntax::Language;
 use egui::{Key, Ui};
@@ -142,14 +143,14 @@ impl App {
                                     id,
                                     Box::new(move |app: &mut App, resolved| {
                                         if let Ok(resolved) = resolved {
-                                            app.run_code_action(kind, &resolved, "Organize usings");
+                                            app.run_code_action(kind, &resolved, tr("Organize usings"));
                                         }
                                         app.cleanup_file_step(job);
                                     }),
                                 );
                             }
                             Some(action) => {
-                                app.run_code_action(kind, &action.raw, "Organize usings");
+                                app.run_code_action(kind, &action.raw, tr("Organize usings"));
                                 app.cleanup_file_step(job);
                             }
                             None => {
@@ -213,14 +214,14 @@ impl App {
                     match project {
                         Some(project) => {
                             let commands = cleanup::dotnet_format(&rest, &project, std::slice::from_ref(&job.path));
-                            self.run_cleanup_commands(commands, vec![job.path.clone()], format!("Code cleanup of {}", self.docs[index].name));
+                            self.run_cleanup_commands(commands, vec![job.path.clone()], trf("Code cleanup of {0}", &[&self.docs[index].name]));
                         }
                         None => self.toast("dotnet format needs the file's project: only the editor steps ran.", None),
                     }
                 } else if kind.is_none() && !csharp {
                     self.toast("No language server for this file: nothing to clean up.", None);
                 } else {
-                    self.toast(format!("“{}” done on {}.", job.profile.name, self.docs[index].name), None);
+                    self.toast(trf("“{0}” done on {1}.", &[tr(&job.profile.name), &self.docs[index].name]), None);
                 }
             }
         }
@@ -256,11 +257,11 @@ impl App {
             }
         }
         if commands.is_empty() {
-            self.toast(format!("“{}” has nothing to run on {} (dotnet format, cargo fmt and gofmt cover .NET, Rust and Go projects).", profile.name, scope.label(&solution.root)), None);
+            self.toast(trf("“{0}” has nothing to run on {1} (dotnet format, cargo fmt and gofmt cover .NET, Rust and Go projects).", &[tr(&profile.name), &scope_label(&scope, &solution.root)]), None);
             return;
         }
         let files: Vec<PathBuf> = crate::core::index::source_files(&files_root).into_iter().filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("cs" | "rs" | "go" | "vb"))).take(20_000).collect();
-        self.run_cleanup_commands(commands, files, format!("Code cleanup ({}) of {}", profile.name, scope.label(&solution.root)));
+        self.run_cleanup_commands(commands, files, trf("Code cleanup ({0}) of {1}", &[tr(&profile.name), &scope_label(&scope, &solution.root)]));
     }
 
     /// Runs the commands one after the other off the UI thread (output in the Tools log), then
@@ -299,7 +300,7 @@ impl App {
                 match result {
                     Ok(Some(0)) => {}
                     Ok(Some(code)) => {
-                        failed = Some(format!("{} exited with code {code}", command.program));
+                        failed = Some(trf("{0} exited with code {1}", &[&command.program, &code.to_string()]));
                         break;
                     }
                     Ok(None) => break,
@@ -329,10 +330,10 @@ impl App {
         if !changed.is_empty() {
             self.files_changed(&changed);
         }
-        let summary = format!("{title}: {} file(s) changed.", changed.len());
+        let summary = trf("{0}: {1} file(s) changed.", &[&title, &changed.len().to_string()]);
         self.tools_log.push((summary.clone(), if failed.is_some() { OutputKind::Error } else { OutputKind::Success }));
         match failed {
-            Some(error) => self.error(format!("{title} failed: {error} (see the Tools log)")),
+            Some(error) => self.error(trf("{0} failed: {1} (see the Tools log)", &[&title, &error])),
             None => self.toast(summary, None),
         }
     }
@@ -353,7 +354,7 @@ impl App {
             ui.add_space(6.0);
             widgets::text(ui, "Scope", widgets::label(), c.on_surface);
             for (index, scope) in dialog.scopes.iter().enumerate() {
-                ui.radio_value(&mut dialog.scope, index, scope.label(&root));
+                ui.radio_value(&mut dialog.scope, index, scope_label(scope, &root));
             }
             ui.add_space(6.0);
             widgets::text(ui, "Profile", widgets::label(), c.on_surface);
@@ -370,7 +371,7 @@ impl App {
             for step in Step::ALL {
                 let mut on = profile.has(step);
                 ui.horizontal(|ui| {
-                    let response = ui.add_enabled(editable, egui::Checkbox::new(&mut on, step.title()));
+                    let response = ui.add_enabled(editable, egui::Checkbox::new(&mut on, tr(step.title())));
                     if response.changed() {
                         if on {
                             profile.steps.push(step);
@@ -380,7 +381,7 @@ impl App {
                         save_profiles = true;
                     }
                 });
-                ui.add(egui::Label::new(egui::RichText::new(step.detail()).font(widgets::small()).color(c.outline)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr(step.detail())).font(widgets::small()).color(c.outline)).wrap());
             }
             ui.horizontal(|ui| {
                 widgets::text(ui, "Severity of the fixes (dotnet format)", widgets::small(), c.on_surface_variant);
@@ -445,4 +446,16 @@ impl App {
             self.analysis.cleanup = None;
         }
     }
+}
+
+/// A scope's label in the interface language (`Scope::label` writes it in English).
+fn scope_label(scope: &Scope, root: &Path) -> String {
+    let label = scope.label(root);
+    let (template, prefix) = match scope {
+        Scope::File(_) => ("File {0}", "File "),
+        Scope::Folder(_) => ("Folder {0}", "Folder "),
+        Scope::Project(_) => ("Project {0}", "Project "),
+        Scope::Solution => return tr("The whole solution").to_string(),
+    };
+    trf(template, &[label.strip_prefix(prefix).unwrap_or(&label)])
 }

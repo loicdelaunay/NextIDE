@@ -14,6 +14,7 @@ use crate::core::build::Severity;
 use crate::core::chat::{self, ContextItem, Conversation, Message, Reference, Role, SlashCommand};
 use crate::core::db::keys;
 use crate::core::docs::{Block, parse_markdown};
+use crate::core::i18n::{tr, trf};
 use crate::core::process::CancelToken;
 use crate::core::syntax::Language;
 use egui::text::{CCursor, CCursorRange};
@@ -128,10 +129,10 @@ enum Action {
 fn ago(unix: i64) -> String {
     let seconds = (chat::now() - unix).max(0);
     match seconds {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        3600..=86_399 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} d ago", seconds / 86_400),
+        0..=59 => tr("just now").into(),
+        60..=3599 => trf("{0} min ago", &[&(seconds / 60).to_string()]),
+        3600..=86_399 => trf("{0} h ago", &[&(seconds / 3600).to_string()]),
+        _ => trf("{0} d ago", &[&(seconds / 86_400).to_string()]),
     }
 }
 
@@ -370,15 +371,15 @@ impl App {
             match reference {
                 Reference::File(name) => match self.chat_resolve(&name).and_then(|p| self.file_item(&p, "File ")) {
                     Some(item) => items.push(item),
-                    None => missing.push(format!("File not found: {name}")),
+                    None => missing.push(trf("File not found: {0}", &[&name])),
                 },
                 Reference::Selection => match &selection {
                     Some(selection) => items.extend(self.selection_item(selection)),
-                    None => missing.push("Nothing is selected in the editor.".into()),
+                    None => missing.push(tr("Nothing is selected in the editor.").into()),
                 },
                 Reference::Editor => match &active {
                     Some(path) => items.extend(self.file_item(path, "Active file ")),
-                    None => missing.push("No file is open.".into()),
+                    None => missing.push(tr("No file is open.").into()),
                 },
                 Reference::Problems => items.push(ContextItem { label: "Problems".into(), title: "Problems of the solution".into(), fence: String::new(), body: self.chat_problems(None) }),
                 Reference::Solution => items.extend(self.solution_item()),
@@ -388,7 +389,7 @@ impl App {
             match &attachment {
                 Attachment::File(path) => match self.file_item(path, "File ") {
                     Some(item) => items.push(item),
-                    None => missing.push(format!("Cannot read {}", path.display())),
+                    None => missing.push(trf("Cannot read {0}", &[&path.display().to_string()])),
                 },
                 Attachment::Selection { .. } => items.extend(self.selection_item(&attachment)),
                 Attachment::Problems => items.push(ContextItem { label: "Problems".into(), title: "Problems of the solution".into(), fence: String::new(), body: self.chat_problems(None) }),
@@ -401,7 +402,7 @@ impl App {
                 let problems = self.chat_problems(Some(path));
                 if !problems.starts_with("No problems") {
                     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    items.push(ContextItem { label: format!("Problems of {name}"), title: format!("Problems of {}", self.chat_relative(path)), fence: String::new(), body: problems });
+                    items.push(ContextItem { label: trf("Problems of {0}", &[&name]), title: format!("Problems of {}", self.chat_relative(path)), fence: String::new(), body: problems });
                 }
             }
         }
@@ -554,7 +555,7 @@ impl App {
                     doc.request_focus = true;
                     doc.reveal = true;
                     let name = doc.name.clone();
-                    self.toast(format!("Inserted in {name}"), None);
+                    self.toast(trf("Inserted in {0}", &[&name]), None);
                 }
                 None => self.error("Open a file to insert the code."),
             },
@@ -637,7 +638,7 @@ impl App {
             widgets::text(ui, "Chat", FontId::new(14.5, super::theme::medium()), c.on_surface);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let close = format!("Close ({})", self.keymap.label(super::keymap::Command::ToggleChat));
+                let close = trf("Close ({0})", &[&self.keymap.label(super::keymap::Command::ToggleChat)]);
                 if widgets::icon_button(ui, th, icons::RIGHT_PANEL_CLOSE, &close).clicked() {
                     actions.push(Action::Close);
                 }
@@ -658,7 +659,7 @@ impl App {
                             widgets::paint_text_clipped(ui, pos2(row.left() + 36.0, row.center().y - 7.0), text_width, &title, widgets::body(), c.on_surface);
                             widgets::paint_text_clipped(ui, pos2(row.left() + 36.0, row.center().y + 9.0), text_width, &ago(updated), widgets::small(), c.outline);
                             let delete = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(28.0, 28.0));
-                            let delete_response = ui.interact(delete, Id::unique(("chat-delete", id)), Sense::click()).on_hover_text("Delete this chat");
+                            let delete_response = ui.interact(delete, Id::unique(("chat-delete", id)), Sense::click()).on_hover_text(tr("Delete this chat"));
                             if response.hovered() || delete_response.hovered() {
                                 if delete_response.hovered() {
                                     ui.painter().circle_filled(delete.center(), 14.0, Theme::alpha(c.on_surface, 0.1));
@@ -751,7 +752,7 @@ impl App {
                     painter.text(pos2(rect.left() + 20.0, rect.center().y), Align2::CENTER_CENTER, glyph, widgets::icon_font(18.0), c.primary);
                     painter.text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::new(12.5, super::theme::medium()), c.on_surface);
                     let x = rect.left() + 46.0 + widgets::text_width(ui, title, &FontId::new(12.5, super::theme::medium()));
-                    widgets::paint_text_clipped(ui, pos2(x, rect.center().y), rect.right() - x - 10.0, detail, widgets::small(), c.on_surface_variant);
+                    widgets::paint_text_clipped(ui, pos2(x, rect.center().y), rect.right() - x - 10.0, tr(detail), widgets::small(), c.on_surface_variant);
                     if response.clicked() {
                         actions.push(Action::Send(request.to_string()));
                     }
@@ -777,7 +778,9 @@ impl App {
                         match message.role {
                             Role::User => user_message(ui, th, message, index, width, !streaming, actions),
                             Role::Assistant => {
-                                let blocks = self.chat_blocks(index, &message.text, last && streaming);
+                                // NextIDE's own answers (/help) are interface text; the model's are not.
+                                let text = if message.model == "NextIDE" { tr(&message.text) } else { message.text.as_str() };
+                                let blocks = self.chat_blocks(index, text, last && streaming);
                                 assistant_message(ui, th, message, &blocks, width, last, last && streaming, actions);
                             }
                         }
@@ -881,7 +884,7 @@ impl App {
                         };
                         let on = self.chat.editor_context;
                         let tip = if on { "Sent with the request (the selection, else the whole file). Click to stop sending it." } else { "Not sent. Click to send the active file with the request." };
-                        if context_chip(ui, th, if on { icons::VISIBILITY } else { icons::VISIBILITY_OFF }, &label, on, false).0.on_hover_text(tip).clicked() {
+                        if context_chip(ui, th, if on { icons::VISIBILITY } else { icons::VISIBILITY_OFF }, &label, on, false).0.on_hover_text(tr(tip)).clicked() {
                             actions.push(Action::ToggleEditor);
                         }
                     }
@@ -889,8 +892,8 @@ impl App {
                         let (glyph, label) = match attachment {
                             Attachment::File(path) => (icons::DESCRIPTION, path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
                             Attachment::Selection { path, first, last, .. } => (icons::SEGMENT, format!("{}:{first}-{last}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
-                            Attachment::Problems => (icons::WARNING, "Problems".to_string()),
-                            Attachment::Solution => (icons::ACCOUNT_TREE, "Solution".to_string()),
+                            Attachment::Problems => (icons::WARNING, tr("Problems").to_string()),
+                            Attachment::Solution => (icons::ACCOUNT_TREE, tr("Solution").to_string()),
                         };
                         if context_chip(ui, th, glyph, &label, true, true).1 {
                             actions.push(Action::Detach(index));
@@ -902,7 +905,7 @@ impl App {
                 let output = egui::TextEdit::multiline(&mut self.chat.input)
                     .id(id)
                     .frame(egui::Frame::NONE)
-                    .hint_text(egui::RichText::new(hint).color(Theme::alpha(c.on_surface_variant, 0.7)))
+                    .hint_text(egui::RichText::new(tr(hint)).color(Theme::alpha(c.on_surface_variant, 0.7)))
                     .font(widgets::body())
                     .text_color(c.on_surface)
                     .desired_rows(2)
@@ -997,7 +1000,7 @@ impl App {
         if let Some(name) = word.strip_prefix('/').filter(|_| chars[..start].iter().all(|c| c.is_whitespace())) {
             let name = name.to_lowercase();
             for command in chat::COMMANDS.iter().filter(|c| c.name.starts_with(&name) && c.name != "clear") {
-                items.push(Suggestion { glyph: icons::BOLT, label: format!("/{}", command.name), detail: command.description.into(), insert: format!("/{} ", command.name) });
+                items.push(Suggestion { glyph: icons::BOLT, label: format!("/{}", command.name), detail: tr(command.description).into(), insert: format!("/{} ", command.name) });
             }
         } else if let Some(reference) = word.strip_prefix('#') {
             if let Some(query) = reference.strip_prefix("file:") {
@@ -1036,7 +1039,7 @@ impl App {
                             _ => icons::ACCOUNT_TREE,
                         };
                         let insert = if keyword.ends_with(':') { format!("#{keyword}") } else { format!("#{keyword} ") };
-                        items.push(Suggestion { glyph, label: format!("#{}", keyword.trim_end_matches(':')), detail: description.into(), insert });
+                        items.push(Suggestion { glyph, label: format!("#{}", keyword.trim_end_matches(':')), detail: tr(description).into(), insert });
                     }
                 }
             }
@@ -1088,7 +1091,7 @@ impl App {
     fn chat_option_chips(&mut self, ui: &mut Ui, th: &Theme, actions: &mut Vec<Action>) {
         use crate::core::ai::{CONTEXT_SIZES, Thinking, context_label};
         let context = self.ai_context();
-        let response = widgets::chip(ui, th, Some(icons::DATA_ARRAY), &context_label(context), false).on_hover_text("Context size: how much of the conversation and code is sent");
+        let response = widgets::chip(ui, th, Some(icons::DATA_ARRAY), &context_label(context), false).on_hover_text(tr("Context size: how much of the conversation and code is sent"));
         egui::Popup::menu(&response).width(220.0).show(|ui| {
             widgets::section(ui, th, "Context size");
             for tokens in CONTEXT_SIZES {
@@ -1099,8 +1102,8 @@ impl App {
             }
         });
         let thinking = Thinking::from_id(&self.db.setting_or(keys::AI_THINKING, "default"));
-        let text = if thinking == Thinking::Default { "Thinking".to_string() } else { format!("Thinking: {}", thinking.label()) };
-        let response = widgets::chip(ui, th, Some(icons::LIGHTBULB), &text, thinking != Thinking::Default).on_hover_text("How much a reasoning model thinks before answering");
+        let text = if thinking == Thinking::Default { "Thinking".to_string() } else { trf("Thinking: {0}", &[tr(thinking.label())]) };
+        let response = widgets::chip(ui, th, Some(icons::LIGHTBULB), &text, thinking != Thinking::Default).on_hover_text(tr("How much a reasoning model thinks before answering"));
         egui::Popup::menu(&response).width(220.0).show(|ui| {
             widgets::section(ui, th, "Thinking");
             for level in Thinking::ALL {
@@ -1120,10 +1123,10 @@ impl App {
             return;
         };
         if self.ai_provider() == Provider::Local {
-            widgets::chip(ui, th, Some(icons::MEMORY), "Local model", false).on_hover_text("The local model of Settings › AI");
+            widgets::chip(ui, th, Some(icons::MEMORY), "Local model", false).on_hover_text(tr("The local model of Settings › AI"));
             return;
         }
-        let response = model_pill(ui, th, &config.model).on_hover_text("Model");
+        let response = model_pill(ui, th, &config.model).on_hover_text(tr("Model"));
         if response.clicked() && self.ai.models.is_none() && !self.ai.models_busy {
             actions.push(Action::RefreshModels);
         }
@@ -1207,7 +1210,7 @@ fn context_chip(ui: &mut Ui, th: &Theme, glyph: &str, label: &str, on: bool, clo
     let mut closed = false;
     if closable {
         let close = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(18.0, 18.0));
-        let close_response = ui.interact(close, response.id.with("close"), Sense::click()).on_hover_text("Remove");
+        let close_response = ui.interact(close, response.id.with("close"), Sense::click()).on_hover_text(tr("Remove"));
         if close_response.hovered() {
             ui.painter().circle_filled(close.center(), 9.0, Theme::alpha(c.on_surface, 0.1));
         }
@@ -1229,7 +1232,7 @@ fn user_message(ui: &mut Ui, th: &Theme, message: &Message, index: usize, width:
     painter.rect_filled(bubble, CornerRadius { nw: 16, ne: 4, sw: 16, se: 16 }, c.secondary_container);
     painter.galley(pos2(bubble.left() + 12.0, bubble.top() + 8.0), galley, c.on_secondary_container);
     if !message.context.is_empty() {
-        let text = message.context.join(" · ");
+        let text = message.context.iter().map(|label| tr(label)).collect::<Vec<_>>().join(" · ");
         let font = widgets::small();
         let text_width = widgets::text_width(ui, &text, &font).min(width - 24.0);
         let y = bubble.bottom() + 3.0;
@@ -1293,7 +1296,7 @@ fn assistant_message(ui: &mut Ui, th: &Theme, message: &Message, blocks: &[Block
                 ui.horizontal_wrapped(|ui| {
                     let fg = if stopped { c.on_surface_variant } else { c.on_error_container };
                     widgets::icon(ui, if stopped { icons::STOP_CIRCLE } else { icons::ERROR }, 16.0, fg);
-                    ui.add(egui::Label::new(egui::RichText::new(error).font(widgets::small()).color(fg)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(tr(error)).font(widgets::small()).color(fg)).wrap());
                 });
             });
     }
@@ -1322,7 +1325,7 @@ fn markdown(ui: &mut Ui, th: &Theme, blocks: &[Block], width: f32, actions: &mut
             }
             Block::Heading(text) => {
                 ui.add_space(2.0);
-                widgets::text(ui, text, FontId::new(14.0, super::theme::medium()), c.on_surface);
+                ui.label(egui::RichText::new(text).font(FontId::new(14.0, super::theme::medium())).color(c.on_surface));
             }
             Block::Bullet(inline) => {
                 // "1. " items (the parser keeps the number as the first piece) show the number.
