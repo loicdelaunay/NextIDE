@@ -1032,7 +1032,7 @@ impl App {
     /// A save: with "Run tests on save" on, a continuous run soon (a running one is stopped).
     pub(super) fn continuous_file_saved(&mut self, path: &Path) {
         self.load_continuous();
-        if self.tests.continuous == Continuous::Off || crate::core::syntax::Language::from_path(path) == crate::core::syntax::Language::Plain {
+        if self.tests.continuous == Continuous::Off || matches!(crate::core::syntax::Language::from_path(path), crate::core::syntax::Language::Plain | crate::core::syntax::Language::Markdown) {
             return;
         }
         let projects = self.continuous_projects(path);

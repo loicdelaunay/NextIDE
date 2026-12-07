@@ -248,7 +248,8 @@ pub fn parse_markdown(text: &str, fallback: Language) -> Vec<Block> {
     blocks
 }
 
-fn fence_language(name: &str) -> Option<Language> {
+/// The language of a Markdown code fence (```csharp, ```ts…).
+pub fn fence_language(name: &str) -> Option<Language> {
     Some(match name.to_ascii_lowercase().as_str() {
         "csharp" | "cs" | "c#" => Language::CSharp,
         "rust" | "rs" => Language::Rust,
@@ -263,7 +264,21 @@ fn fence_language(name: &str) -> Option<Language> {
         "toml" => Language::Toml,
         "xml" => Language::Xml,
         "python" | "py" | "python3" => Language::Python,
-        "sql" | "sqlite" | "postgresql" | "mysql" => Language::Sql,
+        "sql" | "sqlite" | "postgresql" | "mysql" | "tsql" | "plsql" => Language::Sql,
+        "fsharp" | "fs" | "f#" => Language::FSharp,
+        "vb" | "vbnet" | "vb.net" | "visualbasic" => Language::VisualBasic,
+        "html" | "htm" | "xhtml" => Language::Html,
+        "css" | "scss" | "less" => Language::Css,
+        "vue" | "svelte" => Language::Vue,
+        "razor" | "cshtml" | "blazor" => Language::Razor,
+        "xaml" | "axaml" | "csproj" | "msbuild" | "svg" => Language::Xml,
+        "proto" | "protobuf" => Language::Proto,
+        "http" | "rest" => Language::Http,
+        "dockerfile" | "docker" => Language::Dockerfile,
+        "gdscript" | "gd" => Language::GdScript,
+        "markdown" | "md" => Language::Markdown,
+        "ini" | "cfg" => Language::Toml,
+        "jsonc" | "json5" => Language::Json,
         _ => return None,
     })
 }
@@ -578,6 +593,7 @@ pub fn kind_label(kind: SymbolKind) -> &'static str {
         SymbolKind::Module => "module",
         SymbolKind::Constant => "constant",
         SymbolKind::TypeAlias => "type",
+        SymbolKind::Heading => "heading",
     }
 }
 

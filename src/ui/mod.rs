@@ -47,6 +47,7 @@ pub mod inspections;
 pub mod keymap;
 pub mod keymap_editor;
 pub mod language;
+pub mod markdown_view;
 pub mod mediaview;
 pub mod navigation;
 pub mod network;

@@ -683,7 +683,7 @@ impl Explorer {
 /// Whether a file's types and members can be listed (source code).
 fn has_members(path: &Path) -> bool {
     let language = Language::from_path(path);
-    !language.is_data() && !matches!(language, Language::Plain | Language::Xml)
+    !language.is_data() && !matches!(language, Language::Plain | Language::Xml | Language::Markdown)
 }
 
 /// Text of a new C# file: a class in the namespace implied by the folder.

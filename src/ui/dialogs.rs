@@ -924,6 +924,16 @@ impl App {
             self.db.set_setting_bool(keys::EDITOR_CODE_VISION, vision);
             super::editor::CODE_VISION.store(vision, std::sync::atomic::Ordering::Relaxed);
         }
+        // How Markdown files open, as JetBrains IDEs' "Default layout".
+        let layout = super::markdown_view::DEFAULT_LAYOUT.load(std::sync::atomic::Ordering::Relaxed) as usize;
+        let mut chosen = None;
+        setting_row(ui, "Markdown files", "How a Markdown file opens: the editor, the editor and its preview side by side, or the preview. The buttons at the top right of the file switch it.", &mut |ui| {
+            chosen = widgets::segmented(ui, th, &[("", "Editor"), ("", "Both"), ("", "Preview")], layout.min(2));
+        });
+        if let Some(value) = chosen.filter(|v| *v != layout) {
+            super::markdown_view::DEFAULT_LAYOUT.store(value as u8, std::sync::atomic::Ordering::Relaxed);
+            self.db.set_setting(keys::EDITOR_MARKDOWN_LAYOUT, &value.to_string());
+        }
         let mut minimap = super::editor::MINIMAP.load(std::sync::atomic::Ordering::Relaxed);
         let before = minimap;
         setting_row(ui, "Minimap", "The whole file in small over the right edge of the code, the part on screen framed and the problems marked; click or drag it to move.", &mut |ui| {

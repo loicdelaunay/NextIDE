@@ -216,6 +216,8 @@ pub fn check(text: &str, language: Language, identifiers: bool, user: &HashSet<S
         kinds.extend([Token::Function, Token::Type, Token::Property, Token::Parameter, Token::Variable]);
     }
     let ranges: Vec<(Range<usize>, Token)> = match super::todo::token_ranges(language, text, &kinds) {
+        // Markdown: the prose, not the code, links' destinations or HTML.
+        _ if language == Language::Markdown => super::markdown::prose_ranges(text).into_iter().map(|r| (r, Token::Comment)).collect(),
         Some(ranges) => ranges,
         // Plain text and unknown languages: the whole text is prose.
         None if matches!(language, Language::Plain) => vec![(0..text.len(), Token::Comment)],

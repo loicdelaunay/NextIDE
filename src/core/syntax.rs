@@ -41,6 +41,8 @@ pub enum Language {
     /// Dockerfiles and GDScript (Godot), coloured by lexers (`core::langs`).
     Dockerfile,
     GdScript,
+    /// Markdown (CommonMark and GitHub's extensions), coloured by `core::markdown`.
+    Markdown,
     Plain,
 }
 
@@ -82,6 +84,7 @@ impl Language {
             "proto" => Self::Proto,
             "http" | "rest" => Self::Http,
             "gd" => Self::GdScript,
+            "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx" => Self::Markdown,
             // Godot scenes and resources are INI-like.
             "tscn" | "tres" | "godot" => Self::Toml,
             _ => Self::Plain,
@@ -114,6 +117,7 @@ impl Language {
             Self::Http => "HTTP",
             Self::Dockerfile => "Dockerfile",
             Self::GdScript => "GDScript",
+            Self::Markdown => "Markdown",
             Self::Plain => "Plain text",
         }
     }
@@ -125,13 +129,13 @@ impl Language {
             Self::VisualBasic => Some("'"),
             Self::Sql => Some("--"),
             // Block comments only (`<!-- -->`, `/* */`, `@* *@`).
-            Self::Xml | Self::Html | Self::Razor | Self::Css | Self::Vue | Self::Plain => None,
+            Self::Xml | Self::Html | Self::Razor | Self::Css | Self::Vue | Self::Markdown | Self::Plain => None,
         }
     }
 
     /// Coloured by a lexer of NextIDE's rather than a tree-sitter grammar.
     pub fn is_lexed(self) -> bool {
-        matches!(self, Self::Sql | Self::Proto | Self::Http | Self::Razor | Self::FSharp | Self::VisualBasic | Self::Dockerfile | Self::GdScript)
+        matches!(self, Self::Sql | Self::Proto | Self::Http | Self::Razor | Self::FSharp | Self::VisualBasic | Self::Dockerfile | Self::GdScript | Self::Markdown)
     }
 
     /// Data formats: no declarations, but syntax errors are worth reporting without a server.
@@ -202,7 +206,7 @@ impl Language {
             Self::Razor => super::razor::DIRECTIVES,
             Self::Dockerfile => super::langs::DOCKERFILE_KEYWORDS,
             Self::GdScript => super::langs::GDSCRIPT_KEYWORDS,
-            Self::Json | Self::Xml | Self::Html | Self::Plain => &[],
+            Self::Json | Self::Xml | Self::Html | Self::Markdown | Self::Plain => &[],
         }
     }
 }
@@ -376,7 +380,7 @@ fn grammar(language: Language) -> Option<&'static Grammar> {
             ),
             Language::Css => build(tree_sitter_css::LANGUAGE.into(), &[format!("{}\n{CSS_EXTRA}", tree_sitter_css::HIGHLIGHTS_QUERY), tree_sitter_css::HIGHLIGHTS_QUERY.to_string()]),
             Language::Sql | Language::Proto | Language::Http | Language::Plain => None,
-            Language::Razor | Language::FSharp | Language::VisualBasic | Language::Dockerfile | Language::GdScript => None,
+            Language::Razor | Language::FSharp | Language::VisualBasic | Language::Dockerfile | Language::GdScript | Language::Markdown => None,
         }
     }
 
@@ -628,6 +632,8 @@ pub enum SymbolKind {
     Module,
     Constant,
     TypeAlias,
+    /// A heading of a Markdown file.
+    Heading,
 }
 
 impl SymbolKind {
@@ -648,6 +654,7 @@ impl SymbolKind {
             14 => Self::Module,
             15 => Self::Constant,
             16 => Self::TypeAlias,
+            17 => Self::Heading,
             _ => Self::Constructor,
         }
     }
@@ -674,6 +681,7 @@ impl SymbolKind {
             Self::Module => "module",
             Self::Constant => "constant",
             Self::TypeAlias => "type",
+            Self::Heading => "heading",
         }
     }
 }
@@ -1251,6 +1259,14 @@ fn lexed_highlights(language: Language, rope: &Rope, bytes: Range<usize>) -> Vec
         Language::VisualBasic => super::langs::vb_tokens,
         Language::Dockerfile => super::langs::dockerfile_tokens,
         Language::GdScript => super::langs::gdscript_tokens,
+        Language::Markdown => {
+            // Fenced code needs the text from the start; code blocks are coloured in the window only.
+            let end = bytes.end.min(rope.len_bytes());
+            if end > 4 * 1024 * 1024 {
+                return vec![];
+            }
+            return super::markdown::tokens(&rope.byte_slice(..end).to_string(), bytes.start.min(end)..end);
+        }
         _ => return sql_highlights(rope, bytes),
     };
     let end = bytes.end.min(rope.len_bytes());
@@ -1270,8 +1286,25 @@ fn lexed_symbols(language: Language, source: &str) -> Vec<Symbol> {
         Language::VisualBasic => super::langs::vb_symbols(source),
         Language::Dockerfile => super::langs::dockerfile_symbols(source),
         Language::GdScript => super::langs::gdscript_symbols(source),
+        Language::Markdown => markdown_symbols(source),
         _ => sql_symbols(source),
     }
+}
+
+/// The headings of a Markdown file, nested by level (a `###` under a `#` is one level down).
+fn markdown_symbols(source: &str) -> Vec<Symbol> {
+    let mut open: Vec<u8> = Vec::new();
+    super::markdown::headings(source)
+        .into_iter()
+        .map(|heading| {
+            while open.last().is_some_and(|level| *level >= heading.level) {
+                open.pop();
+            }
+            let depth = open.len();
+            open.push(heading.level);
+            Symbol { name: heading.text, kind: SymbolKind::Heading, container: String::new(), line: heading.line + 1, column: 1, depth }
+        })
+        .collect()
 }
 
 fn sql_highlights(rope: &Rope, bytes: Range<usize>) -> Vec<(Range<usize>, Token)> {

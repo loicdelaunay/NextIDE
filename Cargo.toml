@@ -47,6 +47,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 roxmltree = "0.21"
 regex = "1"
+# Markdown: colouring, preview and export (CommonMark with GitHub's extensions).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 crossbeam-channel = "0.5"
 # The JavaScript handlers of .http files (QuickJS, compiled in: about 1 MB).
 rquickjs = { version = "0.15", default-features = false, features = ["std"] }

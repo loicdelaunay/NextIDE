@@ -35,6 +35,7 @@ fn kind_style(th: &Theme, kind: CardKind) -> (&'static str, Color32, Color32) {
                 SymbolKind::Event => icons::BOLT,
                 SymbolKind::Module => icons::CATEGORY,
                 SymbolKind::Constant => icons::TAG,
+                SymbolKind::Heading => icons::TITLE,
             };
             if kind.is_type() {
                 (glyph, c.primary_container, c.on_primary_container)

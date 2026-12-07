@@ -399,6 +399,8 @@ pub mod keys {
     pub const EDITOR_SEMANTIC_COLORS: &str = "editor.semanticColors";
     /// How opaque the minimap is over the code, in percent.
     pub const EDITOR_MINIMAP_OPACITY: &str = "editor.minimapOpacity";
+    /// How a Markdown file opens: 0 editor, 1 editor and preview, 2 preview.
+    pub const EDITOR_MARKDOWN_LAYOUT: &str = "editor.markdownLayout";
     /// Font size of the Build, Run and Tools logs (Ctrl + mouse wheel).
     pub const LOG_FONT_SIZE: &str = "ui.log.fontSize";
     /// The integrated terminal: shell program (empty: the default one) and its arguments,

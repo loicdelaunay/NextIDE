@@ -59,7 +59,7 @@ const BRACE_LANGUAGES: [Language; 6] = [Language::CSharp, Language::JavaScript, 
 
 pub fn suffix(context: &Context, options: Options) -> Option<Suffix> {
     let language = context.language;
-    if language.is_data() || matches!(language, Language::Xml | Language::Plain) {
+    if language.is_data() || matches!(language, Language::Xml | Language::Plain | Language::Markdown) {
         return None;
     }
     let word = context.inserted.trim();

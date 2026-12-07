@@ -89,7 +89,8 @@ pub struct View {
 
 fn prose(doc: &Doc) -> bool {
     let extension = doc.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    doc.language == crate::core::syntax::Language::Plain && matches!(extension.as_deref(), None | Some("md" | "markdown" | "mdx" | "txt" | "text" | "rst" | "adoc"))
+    doc.language == crate::core::syntax::Language::Markdown
+        || doc.language == crate::core::syntax::Language::Plain && matches!(extension.as_deref(), None | Some("txt" | "text" | "rst" | "adoc"))
 }
 
 impl Doc {

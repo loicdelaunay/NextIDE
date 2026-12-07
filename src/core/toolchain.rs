@@ -131,7 +131,8 @@ impl ServerKind {
     /// plugin declares for its extension.
     pub fn for_file(language: Language, path: &Path) -> Option<Self> {
         match Self::for_language(language) {
-            None if language == Language::Plain => super::plugins::server_index(&super::plugins::registry(), path).and_then(|i| u8::try_from(i).ok()).map(Self::Plugin),
+            // A plugin's server (Marksman for Markdown, a new language…) where NextIDE has none.
+            None if matches!(language, Language::Plain | Language::Markdown) => super::plugins::server_index(&super::plugins::registry(), path).and_then(|i| u8::try_from(i).ok()).map(Self::Plugin),
             kind => kind,
         }
     }
@@ -732,6 +733,7 @@ pub fn language_id(path: &Path) -> &'static str {
         Language::Css => "css",
         Language::Vue if extension == "svelte" => "svelte",
         Language::Vue => "vue",
+        Language::Markdown => "markdown",
         Language::Plain => super::plugins::language_id(path).unwrap_or("plaintext"),
     }
 }

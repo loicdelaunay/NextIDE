@@ -515,6 +515,8 @@ pub struct App {
     pub(super) terminal: super::terminal::TerminalView,
     /// Images decoded, zoom and players of the media previews.
     pub(super) media: super::mediaview::MediaCache,
+    /// The previews of Markdown files.
+    pub(super) markdown: super::markdown_view::MarkdownState,
     /// A solution to open on the next frame (chosen in a dialog).
     pub(super) pending_open: Option<PathBuf>,
     /// Refactoring and code analysis (TODO window, Refactor This, Generate, hierarchies…).
@@ -546,6 +548,7 @@ impl App {
         crate::core::textrender::set(Self::read_text_rendering(&db).resolve());
         super::editor::CODE_VISION.store(db.setting_bool(keys::EDITOR_CODE_VISION, true), std::sync::atomic::Ordering::Relaxed);
         super::editor::MINIMAP.store(db.setting_bool(keys::EDITOR_MINIMAP, true), std::sync::atomic::Ordering::Relaxed);
+        super::markdown_view::DEFAULT_LAYOUT.store(db.setting(keys::EDITOR_MARKDOWN_LAYOUT).and_then(|v| v.parse().ok()).unwrap_or(1), std::sync::atomic::Ordering::Relaxed);
         super::editor_folding::load_settings(&db);
         super::usage_highlight::HIGHLIGHT_USAGES.store(db.setting_bool(keys::EDITOR_HIGHLIGHT_USAGES, true), std::sync::atomic::Ordering::Relaxed);
         super::editor_templates::load(&db);
@@ -675,6 +678,7 @@ impl App {
             git: Default::default(),
             terminal: Default::default(),
             media: Default::default(),
+            markdown: Default::default(),
             pending_open: None,
             analysis: Default::default(),
             plugins: Default::default(),
@@ -1411,8 +1415,9 @@ impl App {
                 continue;
             }
             let idle = now - doc.last_edit_time;
-            if doc.language.is_data() && doc.syntax_checked != Some(doc.buffer.version) {
-                if idle > 0.4 {
+            let markdown = doc.language == crate::core::syntax::Language::Markdown;
+            if (doc.language.is_data() || markdown) && doc.syntax_checked != Some(doc.buffer.version) {
+                if idle > if markdown { 0.8 } else { 0.4 } {
                     let doc = &mut self.docs[index];
                     doc.check_syntax();
                     doc.syntax_checked = Some(doc.buffer.version);
@@ -1500,8 +1505,10 @@ impl App {
                 EditorAction::Hover { at, pinned } => self.hover_at(index, at, pinned),
                 EditorAction::ExplainHover => self.explain_hover(index),
                 EditorAction::GotoDefinition { at } => {
-                    // XAML: x:Class and event handlers lead to the code-behind.
-                    if !self.xaml_go_to(index, at) {
+                    // Markdown: Ctrl+click follows the link. XAML: x:Class and event handlers
+                    // lead to the code-behind.
+                    if self.markdown_go_to(index, at) {
+                    } else if !self.xaml_go_to(index, at) {
                         self.go_to_definition(index, at);
                     }
                 }
@@ -1514,6 +1521,10 @@ impl App {
                         self.db.set_setting(keys::EDITOR_FONT_SIZE, &format!("{size:.1}"));
                         self.toast(trf("Editor font size: {0} (Ctrl + mouse wheel)", &[&format!("{size:.1}")]), None);
                     }
+                }
+                // Markdown: completion of the paths and anchors of links, without a server.
+                EditorAction::Complete { .. } if self.docs.get(index).is_some_and(|d| d.language == crate::core::syntax::Language::Markdown) => {
+                    self.docs[index].md_complete();
                 }
                 EditorAction::OpenPreview => {
                     if let Some(path) = self.docs.get(index).map(|d| d.path.clone()) {
@@ -1644,6 +1655,7 @@ impl App {
                     SymbolKind::Module => 9,
                     SymbolKind::Constant => 21,
                     SymbolKind::TypeAlias => 7,
+                    SymbolKind::Heading => 1,
                 };
                 let container = symbol.container.rsplit('.').next().unwrap_or("").to_string();
                 push(symbol.name, kind, container, if symbol.kind.is_type() { 1 } else { 2 });
@@ -1687,6 +1699,10 @@ impl App {
         self.sync_doc(index);
         let kind = self.server_kind(index).filter(|k| self.server_ready(*k));
         let (Some(kind), Some(doc)) = (kind, self.docs.get(index)) else {
+            // Markdown: its tables aligned.
+            if self.docs.get(index).is_some_and(|d| d.language == crate::core::syntax::Language::Markdown) && !save {
+                self.docs[index].md_format_tables();
+            }
             // JSON is formatted natively; other files are saved as they are.
             if self.docs.get(index).map(|d| d.language == crate::core::syntax::Language::Json).unwrap_or(false) {
                 let doc = &mut self.docs[index];

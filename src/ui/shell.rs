@@ -77,6 +77,7 @@ pub(super) fn symbol_icon(kind: SymbolKind) -> &'static str {
         SymbolKind::Event => icons::BOLT,
         SymbolKind::Module => icons::CATEGORY,
         SymbolKind::Constant => icons::TAG,
+        SymbolKind::Heading => icons::TITLE,
     }
 }
 
@@ -270,6 +271,12 @@ impl App {
             return;
         }
         let editor_focused = self.quick.is_none() && self.docs.get(self.active).map(|d| ctx.memory(|m| m.has_focus(editor::editor_id(&d.path)))).unwrap_or(false);
+        // Markdown: Ctrl+B bold, Ctrl+I italic… before the keymap.
+        if editor_focused {
+            if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.language == crate::core::syntax::Language::Markdown && !d.read_only) {
+                super::markdown_view::shortcuts(&ctx, doc, &self.keymap);
+            }
+        }
         for command in self.keymap.process(&ctx, editor_focused) {
             self.run_command(command);
         }
@@ -1316,6 +1323,7 @@ impl App {
         let doc_path = doc.path.clone();
         let previewable = doc.media.is_none() && doc.language == crate::core::syntax::Language::Html;
         let http_file = doc.language == crate::core::syntax::Language::Http;
+        let markdown = doc.media.is_none() && doc.language == crate::core::syntax::Language::Markdown;
         let caret_line = doc.caret_line_col().0;
         let mut preview = false;
         // An .http file: its environment (http-client.env.json) and a send button.
@@ -1381,6 +1389,12 @@ impl App {
                         });
                     });
                 }
+                // A Markdown file: editor, preview or both, as in JetBrains IDEs.
+                if markdown {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.markdown_header(ui, th, &doc_path);
+                    });
+                }
                 // A web page: its live preview in the browser.
                 if previewable {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1418,7 +1432,7 @@ impl App {
             return targets;
         }
         let lsp_ready = self.doc_server_usable(active);
-        let actions = editor::show(ui, th, &mut self.docs[active], lsp_ready);
+        let actions = if markdown { self.markdown_area(ui, th, active, lsp_ready) } else { editor::show(ui, th, &mut self.docs[active], lsp_ready) };
         if !actions.is_empty() {
             // The actions apply to this group's document, focused or not.
             let before = self.active;

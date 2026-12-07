@@ -125,6 +125,7 @@ impl App {
         let (path, kind) = (doc.path.clone(), doc.media.unwrap_or(MediaKind::Image));
         let open: Vec<PathBuf> = self.docs.iter().map(|d| d.path.clone()).collect();
         self.media.retain(&open);
+        self.markdown.retain(&open);
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         match kind {
             MediaKind::Image => self.image_view(ui, th, &path, size),

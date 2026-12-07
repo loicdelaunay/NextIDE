@@ -239,7 +239,7 @@ pub static MINIMAP_OPACITY: std::sync::atomic::AtomicU8 = std::sync::atomic::Ato
 pub const DEFAULT_MINIMAP_OPACITY: u8 = 80;
 
 /// Source name of the parser's syntax errors in data files.
-const LOCAL_SYNTAX: &str = "nextide-syntax";
+pub(super) const LOCAL_SYNTAX: &str = "nextide-syntax";
 
 /// Inlay hints (Settings > Features), as `inlay::InlayOptions` bits.
 pub static INLAY_HINTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(63);
@@ -361,6 +361,8 @@ pub struct Doc {
     pub(super) desired_column: Option<usize>,
     /// Scroll the caret into view on the next frame.
     pub reveal: bool,
+    /// The first line on screen in the last frame (a Markdown preview scrolls with it).
+    pub top_line: usize,
     pub request_focus: bool,
 
     /// Diagnostics per source as the server reported them, and resolved against the buffer.
@@ -526,6 +528,7 @@ impl Doc {
             symbol_details: (u64::MAX, Arc::new(vec![])),
             desired_column: None,
             reveal: false,
+            top_line: 0,
             request_focus: true,
             diagnostic_sources: HashMap::new(),
             diagnostics: vec![],
@@ -591,7 +594,7 @@ impl Doc {
     /// `::` in Rust and C++, `->` in C and C++.
     pub fn member_trigger(&self, typed: char) -> Option<char> {
         let before = |offset: usize| self.sel.head.checked_sub(offset).and_then(|at| self.buffer.char(at));
-        let code = !matches!(self.language, Language::Plain | Language::Xml) && !self.language.is_data();
+        let code = !matches!(self.language, Language::Plain | Language::Xml | Language::Markdown) && !self.language.is_data();
         match typed {
             '.' if code => Some('.'),
             ':' if matches!(self.language, Language::Rust | Language::Cpp) && before(2) == Some(':') => Some(':'),
@@ -602,7 +605,7 @@ impl Doc {
 
     /// Whether completion pops up while typing in this document.
     pub fn completes_while_typing(&self) -> bool {
-        self.language != Language::Plain
+        !matches!(self.language, Language::Plain | Language::Markdown)
             || matches!(self.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("razor" | "cshtml"))
     }
 
@@ -746,6 +749,11 @@ impl Doc {
     /// Reports the parser's syntax errors for data files (JSON, YAML, TOML), which have no
     /// language server: they show up as diagnostics like any other.
     pub fn check_syntax(&mut self) {
+        // Markdown: links to files and headings that do not exist.
+        if self.language == Language::Markdown {
+            self.md_check_links();
+            return;
+        }
         if !self.language.is_data() {
             return;
         }
@@ -955,7 +963,7 @@ impl Doc {
 
     // ------------------------------------------------------------- edit commands
 
-    fn edit(&mut self, typing: bool, change: impl FnOnce(&mut Buffer, Selection) -> Selection) {
+    pub(super) fn edit(&mut self, typing: bool, change: impl FnOnce(&mut Buffer, Selection) -> Selection) {
         if self.read_only {
             return;
         }
@@ -1051,7 +1059,7 @@ impl Doc {
         }
         let pair_here = next.map(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | ';' | ',')).unwrap_or(true);
         match closing {
-            Some(close) if self.sel.is_empty() && pair_here && self.language != Language::Plain => {
+            Some(close) if self.sel.is_empty() && pair_here && !matches!(self.language, Language::Plain | Language::Markdown) => {
                 self.edit(true, |buffer, sel| {
                     buffer.replace(sel.head..sel.head, &format!("{c}{close}"));
                     Selection::caret(sel.head + 1)
@@ -1062,6 +1070,10 @@ impl Doc {
     }
 
     pub(super) fn newline(&mut self) {
+        // Markdown: lists and quotes continue, an empty item ends them.
+        if self.language == Language::Markdown && self.md_enter() {
+            return;
+        }
         let (line, column) = self.buffer.line_col(self.sel.range().start);
         let indent = self.buffer.indent_of(line);
         let unit = self.indent.clone();
@@ -1541,7 +1553,7 @@ impl Doc {
         }
     }
 
-    fn accept_completion(&mut self) {
+    pub(super) fn accept_completion(&mut self) {
         let Some(completion) = self.completion.take() else { return };
         let Some(&chosen) = completion.filtered.get(completion.selected) else { return };
         let item = completion.items[chosen].clone();
@@ -2042,6 +2054,7 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
 
         let first = m.line_at(viewport.min.y, line_count).min(line_count.saturating_sub(1));
         let last = (m.line_at(viewport.max.y, line_count) + 1).min(line_count.saturating_sub(1));
+        doc.top_line = first;
 
         if doc.request_focus {
             ui.memory_mut(|mem| mem.request_focus(editor_id));
@@ -2245,6 +2258,10 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 _ => {}
             }
             super::spell::context_menu(ui, th, doc, &mut actions);
+            if doc.language == Language::Markdown {
+                super::markdown_view::context_menu(ui, th, doc);
+                ui.separator();
+            }
             // Navigation needs a language server (C#, C/C++, Rust, Go, JavaScript/TypeScript).
             let csharp = lsp_ready || doc.is_csharp();
             if widgets::menu_item(ui, th, icons::OPEN_IN_NEW, "Go to definition", "", csharp) {
@@ -2290,7 +2307,8 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             if widgets::menu_item(ui, th, icons::COMMENT, "Toggle line comment", "", doc.language.line_comment().is_some() && !doc.read_only) {
                 doc.command(Command::ToggleComment);
             }
-            if widgets::menu_item(ui, th, icons::FORMAT_PAINT, "Format document", "", csharp && !doc.read_only) {
+            // Markdown: its tables aligned.
+            if widgets::menu_item(ui, th, icons::FORMAT_PAINT, "Format document", "", (csharp || doc.language == Language::Markdown) && !doc.read_only) {
                 actions.push(EditorAction::Format);
             }
             if widgets::menu_item(ui, th, icons::FIBER_MANUAL_RECORD, "Toggle breakpoint", "", true) {
@@ -3242,6 +3260,10 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                         doc.completion = None;
                     }
                 }
+                // Markdown: the files and headings a link can lead to, after `](`, `/` and `#`.
+                if doc.language == Language::Markdown && matches!(typed, '(' | '/' | '#') {
+                    doc.md_complete();
+                }
                 // Completion pops up while typing: after a `.`, and once per identifier as soon
                 // as its first letter is typed (again later in the word if nothing was offered).
                 if doc.completes_while_typing() {
@@ -3273,7 +3295,10 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
             }
             Event::Paste(text) => {
                 doc.completion = None;
-                doc.paste(&text);
+                // Markdown: a URL pasted over selected text makes a link of it.
+                if !(doc.language == Language::Markdown && doc.md_paste_link(&text)) {
+                    doc.paste(&text);
+                }
             }
             Event::Key { key, pressed: true, modifiers, .. } => {
                 let (ctrl, shift, alt) = (modifiers.command, modifiers.shift, modifiers.alt);
@@ -3391,6 +3416,10 @@ fn handle_keys(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<EditorAction>, lsp_
                     continue;
                 }
                 if key == Key::Tab && !shift && !ctrl && !alt && doc.extra.is_empty() && !doc.ghost_visible() && doc.expand_template_at_caret() {
+                    continue;
+                }
+                // Markdown: Tab between the cells of a table, Tab on a list item indents it.
+                if key == Key::Tab && !ctrl && !alt && doc.language == Language::Markdown && doc.md_tab(shift) {
                     continue;
                 }
 

@@ -260,7 +260,7 @@ fn region_marker(line: &str) -> Option<bool> {
 
 /// `#region` … `#endregion` (and `// #region`, `#pragma region`, `# region`).
 fn marker_regions(language: Language, lines: &[String], found: &mut Vec<FoldRegion>) {
-    if matches!(language, Language::Json | Language::Yaml | Language::Toml | Language::Xml | Language::Html | Language::Css | Language::Plain) {
+    if matches!(language, Language::Json | Language::Yaml | Language::Toml | Language::Xml | Language::Html | Language::Css | Language::Plain | Language::Markdown) {
         return;
     }
     let mut stack: Vec<usize> = Vec::new();
