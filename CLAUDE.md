@@ -2,6 +2,12 @@
 
 IDE C#/.NET autonome écrit en Rust (egui). Voir `README.md` pour l'architecture.
 
+## Sous-agents
+
+Ne jamais lancer de sous-agents (outil Agent, workflows, sessions parallèles), même pour du
+travail parallélisable, sauf si l'utilisateur le demande explicitement. Faire le travail
+soi-même dans la session.
+
 ## Vérifier un changement
 
 ```bash
