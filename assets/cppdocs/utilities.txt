@@ -1,0 +1,807 @@
+# Utilities, memory, function objects, vocabulary types, time, threads, file system,
+# regular expressions, random numbers, limits, type traits, exceptions.
+# Format: see src/core/cppdocs.rs.
+
+@ <utility> cpp/utility
+std::move fn
+: template<class T> constexpr std::remove_reference_t<T>&& move(T&& t) noexcept;
+> Casts `t` to an rvalue so that it can be moved from; it moves nothing by itself. The moved-from object stays valid in an unspecified state: assign it before reading it again. `<algorithm>` also has a three-argument `std::move` that moves a range.
+std::forward fn
+: template<class T> constexpr T&& forward(std::remove_reference_t<T>& t) noexcept;
+> Passes on a forwarding reference (`T&&` in a template) with its original value category: `f(std::forward<T>(arg))` keeps an rvalue an rvalue.
+std::swap fn
+: template<class T> constexpr void swap(T& a, T& b) noexcept(/* if T moves without exceptions */);
+> Exchanges the values of `a` and `b` with moves. In generic code write `using std::swap; swap(a, b);` so that a type's own `swap` is found by argument lookup.
+std::exchange fn
+: template<class T, class U = T> constexpr T exchange(T& obj, U&& new_value);
+> Gives `obj` the value `new_value` and returns its old value (C++14); handy in move constructors.
+std::pair class
+: template<class T1, class T2> struct pair;
+> Two values of possibly different types, `first` and `second`, compared lexicographically. Structured bindings unpack it: `auto [key, value] = p;`.
+std::make_pair fn ~cpp/utility/pair/make_pair
+: template<class T1, class T2> constexpr std::pair<std::unwrap_ref_decay_t<T1>, std::unwrap_ref_decay_t<T2>> make_pair(T1&& t, T2&& u);
+> Creates a `std::pair` with the types deduced from the arguments; since C++17 `std::pair(a, b)` deduces them too.
+std::as_const fn
+: template<class T> constexpr std::add_const_t<T>& as_const(T& t) noexcept;
+> Returns a const reference to its argument (C++17), to call the const overload of a function.
+std::declval fn
+: template<class T> std::add_rvalue_reference_t<T> declval() noexcept;
+> Gives a value of type `T` in unevaluated contexts, such as `decltype(std::declval<T>().size())`, without constructing one; it cannot be called at run time.
+std::to_underlying fn
+: template<class Enum> constexpr std::underlying_type_t<Enum> to_underlying(Enum e) noexcept;
+> Converts an enumeration value to its underlying integer type (C++23), shorter than a `static_cast`.
+std::unreachable fn
+: [[noreturn]] void unreachable();
+> Tells the compiler that this point is never reached (C++23); reaching it is undefined behaviour.
+
+@ <tuple> cpp/utility/tuple
+std::tuple class ~cpp/utility/tuple
+: template<class... Types> class tuple;
+> Fixed-size collection of values of different types, read with `std::get<I>(t)` or `std::get<T>(t)`, or unpacked with structured bindings (`auto [a, b, c] = t;`). A simple way to return several values.
+std::make_tuple fn
+: template<class... Types> constexpr std::tuple</* decayed Types */...> make_tuple(Types&&... args);
+> Creates a tuple with the types deduced from the arguments; references become values (use `std::tie` or `std::forward_as_tuple` to keep references).
+std::tie fn
+: template<class... Types> constexpr std::tuple<Types&...> tie(Types&... args) noexcept;
+> Creates a tuple of references, to unpack into existing variables (`std::tie(a, b) = f();`, with `std::ignore` to skip one) or to compare members in order: `std::tie(x, y) < std::tie(o.x, o.y)`.
+std::get fn
+: template<std::size_t I, class... Types> constexpr auto& get(std::tuple<Types...>& t) noexcept;
+: template<class T, class... Types> constexpr T& get(std::tuple<Types...>& t) noexcept;
+> Reads an element of a tuple, pair, array or variant by index (`std::get<0>(t)`, a compile-time constant) or by type (`std::get<int>(t)`, when that type appears once). On a variant holding another alternative it throws `std::bad_variant_access`.
+std::apply fn ~cpp/utility/apply
+: template<class F, class Tuple> constexpr decltype(auto) apply(F&& f, Tuple&& t);
+> Calls `f` with the elements of a tuple as arguments (C++17): `std::apply(f, std::make_tuple(1, 2))` calls `f(1, 2)`.
+std::tuple_size class
+: template<class T> struct tuple_size;
+> The number of elements of a tuple-like type as a compile-time constant (`std::tuple_size_v<T>`).
+std::tuple_cat fn
+: template<class... Tuples> constexpr std::tuple</* all elements */> tuple_cat(Tuples&&... args);
+> Concatenates tuples into one.
+std::ignore obj
+: inline constexpr /* unspecified */ ignore;
+> Object any value can be assigned to without effect: skips an element in `std::tie`.
+
+@ <memory> cpp/memory
+std::unique_ptr class
+: template<class T, class Deleter = std::default_delete<T>> class unique_ptr;
+> Smart pointer owning an object alone and deleting it when it goes out of scope. It can be moved but not copied (give ownership away with `std::move`); create it with `std::make_unique`. With the default deleter it costs nothing more than a raw pointer.
+std::shared_ptr class
+: template<class T> class shared_ptr;
+> Smart pointer with shared ownership: the object is deleted when the last `shared_ptr` owning it goes away (atomic reference count). Create it with `std::make_shared`; cycles of `shared_ptr` leak, break them with `std::weak_ptr`.
+std::weak_ptr class
+: template<class T> class weak_ptr;
+> Non-owning reference to an object managed by `std::shared_ptr`, which it does not keep alive; `lock()` gives a `shared_ptr` (empty when the object is gone). Used to break reference cycles.
+std::make_unique fn ~cpp/memory/unique_ptr/make_unique
+: template<class T, class... Args> std::unique_ptr<T> make_unique(Args&&... args);
+: template<class T> std::unique_ptr<T> make_unique(std::size_t size); // T is U[]
+> Creates an object of type `T` from `args` and returns a `std::unique_ptr` owning it (C++14): exception-safe and no `new` to write. `std::make_unique<T[]>(n)` creates a value-initialized array.
+std::make_shared fn ~cpp/memory/shared_ptr/make_shared
+: template<class T, class... Args> std::shared_ptr<T> make_shared(Args&&... args);
+> Creates an object and its reference count in one allocation and returns a `std::shared_ptr` to it: faster and exception-safe compared to `std::shared_ptr<T>(new T(…))`. The memory is released only when the weak pointers are gone too.
+std::enable_shared_from_this class
+: template<class T> class enable_shared_from_this;
+> Base class letting an object owned by a `std::shared_ptr` make more `shared_ptr` to itself with `shared_from_this()`. On an object that no `shared_ptr` owns, it throws `std::bad_weak_ptr` (C++17).
+std::static_pointer_cast fn ~cpp/memory/shared_ptr/pointer_cast
+: template<class T, class U> std::shared_ptr<T> static_pointer_cast(const std::shared_ptr<U>& r) noexcept;
+> Casts a `std::shared_ptr` like `static_cast`, sharing the ownership.
+std::dynamic_pointer_cast fn ~cpp/memory/shared_ptr/pointer_cast
+: template<class T, class U> std::shared_ptr<T> dynamic_pointer_cast(const std::shared_ptr<U>& r) noexcept;
+> Casts a `std::shared_ptr` like `dynamic_cast`, sharing the ownership; returns an empty pointer when the cast fails.
+std::allocator class
+: template<class T> struct allocator;
+> The default allocator of the standard containers, using `operator new` and `operator delete`.
+std::addressof fn
+: template<class T> constexpr T* addressof(T& arg) noexcept;
+> Returns the address of an object even when its `operator&` is overloaded.
+
+@ <memory> cpp/memory/unique_ptr
+std::unique_ptr::get fn
+: pointer get() const noexcept;
+> Returns the owned pointer, keeping the ownership: never delete it.
+std::unique_ptr::reset fn
+: void reset(pointer ptr = pointer()) noexcept;
+> Deletes the owned object, if any, and takes ownership of `ptr` (null by default).
+std::unique_ptr::release fn
+: pointer release() noexcept;
+> Gives up the ownership and returns the pointer without deleting it: the caller must delete it.
+
+@ <memory> cpp/memory/shared_ptr
+std::shared_ptr::get fn
+: T* get() const noexcept;
+> Returns the stored pointer, without affecting the ownership.
+std::shared_ptr::reset fn
+: void reset() noexcept;
+: template<class Y> void reset(Y* ptr);
+> Releases this pointer's share of the object (deleting it if it was the last owner) and optionally takes ownership of `ptr`.
+std::shared_ptr::use_count fn
+: long use_count() const noexcept;
+> Returns the number of `shared_ptr` owning the object; only an approximation while other threads copy it.
+
+@ <memory> cpp/memory/weak_ptr
+std::weak_ptr::lock fn
+: std::shared_ptr<T> lock() const noexcept;
+> Returns a `std::shared_ptr` sharing the ownership of the object, or an empty one when the object has been destroyed.
+
+@ <functional> cpp/utility/functional
+std::function class
+: template<class R, class... Args> class function<R(Args...)>;
+> Type-erased wrapper storing any callable of a compatible signature: function, lambda, function object, bound member. Calling an empty one throws `std::bad_function_call`; it may allocate and calls indirectly, so prefer a template parameter or `auto` in hot code.
+std::bind fn
+: template<class F, class... Args> constexpr /* unspecified */ bind(F&& f, Args&&... args);
+> Creates a callable calling `f` with some arguments fixed and the others taken from the placeholders `std::placeholders::_1`, `_2`… A lambda is usually clearer and faster.
+std::invoke fn
+: template<class F, class... Args> constexpr std::invoke_result_t<F, Args...> invoke(F&& f, Args&&... args);
+> Calls any callable with arguments, pointers to member functions and to data members included (C++17): `std::invoke(&Person::name, p)`.
+std::ref fn
+: template<class T> constexpr std::reference_wrapper<T> ref(T& t) noexcept;
+> Wraps a reference so that it can be copied around: passes an argument by reference to `std::thread`, `std::bind` or `std::make_tuple`.
+std::cref fn ~cpp/utility/functional/ref
+: template<class T> constexpr std::reference_wrapper<const T> cref(const T& t) noexcept;
+> Like `std::ref` for a const reference.
+std::reference_wrapper class
+: template<class T> class reference_wrapper;
+> Copyable, assignable wrapper of a reference, convertible to `T&`; it lets containers and algorithms hold references.
+std::not_fn fn
+: template<class F> constexpr /* unspecified */ not_fn(F&& f);
+> Returns a callable that negates the result of `f` (C++17).
+std::hash class ~cpp/utility/hash
+: template<class Key> struct hash;
+> Function object computing a `std::size_t` hash of a value, used by the unordered containers. Specialize it for your own key types, or give the container a hasher type.
+std::less class
+: template<class T = void> struct less;
+> Function object calling `a < b`: the default ordering of `std::map`, `std::set`, `std::sort` and `std::priority_queue`.
+std::greater class
+: template<class T = void> struct greater;
+> Function object calling `a > b`: sorts in descending order (`std::sort(v.begin(), v.end(), std::greater<>())`) and makes `std::priority_queue` a min-heap.
+std::equal_to class
+: template<class T = void> struct equal_to;
+> Function object calling `a == b`, the default key comparison of the unordered containers.
+std::plus class
+: template<class T = void> struct plus;
+> Function object calling `a + b`, for `std::accumulate` or `std::transform`.
+std::identity class
+: struct identity;
+> Function object returning its argument unchanged (C++20), the default projection of the ranges algorithms.
+std::placeholders ns ~cpp/utility/functional/placeholders
+: namespace std::placeholders {}
+> The placeholders `_1`, `_2`… of `std::bind`, standing for the arguments of the callable it returns.
+
+@ <optional> cpp/utility
+std::optional class
+: template<class T> class optional;
+> Holds a value of type `T` or nothing (C++17), without allocation: the return type of results that may be missing. Test it with `if (opt)` or `has_value()` before `*opt`; `value()` throws `std::bad_optional_access` when empty.
+std::nullopt const ~cpp/utility/optional/nullopt
+: inline constexpr std::nullopt_t nullopt;
+> The empty state of `std::optional`: `return std::nullopt;` or `opt = std::nullopt;`.
+std::make_optional fn ~cpp/utility/optional/make_optional
+: template<class T> constexpr std::optional<std::decay_t<T>> make_optional(T&& value);
+> Creates a `std::optional` holding `value`, with its type deduced.
+std::bad_optional_access class ~cpp/utility/optional/bad_optional_access
+: class bad_optional_access : public std::exception;
+> Exception thrown by `value()` of an empty `std::optional`.
+
+@ <optional> cpp/utility/optional
+std::optional::value fn
+: constexpr T& value() &;
+> Returns the contained value, throwing `std::bad_optional_access` when empty (unlike `*opt`, undefined behaviour when empty).
+std::optional::value_or fn
+: template<class U> constexpr T value_or(U&& default_value) const&;
+> Returns the contained value, or `default_value` converted to `T` when empty. It returns a copy, and the default is evaluated even when not used.
+std::optional::has_value fn ~cpp/utility/optional/operator_bool
+: constexpr bool has_value() const noexcept;
+> Returns true if a value is present, like `explicit operator bool`.
+std::optional::reset fn
+: constexpr void reset() noexcept;
+> Destroys the contained value, if any: the optional becomes empty.
+std::optional::emplace fn
+: template<class... Args> constexpr T& emplace(Args&&... args);
+> Destroys the current value and constructs a new one in place from `args`; returns a reference to it.
+
+@ <variant> cpp/utility/variant
+std::variant class ~cpp/utility/variant
+: template<class... Types> class variant;
+> Type-safe union holding exactly one value of one of its alternative types (C++17), the first one by default. Read it with `std::get`, `std::get_if` or `std::visit`; `index()` tells which alternative is active.
+std::visit fn
+: template<class Visitor, class... Variants> constexpr decltype(auto) visit(Visitor&& vis, Variants&&... vars);
+> Calls `vis` with the value the variant holds; the visitor must accept every alternative (a lambda with an `auto` parameter, or an overload set of lambdas).
+std::holds_alternative fn
+: template<class T, class... Types> constexpr bool holds_alternative(const std::variant<Types...>& v) noexcept;
+> Returns true if the variant currently holds the alternative `T`.
+std::get_if fn
+: template<class T, class... Types> constexpr std::add_pointer_t<T> get_if(std::variant<Types...>* pv) noexcept;
+> Returns a pointer to the value when the variant (passed by pointer) holds `T`, else a null pointer, without exceptions.
+std::monostate class
+: struct monostate;
+> Empty type to use as the first alternative of a variant whose types are not default-constructible, or to mean "no value".
+std::bad_variant_access class
+: class bad_variant_access : public std::exception;
+> Exception thrown by `std::get` and `std::visit` on a variant that does not hold the requested alternative.
+
+@ <any> cpp/utility/any
+std::any class ~cpp/utility/any
+: class any;
+> Holds one value of any copy-constructible type (C++17); read it back with `std::any_cast<T>`, which must name the exact stored type.
+std::any_cast fn
+: template<class T> T any_cast(const std::any& operand);
+: template<class T> const T* any_cast(const std::any* operand) noexcept;
+> Returns the value of a `std::any` as `T`: throws `std::bad_any_cast` when it holds another type, or returns a null pointer in the pointer form `std::any_cast<T>(&a)`.
+
+@
+std::chrono ns ~cpp/chrono
+: namespace std::chrono {}
+> The time library: durations (`seconds`, `milliseconds`), clocks (`steady_clock`, `system_clock`) and time points, with type-safe unit conversions; C++20 adds calendars and time zones.
+std::this_thread ns ~cpp/thread
+: namespace std::this_thread {}
+> Functions acting on the calling thread: `sleep_for`, `sleep_until`, `get_id` and `yield`.
+std::filesystem ns ~cpp/filesystem
+: namespace std::filesystem {}
+> The portable file system library (C++17): paths, directory iteration, file status, copy, rename and removal. The functions throw `std::filesystem::filesystem_error`, or report through an extra `std::error_code&` argument.
+std::numbers ns ~cpp/numeric/constants
+: namespace std::numbers {}
+> Mathematical constants (C++20) as `double` variables, with `_v` templates for other types: `pi`, `e`, `sqrt2`, `ln2`…
+
+@ <chrono> cpp/chrono
+std::chrono::duration class
+: template<class Rep, class Period = std::ratio<1>> class duration;
+> A time interval: a count of ticks of type `Rep`, each lasting `Period` seconds. Conversions that lose precision need `duration_cast`; `count()` reads the number of ticks.
+std::chrono::nanoseconds type ~cpp/chrono/duration
+: using nanoseconds = std::chrono::duration</* signed integer, 64 bits or more */, std::nano>;
+> Duration in nanoseconds with an integer count.
+std::chrono::microseconds type ~cpp/chrono/duration
+: using microseconds = std::chrono::duration</* signed integer, 55 bits or more */, std::micro>;
+> Duration in microseconds with an integer count.
+std::chrono::milliseconds type ~cpp/chrono/duration
+: using milliseconds = std::chrono::duration</* signed integer, 45 bits or more */, std::milli>;
+> Duration in milliseconds with an integer count: `std::this_thread::sleep_for(std::chrono::milliseconds(100))` sleeps 100 ms.
+std::chrono::seconds type ~cpp/chrono/duration
+: using seconds = std::chrono::duration</* signed integer, 35 bits or more */>;
+> Duration in seconds with an integer count; with `using namespace std::chrono_literals;` it can be written `5s`.
+std::chrono::minutes type ~cpp/chrono/duration
+: using minutes = std::chrono::duration</* signed integer, 29 bits or more */, std::ratio<60>>;
+> Duration in minutes with an integer count.
+std::chrono::hours type ~cpp/chrono/duration
+: using hours = std::chrono::duration</* signed integer, 23 bits or more */, std::ratio<3600>>;
+> Duration in hours with an integer count.
+std::chrono::steady_clock class
+: class steady_clock;
+> Monotonic clock that never goes backwards: the clock to measure elapsed time (`auto start = std::chrono::steady_clock::now();`). Its epoch is unspecified, so its time points cannot be shown as a date.
+std::chrono::system_clock class
+: class system_clock;
+> The wall-clock time of the system, convertible to `std::time_t` with `to_time_t`. It jumps when the system time is adjusted: do not measure durations with it.
+std::chrono::high_resolution_clock class
+: class high_resolution_clock;
+> The clock with the shortest tick; often an alias of `system_clock` or `steady_clock`, not necessarily monotonic, so `steady_clock` is preferred for timing.
+std::chrono::time_point class
+: template<class Clock, class Duration = typename Clock::duration> class time_point;
+> A point in time of a clock, stored as a duration since the clock's epoch; the difference of two time points is a duration.
+std::chrono::duration_cast fn ~cpp/chrono/duration/duration_cast
+: template<class ToDuration, class Rep, class Period> constexpr ToDuration duration_cast(const std::chrono::duration<Rep, Period>& d);
+> Converts a duration to another unit, truncating toward zero: `duration_cast<std::chrono::milliseconds>(end - start).count()`. `floor`, `ceil` and `round` (C++17) round differently.
+std::chrono::time_point_cast fn ~cpp/chrono/time_point/time_point_cast
+: template<class ToDuration, class Clock, class Duration> constexpr std::chrono::time_point<Clock, ToDuration> time_point_cast(const std::chrono::time_point<Clock, Duration>& t);
+> Converts a time point to another duration unit of the same clock, truncating toward zero.
+
+@ <chrono> cpp/chrono/steady_clock
+std::chrono::steady_clock::now fn
+: static std::chrono::time_point<std::chrono::steady_clock> now() noexcept;
+> Returns the current time point of the steady clock; subtract two of them to get an elapsed duration.
+
+@ <chrono> cpp/chrono/system_clock
+std::chrono::system_clock::now fn
+: static std::chrono::time_point<std::chrono::system_clock> now() noexcept;
+> Returns the current wall-clock time.
+std::chrono::system_clock::to_time_t fn
+: static std::time_t to_time_t(const time_point& t) noexcept;
+> Converts a time point of the system clock to `std::time_t`, for `std::localtime` or `std::put_time`.
+
+@ <chrono> cpp/chrono/duration
+std::chrono::duration::count fn
+: constexpr rep count() const;
+> Returns the number of ticks, in the duration's own unit: `std::chrono::milliseconds(1500).count()` is 1500.
+
+@ <thread> cpp/thread
+std::thread class
+: class thread;
+> Runs a function in a new thread: `std::thread t(f, args…);`. It must be joined or detached before its destruction, or `std::terminate` is called; the arguments are copied, wrap references with `std::ref`. C++20 `std::jthread` joins by itself.
+std::jthread class
+: class jthread;
+> Thread that joins in its destructor and supports cooperative cancellation through a `std::stop_token` (C++20).
+std::this_thread::sleep_for fn
+: template<class Rep, class Period> void sleep_for(const std::chrono::duration<Rep, Period>& sleep_duration);
+> Blocks the calling thread for at least the given duration: `std::this_thread::sleep_for(std::chrono::milliseconds(100));`. It may sleep longer because of scheduling.
+std::this_thread::sleep_until fn
+: template<class Clock, class Duration> void sleep_until(const std::chrono::time_point<Clock, Duration>& sleep_time);
+> Blocks the calling thread until the given time point.
+std::this_thread::get_id fn
+: std::thread::id get_id() noexcept;
+> Returns the identifier of the calling thread.
+std::this_thread::yield fn
+: void yield() noexcept;
+> Hints the scheduler to let other threads run.
+
+@ <thread> cpp/thread/thread
+std::thread::join fn
+: void join();
+> Waits for the thread to finish. Throws `std::system_error` when the thread is not joinable (already joined or detached).
+std::thread::detach fn
+: void detach();
+> Lets the thread run on its own; its resources are freed when it ends. It must not use objects that can be destroyed before it finishes.
+std::thread::joinable fn
+: bool joinable() const noexcept;
+> Returns true if the object represents a thread of execution that has not been joined or detached yet.
+std::thread::hardware_concurrency fn
+: static unsigned int hardware_concurrency() noexcept;
+> Returns the number of threads the hardware runs concurrently, as a hint (0 when unknown).
+
+@ <mutex> cpp/thread
+std::mutex class
+: class mutex;
+> Mutual exclusion lock protecting shared data. Do not call `lock` and `unlock` by hand: use `std::lock_guard`, `std::unique_lock` or `std::scoped_lock`, which unlock even on exceptions. It is not recursive: locking it twice in one thread deadlocks.
+std::recursive_mutex class
+: class recursive_mutex;
+> Mutex the owning thread may lock several times; it must be unlocked as many times.
+std::lock_guard class
+: template<class Mutex> class lock_guard;
+> Locks a mutex for its lifetime (RAII): `std::lock_guard<std::mutex> lock(m);`. Name the variable: an unnamed `std::lock_guard<std::mutex>{m};` is a temporary that unlocks at once.
+std::unique_lock class
+: template<class Mutex> class unique_lock;
+> Movable lock owning a mutex, which can be unlocked and locked again, deferred or tried; `std::condition_variable::wait` requires it.
+std::scoped_lock class
+: template<class... MutexTypes> class scoped_lock;
+> Locks one or more mutexes at once without deadlock (C++17) and unlocks them at the end of the scope: the preferred RAII lock.
+std::call_once fn
+: template<class Callable, class... Args> void call_once(std::once_flag& flag, Callable&& f, Args&&... args);
+> Calls `f` exactly once for a given `std::once_flag`, even when called concurrently from several threads.
+std::once_flag class
+: class once_flag;
+> The flag `std::call_once` uses to remember that the call was made.
+std::shared_mutex class <shared_mutex>
+: class shared_mutex;
+> Reader-writer lock (C++17): many readers with `std::shared_lock`, or one writer with `std::unique_lock`.
+std::shared_lock class <shared_mutex>
+: template<class Mutex> class shared_lock;
+> Locks a shared mutex in shared (read) mode for its lifetime.
+
+@ <mutex> cpp/thread/mutex
+std::mutex::lock fn
+: void lock();
+> Locks the mutex, waiting until it is available. Prefer an RAII lock that unlocks by itself.
+std::mutex::unlock fn
+: void unlock();
+> Unlocks the mutex; it must be locked by the calling thread.
+std::mutex::try_lock fn
+: bool try_lock();
+> Tries to lock the mutex without waiting; returns true on success.
+
+@ <condition_variable> cpp/thread
+std::condition_variable class
+: class condition_variable;
+> Lets threads wait until another thread signals a change of a shared state protected by a mutex. Always wait with a predicate (`cv.wait(lock, [&] { return ready; })`): wake-ups can be spurious, and a notification sent before the wait is lost.
+
+@ <condition_variable> cpp/thread/condition_variable
+std::condition_variable::wait fn
+: void wait(std::unique_lock<std::mutex>& lock);
+: template<class Predicate> void wait(std::unique_lock<std::mutex>& lock, Predicate pred);
+> Unlocks `lock` and blocks until notified, then locks it again. The form with a predicate loops until `pred()` is true, which handles spurious wake-ups.
+std::condition_variable::wait_for fn
+: template<class Rep, class Period, class Predicate> bool wait_for(std::unique_lock<std::mutex>& lock, const std::chrono::duration<Rep, Period>& rel_time, Predicate pred);
+> Waits like `wait` with a predicate, for at most `rel_time`; returns the value of `pred()`.
+std::condition_variable::notify_one fn
+: void notify_one() noexcept;
+> Wakes up one waiting thread, if any. Change the shared state under the mutex before notifying.
+std::condition_variable::notify_all fn
+: void notify_all() noexcept;
+> Wakes up all the waiting threads.
+
+@ <atomic> cpp/atomic
+std::atomic class
+: template<class T> struct atomic;
+> Value that several threads can read and modify without a data race: with `std::atomic<int> counter{0};`, `counter++` is one atomic operation. Operations are sequentially consistent by default; `T` must be trivially copyable.
+std::atomic_flag class
+: struct atomic_flag;
+> Atomic boolean guaranteed lock-free, with `test_and_set` and `clear`; enough for a spin lock.
+std::memory_order enum
+: enum class memory_order : /* unspecified */ { relaxed, consume, acquire, release, acq_rel, seq_cst };
+> Ordering constraints of atomic operations: `seq_cst` (the default and simplest), `acquire` / `release` to hand data from one thread to another, `relaxed` for counters needing no ordering.
+
+@ <atomic> cpp/atomic/atomic
+std::atomic::load fn
+: T load(std::memory_order order = std::memory_order::seq_cst) const noexcept;
+> Reads the value atomically.
+std::atomic::store fn
+: void store(T desired, std::memory_order order = std::memory_order::seq_cst) noexcept;
+> Replaces the value atomically.
+std::atomic::exchange fn
+: T exchange(T desired, std::memory_order order = std::memory_order::seq_cst) noexcept;
+> Replaces the value atomically and returns the previous one.
+std::atomic::fetch_add fn
+: T fetch_add(T arg, std::memory_order order = std::memory_order::seq_cst) noexcept;
+> Adds `arg` atomically and returns the previous value.
+std::atomic::compare_exchange_strong fn ~cpp/atomic/atomic/compare_exchange
+: bool compare_exchange_strong(T& expected, T desired, std::memory_order order = std::memory_order::seq_cst) noexcept;
+> If the value equals `expected`, replaces it with `desired` and returns true; otherwise copies the current value into `expected` and returns false. Usually called in a loop.
+
+@ <future> cpp/thread
+std::future class
+: template<class T> class future;
+> The result of an asynchronous operation (`std::async`, `std::promise`, `std::packaged_task`): `get()` waits for it and returns the value or rethrows the exception, once only.
+std::shared_future class
+: template<class T> class shared_future;
+> Like `std::future` but copyable, and `get()` can be called several times, from several threads.
+std::promise class
+: template<class R> class promise;
+> The producing side of a future: `set_value` or `set_exception` makes the result available to the `std::future` from `get_future()`.
+std::async fn
+: template<class F, class... Args> std::future</* result of f */> async(std::launch policy, F&& f, Args&&... args);
+> Runs `f(args…)` asynchronously (in a new thread with `std::launch::async`) and returns a `std::future` of its result. The destructor of that future waits for the task: ignoring the result makes the call synchronous.
+std::launch enum
+: enum class launch : /* unspecified */ { async = /* … */, deferred = /* … */ };
+> Policies of `std::async`: `async` runs in a new thread, `deferred` runs on the first `get()` or `wait()`, in the calling thread.
+std::packaged_task class
+: template<class R, class... Args> class packaged_task<R(Args...)>;
+> Wraps a callable so that its result goes to a `std::future` when it is called.
+
+@ <future> cpp/thread/future
+std::future::get fn
+: T get();
+> Waits for the result and returns it (or rethrows the stored exception); the future is no longer valid afterwards.
+std::future::wait fn
+: void wait() const;
+> Blocks until the result is available.
+
+@ <filesystem> cpp/filesystem
+std::filesystem::path class
+: class path;
+> A file system path in the native format, with the native separator (`\` on Windows, `/` elsewhere). Join parts with `/` (`dir / "file.txt"`) and take them apart with `filename()`, `extension()`, `stem()`, `parent_path()`. On Windows it holds `wchar_t`: `string()` can lose characters, `u8string()` cannot.
+std::filesystem::exists fn
+: bool exists(const std::filesystem::path& p);
+: bool exists(const std::filesystem::path& p, std::error_code& ec) noexcept;
+> Returns true if the path refers to an existing file or directory. The answer can be outdated when it is used: when possible, open the file and handle the error.
+std::filesystem::is_directory fn
+: bool is_directory(const std::filesystem::path& p);
+> Returns true if the path refers to a directory (symbolic links are followed).
+std::filesystem::is_regular_file fn
+: bool is_regular_file(const std::filesystem::path& p);
+> Returns true if the path refers to a regular file (symbolic links are followed).
+std::filesystem::create_directory fn
+: bool create_directory(const std::filesystem::path& p);
+> Creates the directory `p`, whose parent must exist; returns true if it was created, false if it already existed.
+std::filesystem::create_directories fn ~cpp/filesystem/create_directory
+: bool create_directories(const std::filesystem::path& p);
+> Creates the directory `p` and every missing parent; returns true if a directory was created.
+std::filesystem::remove fn
+: bool remove(const std::filesystem::path& p);
+> Deletes a file or an empty directory; returns false when it did not exist.
+std::filesystem::remove_all fn ~cpp/filesystem/remove
+: std::uintmax_t remove_all(const std::filesystem::path& p);
+> Deletes a file, or a directory with all its contents, and returns the number of files and directories removed.
+std::filesystem::copy fn
+: void copy(const std::filesystem::path& from, const std::filesystem::path& to);
+: void copy(const std::filesystem::path& from, const std::filesystem::path& to, std::filesystem::copy_options options);
+> Copies files or directories; a directory's contents are copied recursively only with `copy_options::recursive`.
+std::filesystem::copy_file fn
+: bool copy_file(const std::filesystem::path& from, const std::filesystem::path& to, std::filesystem::copy_options options = std::filesystem::copy_options::none);
+> Copies one file; fails when the target exists unless `copy_options::overwrite_existing`, `skip_existing` or `update_existing` is given.
+std::filesystem::rename fn
+: void rename(const std::filesystem::path& old_p, const std::filesystem::path& new_p);
+> Moves or renames a file or directory; an existing target file is replaced.
+std::filesystem::file_size fn
+: std::uintmax_t file_size(const std::filesystem::path& p);
+> Returns the size of a regular file in bytes; throws for a directory or a missing file.
+std::filesystem::current_path fn
+: std::filesystem::path current_path();
+: void current_path(const std::filesystem::path& p);
+> Returns, or with an argument changes, the current working directory of the process.
+std::filesystem::temp_directory_path fn
+: std::filesystem::path temp_directory_path();
+> Returns a directory for temporary files (`TMP` or `TEMP` on Windows, `TMPDIR` or `/tmp` elsewhere).
+std::filesystem::absolute fn
+: std::filesystem::path absolute(const std::filesystem::path& p);
+> Returns an absolute path for `p`, relative to the current directory, without resolving `..` or symbolic links (`canonical` does).
+std::filesystem::canonical fn
+: std::filesystem::path canonical(const std::filesystem::path& p);
+> Returns the absolute path with `.`, `..` and symbolic links resolved; the path must exist.
+std::filesystem::relative fn
+: std::filesystem::path relative(const std::filesystem::path& p, const std::filesystem::path& base = std::filesystem::current_path());
+> Returns `p` relative to `base`, the current directory by default.
+std::filesystem::last_write_time fn
+: std::filesystem::file_time_type last_write_time(const std::filesystem::path& p);
+> Returns (or, with a second argument, sets) the last modification time of a file.
+std::filesystem::directory_iterator class
+: class directory_iterator;
+> Iterates over the entries of a directory, not recursively and in no particular order: `for (const auto& entry : std::filesystem::directory_iterator(dir))`; each element is a `directory_entry`.
+std::filesystem::recursive_directory_iterator class
+: class recursive_directory_iterator;
+> Iterates over a directory and its subdirectories; `depth()` gives the level and `disable_recursion_pending()` skips the current subdirectory.
+std::filesystem::directory_entry class
+: class directory_entry;
+> An entry met while iterating a directory: `path()`, `is_directory()`, `file_size()`… with the status cached.
+std::filesystem::filesystem_error class
+: class filesystem_error : public std::system_error;
+> Exception thrown by the file system functions, with `path1()`, `path2()` and the error `code()`.
+
+@ <filesystem> cpp/filesystem/path
+std::filesystem::path::filename fn
+: std::filesystem::path filename() const;
+> Returns the last component of the path: "data.txt" for `/tmp/data.txt`.
+std::filesystem::path::extension fn
+: std::filesystem::path extension() const;
+> Returns the extension of the file name, dot included (".txt"), or an empty path.
+std::filesystem::path::stem fn
+: std::filesystem::path stem() const;
+> Returns the file name without its extension ("data" for `data.txt`).
+std::filesystem::path::parent_path fn
+: std::filesystem::path parent_path() const;
+> Returns the path of the parent directory.
+std::filesystem::path::string fn
+: std::string string() const;
+> Returns the path as a `std::string` in the native narrow encoding; on Windows characters outside the code page can be lost: prefer `u8string()` for text.
+std::filesystem::path::replace_extension fn
+: path& replace_extension(const path& replacement = path());
+> Replaces (or removes) the extension of the file name and returns `*this`.
+
+@ <regex> cpp/regex
+std::regex class ~cpp/regex/basic_regex
+: using regex = std::basic_regex<char>;
+> Compiled regular expression, ECMAScript syntax by default: `std::regex re(R"(\d+)");`. Building one is costly, so build it once; an invalid pattern throws `std::regex_error`, and the implementations are known to be slow.
+std::regex_match fn
+: bool regex_match(const std::string& s, const std::regex& re);
+: bool regex_match(const std::string& s, std::smatch& m, const std::regex& re);
+> Returns true if the whole string matches the expression (`regex_search` looks for a match inside); with a `std::smatch` it also gives the groups.
+std::regex_search fn
+: bool regex_search(const std::string& s, const std::regex& re);
+: bool regex_search(const std::string& s, std::smatch& m, const std::regex& re);
+> Returns true if part of the string matches: `m[0]` is the match, `m[1]`… the groups, `m.prefix()` and `m.suffix()` the text around. `std::sregex_iterator` finds every match.
+std::regex_replace fn
+: std::string regex_replace(const std::string& s, const std::regex& re, const std::string& fmt);
+> Returns a copy of `s` with every match replaced by `fmt`, where `$1`, `$2` stand for the groups and `$&` for the whole match.
+std::smatch type ~cpp/regex/match_results
+: using smatch = std::match_results<std::string::const_iterator>;
+> The results of matching a `std::string`: `m[i].str()` is the text of group `i`. It points into the searched string, which must outlive it.
+std::sregex_iterator type ~cpp/regex/regex_iterator
+: using sregex_iterator = std::regex_iterator<std::string::const_iterator>;
+> Iterates over every match of a regex in a string; a default-constructed one is the end.
+std::regex_error class
+: class regex_error : public std::runtime_error;
+> Exception thrown on an invalid regular expression.
+
+@ <random> cpp/numeric/random
+std::mt19937 type ~cpp/numeric/random/mersenne_twister_engine
+: using mt19937 = std::mersenne_twister_engine</* 32-bit parameters */>;
+> The 32-bit Mersenne Twister, a good general-purpose pseudo-random generator. Create it once and seed it (`std::mt19937 gen(std::random_device{}());`), then draw numbers through a distribution rather than with `%`.
+std::mt19937_64 type ~cpp/numeric/random/mersenne_twister_engine
+: using mt19937_64 = std::mersenne_twister_engine</* 64-bit parameters */>;
+> The 64-bit Mersenne Twister.
+std::default_random_engine type ~cpp/numeric/random
+: using default_random_engine = /* implementation-defined */;
+> An engine chosen by each standard library, so the sequences differ between platforms: name `std::mt19937` for reproducible results.
+std::random_device class
+: class random_device;
+> Non-deterministic random numbers from the system, mostly used to seed a pseudo-random engine. It can be slow, and it was deterministic with MinGW before GCC 9.2.
+std::uniform_int_distribution class
+: template<class IntType = int> class uniform_int_distribution;
+> Produces integers evenly spread over the closed range [`a`, `b`]: `std::uniform_int_distribution<int> dice(1, 6); int roll = dice(gen);`. Both bounds are included.
+std::uniform_real_distribution class
+: template<class RealType = double> class uniform_real_distribution;
+> Produces floating-point values evenly spread over the half-open range [`a`, `b`).
+std::normal_distribution class
+: template<class RealType = double> class normal_distribution;
+> Produces values following a normal (Gaussian) distribution of the given mean and standard deviation.
+std::bernoulli_distribution class
+: class bernoulli_distribution;
+> Produces `true` with the probability `p`, `false` otherwise.
+std::discrete_distribution class
+: template<class IntType = int> class discrete_distribution;
+> Produces integers from 0 to n - 1 with probabilities proportional to the given weights.
+
+@ <limits> cpp/types
+std::numeric_limits class
+: template<class T> class numeric_limits;
+> Properties of the arithmetic types as compile-time values: `std::numeric_limits<int>::max()`, `lowest()`, `epsilon()`, `digits`… The `max` and `min` macros of `<windows.h>` break these calls: define `NOMINMAX`.
+
+@ <limits> cpp/types/numeric_limits
+std::numeric_limits::max fn
+: static constexpr T max() noexcept;
+> Returns the largest finite value of `T`.
+std::numeric_limits::min fn
+: static constexpr T min() noexcept;
+> Returns the smallest value for integers, but the smallest positive normalized value for floating-point types: the most negative one is `lowest()`.
+std::numeric_limits::lowest fn
+: static constexpr T lowest() noexcept;
+> Returns the most negative finite value of `T` (C++11).
+std::numeric_limits::epsilon fn
+: static constexpr T epsilon() noexcept;
+> Returns the gap between 1.0 and the next representable value of a floating-point type; scale it when comparing values far from 1.
+std::numeric_limits::infinity fn
+: static constexpr T infinity() noexcept;
+> Returns positive infinity, for types where `has_infinity` is true.
+std::numeric_limits::quiet_NaN fn
+: static constexpr T quiet_NaN() noexcept;
+> Returns a quiet NaN, for types where `has_quiet_NaN` is true.
+std::numeric_limits::digits const
+: static constexpr int digits;
+> Number of base-2 digits represented exactly: the mantissa bits of floating-point types, the value bits (sign excluded) of integers.
+
+@ <type_traits> cpp/types
+std::is_same class +v
+: template<class T, class U> struct is_same;
+> Its `value` is true when `T` and `U` are the same type, qualifiers included (`int` and `const int` differ).
+std::is_integral class +v
+: template<class T> struct is_integral;
+> Its `value` is true for the integer types, `bool` and the character types included.
+std::is_floating_point class +v
+: template<class T> struct is_floating_point;
+> Its `value` is true for `float`, `double` and `long double` (and the extended floating-point types).
+std::is_arithmetic class +v
+: template<class T> struct is_arithmetic;
+> Its `value` is true for the integral and floating-point types.
+std::is_pointer class +v
+: template<class T> struct is_pointer;
+> Its `value` is true for pointer types (not pointers to members).
+std::is_reference class +v
+: template<class T> struct is_reference;
+> Its `value` is true for lvalue and rvalue reference types.
+std::is_const class +v
+: template<class T> struct is_const;
+> Its `value` is true for const-qualified types; `const int*` is a pointer to const, not a const type.
+std::is_class class +v
+: template<class T> struct is_class;
+> Its `value` is true for classes and structs (not unions or enumerations).
+std::is_enum class +v
+: template<class T> struct is_enum;
+> Its `value` is true for enumerations, scoped or not.
+std::is_void class +v
+: template<class T> struct is_void;
+> Its `value` is true for `void` and its cv-qualified versions.
+std::is_base_of class +v
+: template<class Base, class Derived> struct is_base_of;
+> Its `value` is true when `Base` is a base class of `Derived` (or the same class), whatever the access.
+std::is_convertible class +v
+: template<class From, class To> struct is_convertible;
+> Its `value` is true when `From` converts implicitly to `To`.
+std::is_constructible class +v
+: template<class T, class... Args> struct is_constructible;
+> Its `value` is true when `T` can be constructed from `Args...`.
+std::is_default_constructible class +v
+: template<class T> struct is_default_constructible;
+> Its `value` is true when `T` can be constructed without arguments.
+std::is_trivially_copyable class +v
+: template<class T> struct is_trivially_copyable;
+> Its `value` is true for the types that can be copied with `memcpy`.
+std::is_invocable class +v
+: template<class Fn, class... ArgTypes> struct is_invocable;
+> Its `value` is true when `Fn` can be called with `ArgTypes...` (C++17).
+std::decay class +t
+: template<class T> struct decay;
+> Its `type` is `T` as passed by value: references and cv-qualifiers removed, arrays and functions turned into pointers.
+std::remove_reference class +t
+: template<class T> struct remove_reference;
+> Its `type` is `T` without its reference.
+std::remove_cv class +t
+: template<class T> struct remove_cv;
+> Its `type` is `T` without its top-level `const` and `volatile`.
+std::remove_const class ~cpp/types/remove_cv +t
+: template<class T> struct remove_const;
+> Its `type` is `T` without its top-level `const`.
+std::remove_cvref class +t
+: template<class T> struct remove_cvref;
+> Its `type` is `T` without its reference and cv-qualifiers (C++20).
+std::add_const class ~cpp/types/add_cv +t
+: template<class T> struct add_const;
+> Its `type` is `const T` (unchanged for references and functions).
+std::add_pointer class +t
+: template<class T> struct add_pointer;
+> Its `type` is a pointer to `T` (to the referred type for references).
+std::enable_if class +t
+: template<bool B, class T = void> struct enable_if;
+> Has a member `type` (`T`) only when `B` is true, which removes templates from overload resolution (SFINAE). C++20 concepts and `requires` say it more clearly.
+std::conditional class +t
+: template<bool B, class T, class F> struct conditional;
+> Its `type` is `T` when `B` is true, `F` otherwise.
+std::underlying_type class +t
+: template<class T> struct underlying_type;
+> Its `type` is the underlying integer type of the enumeration `T`.
+std::common_type class +t
+: template<class... T> struct common_type;
+> Its `type` is the type all of `T...` convert to, like the type of `b ? x : y`.
+std::invoke_result class ~cpp/types/result_of +t
+: template<class F, class... ArgTypes> struct invoke_result;
+> Its `type` is the result type of calling `F` with `ArgTypes...` (C++17).
+std::integral_constant class
+: template<class T, T v> struct integral_constant;
+> Wraps a compile-time constant in a type, with a `value` member; `std::true_type` and `std::false_type` are its `bool` versions.
+std::true_type type ~cpp/types/integral_constant
+: using true_type = std::integral_constant<bool, true>;
+> The type whose `value` is true, base of the traits that hold.
+std::false_type type ~cpp/types/integral_constant
+: using false_type = std::integral_constant<bool, false>;
+> The type whose `value` is false, base of the traits that do not hold.
+std::void_t type
+: template<class...> using void_t = void;
+> Maps any types to `void` (C++17), to detect valid expressions with SFINAE.
+
+@ <exception> cpp/error
+std::exception class
+: class exception;
+> Base class of the exceptions of the standard library; `what()` describes the error. Catch by reference (`catch (const std::exception& e)`) to avoid slicing.
+std::exception_ptr type
+: using exception_ptr = /* unspecified */;
+> Shared handle to a captured exception, to carry it to another thread or rethrow it later.
+std::current_exception fn
+: std::exception_ptr current_exception() noexcept;
+> Captures the exception being handled, inside a `catch`, as a `std::exception_ptr`.
+std::rethrow_exception fn
+: [[noreturn]] void rethrow_exception(std::exception_ptr p);
+> Throws again the exception referred to by `p`.
+std::terminate fn
+: [[noreturn]] void terminate() noexcept;
+> Called when exception handling fails (an uncaught exception, an exception leaving a `noexcept` function, a joinable `std::thread` destroyed); it aborts the program by default.
+
+@ <exception> cpp/error/exception
+std::exception::what fn
+: virtual const char* what() const noexcept;
+> Returns a null-terminated description of the error; override it in your own exception classes.
+
+@ <stdexcept> cpp/error
+std::runtime_error class
+: class runtime_error : public std::exception;
+> Exception for errors that can only be detected at run time, constructed with a message: `throw std::runtime_error("file not found");`.
+std::logic_error class
+: class logic_error : public std::exception;
+> Exception for errors in the logic of the program, such as violated preconditions.
+std::invalid_argument class
+: class invalid_argument : public std::logic_error;
+> Thrown when an argument value is invalid, such as text that is not a number given to `std::stoi`.
+std::out_of_range class
+: class out_of_range : public std::logic_error;
+> Thrown for an index or value outside the valid range, such as by `at()` and `substr()`.
+std::length_error class
+: class length_error : public std::logic_error;
+> Thrown when an object would exceed its maximum size, such as `reserve` beyond `max_size()`.
+std::domain_error class
+: class domain_error : public std::logic_error;
+> Exception for arguments outside the domain of a mathematical function.
+std::overflow_error class
+: class overflow_error : public std::runtime_error;
+> Exception for arithmetic overflows; the built-in operators never throw it (signed overflow is undefined behaviour).
+std::range_error class
+: class range_error : public std::runtime_error;
+> Exception for results that cannot be represented in the destination type.
+
+@ <new> cpp/memory/new
+std::bad_alloc class
+: class bad_alloc : public std::exception;
+> Thrown by `new` and the standard allocators when memory cannot be allocated.
+
+@ <system_error> cpp/error
+std::system_error class
+: class system_error : public std::runtime_error;
+> Exception carrying a `std::error_code`, thrown by the threads, the file system and the other operating system facilities.
+std::error_code class
+: class error_code;
+> Platform-dependent error value with its category; the non-throwing overloads of `<filesystem>` report errors through it.
+std::errc enum
+: enum class errc { /* no_such_file_or_directory, permission_denied, … */ };
+> Portable error conditions, comparable with a `std::error_code`.
+
+@ <numbers> cpp/numeric/constants
+std::numbers::pi const ~cpp/numeric/constants
+: inline constexpr double pi = pi_v<double>;
+> π as a `double` (C++20); replaces the non-standard `M_PI` macro, which MSVC only defines with `_USE_MATH_DEFINES`.
+std::numbers::e const ~cpp/numeric/constants
+: inline constexpr double e = e_v<double>;
+> Euler's number e as a `double` (C++20).
+std::numbers::sqrt2 const ~cpp/numeric/constants
+: inline constexpr double sqrt2 = sqrt2_v<double>;
+> The square root of 2 as a `double` (C++20).
+
+@ <bit> cpp/numeric
+std::popcount fn
+: template<class T> constexpr int popcount(T x) noexcept;
+> Returns the number of 1 bits of an unsigned integer (C++20).
+std::bit_width fn
+: template<class T> constexpr int bit_width(T x) noexcept;
+> Returns the number of bits needed to represent the unsigned integer `x` (0 for 0), one more than the floor of its base-2 logarithm (C++20).
+std::bit_cast fn
+: template<class To, class From> constexpr To bit_cast(const From& from) noexcept;
+> Reinterprets the bytes of an object as another trivially copyable type of the same size (C++20): the safe replacement for type punning with `reinterpret_cast` or unions.

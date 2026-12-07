@@ -469,4 +469,12 @@ Entrée envoie, Maj+Entrée commence une nouvelle ligne, Haut rappelle la derni�
     ("Install FsAutoComplete (F# language server)", "Installer FsAutoComplete (serveur de langage F#)"),
     ("Install ILSpy (ilspycmd)", "Installer ILSpy (ilspycmd)"),
     ("Add {0}", "Ajouter {0}"),
+    // C/C++ standard library reference: hover card badges and kinds.
+    ("C++ standard library", "Bibliothèque standard C++"),
+    ("C standard library", "Bibliothèque standard C"),
+    ("member function", "fonction membre"),
+    ("object", "objet"),
+    ("macro", "macro"),
+    ("variable template", "modèle de variable"),
+    ("concept", "concept"),
 ];

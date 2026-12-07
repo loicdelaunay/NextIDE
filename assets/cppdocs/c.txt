@@ -1,0 +1,554 @@
+# The C library as C++ sees it (<cctype>, <cstring>…); in C files the entries marked C are
+# shown by their plain name with the C header (<ctype.h>). Format: see src/core/cppdocs.rs.
+
+@ <cctype> cpp/string/byte C
+std::isalnum fn
+: int isalnum(int ch);
+> Returns non-zero if `ch` is a letter or a decimal digit in the current locale (`A-Z`, `a-z`, `0-9` in the default "C" locale), zero otherwise. `ch` must be `EOF` or representable as `unsigned char`: convert a plain `char` to `unsigned char` first, as negative values are undefined behaviour.
+std::isalpha fn
+: int isalpha(int ch);
+> Returns non-zero if `ch` is a letter in the current locale (`A-Z` and `a-z` in the "C" locale), zero otherwise. The result is non-zero, not necessarily 1. Convert a plain `char` to `unsigned char` before the call.
+std::isdigit fn
+: int isdigit(int ch);
+> Returns non-zero if `ch` is a decimal digit `0` to `9` (whatever the locale), zero otherwise. Convert a plain `char` to `unsigned char` before the call; `ch - '0'` then gives the digit's value.
+std::isxdigit fn
+: int isxdigit(int ch);
+> Returns non-zero if `ch` is a hexadecimal digit (`0-9`, `a-f`, `A-F`), zero otherwise. Convert a plain `char` to `unsigned char` before the call.
+std::islower fn
+: int islower(int ch);
+> Returns non-zero if `ch` is a lowercase letter in the current locale, zero otherwise. Convert a plain `char` to `unsigned char` before the call.
+std::isupper fn
+: int isupper(int ch);
+> Returns non-zero if `ch` is an uppercase letter in the current locale, zero otherwise. Convert a plain `char` to `unsigned char` before the call.
+std::isspace fn
+: int isspace(int ch);
+> Returns non-zero if `ch` is a whitespace character: space, `\t`, `\n`, `\v`, `\f` or `\r` in the "C" locale. Convert a plain `char` to `unsigned char` before the call.
+std::isblank fn
+: int isblank(int ch);
+> Returns non-zero if `ch` separates words on a line: space or horizontal tab in the "C" locale (no newline, unlike `isspace`).
+std::ispunct fn
+: int ispunct(int ch);
+> Returns non-zero if `ch` is a printable character that is neither a letter, a digit nor a space, such as `!`, `#`, `,`, `.` or `?` in the "C" locale.
+std::isprint fn
+: int isprint(int ch);
+> Returns non-zero if `ch` is printable, space included (codes 32 to 126 in the "C" locale).
+std::isgraph fn
+: int isgraph(int ch);
+> Returns non-zero if `ch` is printable and not a space (codes 33 to 126 in the "C" locale).
+std::iscntrl fn
+: int iscntrl(int ch);
+> Returns non-zero if `ch` is a control character (codes 0 to 31 and 127 in the "C" locale), such as `\n` or `\t`.
+std::tolower fn
+: int tolower(int ch);
+: template<class CharT> CharT tolower(CharT ch, const std::locale& loc); // <locale>
+> Returns the lowercase form of `ch` if it is an uppercase letter in the current locale ("C" by default), otherwise `ch` unchanged; the result is an `int` to convert back to `char`. `ch` must be `EOF` or representable as `unsigned char`: convert a plain `char` to `unsigned char` first, as negative values (accented letters in a signed `char`) are undefined behaviour. It converts one character: for a string, use a loop or `std::transform` with a lambda taking `unsigned char`.
+std::toupper fn
+: int toupper(int ch);
+: template<class CharT> CharT toupper(CharT ch, const std::locale& loc); // <locale>
+> Returns the uppercase form of `ch` if it is a lowercase letter in the current locale, otherwise `ch` unchanged; the result is an `int`. Convert a plain `char` to `unsigned char` first (negative values are undefined behaviour); for a string, use a loop or `std::transform`.
+
+@ <cstring> cpp/string/byte C
+std::strlen fn
+: std::size_t strlen(const char* str);
+> Returns the number of characters before the terminating null character of `str`. `str` must point to a null-terminated string; it runs in linear time, so do not call it in a loop condition.
+std::strcmp fn
+: int strcmp(const char* lhs, const char* rhs);
+> Compares two null-terminated strings lexicographically, byte by byte as `unsigned char`. Returns a negative value, zero or a positive value when `lhs` is less than, equal to or greater than `rhs`: test the sign or `== 0`, not -1 or 1.
+std::strncmp fn
+: int strncmp(const char* lhs, const char* rhs, std::size_t count);
+> Like `strcmp` but compares at most `count` characters, stopping earlier at a null character. Useful to test a prefix: `strncmp(s, "key=", 4) == 0`.
+std::strcpy fn
+: char* strcpy(char* dest, const char* src);
+> Copies the null-terminated string `src`, terminator included, into `dest` and returns `dest`. There is no bounds check: `dest` must be large enough and the strings must not overlap; `snprintf` or `std::string` are safer.
+std::strncpy fn
+: char* strncpy(char* dest, const char* src, std::size_t count);
+> Copies at most `count` characters of `src` into `dest`, padding with null characters when `src` is shorter. When `src` has `count` characters or more, `dest` is not null-terminated: write the terminator yourself.
+std::strcat fn
+: char* strcat(char* dest, const char* src);
+> Appends the null-terminated string `src` to the end of `dest` and returns `dest`. `dest` must have room for both strings and the terminator, and finding its end costs linear time on every call.
+std::strncat fn
+: char* strncat(char* dest, const char* src, std::size_t count);
+> Appends at most `count` characters of `src` to `dest`, then always a null character. `dest` needs room for `strlen(dest) + count + 1` characters.
+std::strchr fn
+: const char* strchr(const char* str, int ch);
+: char* strchr(char* str, int ch);
+> Returns a pointer to the first occurrence of the character `ch` (converted to `char`) in `str`, or a null pointer when there is none. The terminator is part of the string: `strchr(s, '\0')` finds the end.
+std::strrchr fn
+: const char* strrchr(const char* str, int ch);
+: char* strrchr(char* str, int ch);
+> Returns a pointer to the last occurrence of `ch` in `str`, or a null pointer. Handy to find a file extension or the last path separator.
+std::strstr fn
+: const char* strstr(const char* haystack, const char* needle);
+: char* strstr(char* haystack, const char* needle);
+> Returns a pointer to the first occurrence of the substring `needle` in `haystack`, or a null pointer when it is not found. An empty `needle` matches at the start of `haystack`.
+std::strtok fn
+: char* strtok(char* str, const char* delim);
+> Splits `str` into tokens separated by any character of `delim`: the first call takes the string, the next ones pass a null pointer to continue. It writes null characters into the string and keeps hidden state, so it is neither reentrant nor thread-safe.
+std::strspn fn
+: std::size_t strspn(const char* dest, const char* src);
+> Returns the length of the initial part of `dest` made only of characters found in `src`.
+std::strcspn fn
+: std::size_t strcspn(const char* dest, const char* src);
+> Returns the length of the initial part of `dest` containing no character of `src`; `s[strcspn(s, "\n")] = '\0'` removes the newline kept by `fgets`.
+std::strpbrk fn
+: const char* strpbrk(const char* dest, const char* breakset);
+> Returns a pointer to the first character of `dest` that is also in `breakset`, or a null pointer.
+std::memcpy fn
+: void* memcpy(void* dest, const void* src, std::size_t count);
+> Copies `count` bytes from `src` to `dest` and returns `dest`. The two regions must not overlap (use `memmove` then); in C++ it is only valid for trivially copyable types.
+std::memmove fn
+: void* memmove(void* dest, const void* src, std::size_t count);
+> Copies `count` bytes from `src` to `dest` as if through a temporary buffer, so the regions may overlap. Returns `dest`.
+std::memset fn
+: void* memset(void* dest, int ch, std::size_t count);
+> Fills the first `count` bytes of `dest` with the byte value `ch` (converted to `unsigned char`) and returns `dest`. It sets bytes, not elements: `memset(a, 1, sizeof a)` on an `int` array does not give ones, only zero (or -1) works that way.
+std::memcmp fn
+: int memcmp(const void* lhs, const void* rhs, std::size_t count);
+> Compares the first `count` bytes of two buffers as `unsigned char` and returns a negative, zero or positive value. Padding bytes make it unreliable to compare structures.
+std::memchr fn
+: const void* memchr(const void* ptr, int ch, std::size_t count);
+> Returns a pointer to the first byte equal to `ch` (as `unsigned char`) among the first `count` bytes of `ptr`, or a null pointer.
+std::strerror fn
+: char* strerror(int errnum);
+> Returns a text describing the error code `errnum` (usually `errno`). The buffer may be overwritten by later calls and must not be modified.
+
+@ <cstdlib> C
+std::atoi fn ~cpp/string/byte/atoi
+: int atoi(const char* str);
+> Converts the decimal integer at the start of `str` (after whitespace and an optional sign) to `int`. It cannot report errors: invalid text gives 0 and overflow is undefined behaviour; prefer `std::stoi`, `std::from_chars` or `strtol`.
+std::atol fn ~cpp/string/byte/atoi
+: long atol(const char* str);
+> Like `atoi` but returns a `long`; it cannot report errors either.
+std::atoll fn ~cpp/string/byte/atoi
+: long long atoll(const char* str);
+> Like `atoi` but returns a `long long`; it cannot report errors either.
+std::atof fn ~cpp/string/byte/atof
+: double atof(const char* str);
+> Converts the floating-point number at the start of `str` to `double`; gives 0.0 when nothing can be converted and cannot report errors. Prefer `strtod` or `std::stod`.
+std::strtol fn ~cpp/string/byte/strtol
+: long strtol(const char* str, char** str_end, int base);
+> Parses an integer in `base` (2 to 36, or 0 to recognize the `0x` and `0` prefixes) at the start of `str` and stores where parsing stopped in `*str_end`. On overflow it returns `LONG_MAX` or `LONG_MIN` and sets `errno` to `ERANGE`; `*str_end == str` means nothing was parsed.
+std::strtoll fn ~cpp/string/byte/strtol
+: long long strtoll(const char* str, char** str_end, int base);
+> Like `strtol` for `long long` (`LLONG_MAX` / `LLONG_MIN` on overflow).
+std::strtoul fn ~cpp/string/byte/strtoul
+: unsigned long strtoul(const char* str, char** str_end, int base);
+> Parses an unsigned integer like `strtol`. A leading minus sign is accepted and negates the result in unsigned arithmetic, a common surprise.
+std::strtod fn ~cpp/string/byte/strtof
+: double strtod(const char* str, char** str_end);
+> Parses a floating-point number (decimal, hexadecimal, `inf`, `nan`) at the start of `str` and stores where parsing stopped in `*str_end`. Sets `errno` to `ERANGE` on overflow or underflow; the decimal point follows the current locale.
+std::malloc fn ~cpp/memory/c/malloc
+: void* malloc(std::size_t size);
+> Allocates `size` bytes of uninitialized memory and returns a pointer to them, or a null pointer on failure; release it with `free`. In C++ it constructs no object: prefer containers, `std::make_unique` or `new`.
+std::calloc fn ~cpp/memory/c/calloc
+: void* calloc(std::size_t num, std::size_t size);
+> Allocates zero-initialized memory for an array of `num` objects of `size` bytes, or returns a null pointer. Unlike `malloc(num * size)` it detects the overflow of the multiplication.
+std::realloc fn ~cpp/memory/c/realloc
+: void* realloc(void* ptr, std::size_t new_size);
+> Resizes the block `ptr` to `new_size` bytes, moving it when needed, and returns the new pointer. On failure it returns a null pointer and the old block stays valid: `p = realloc(p, n)` leaks it, use a temporary.
+std::free fn ~cpp/memory/c/free
+: void free(void* ptr);
+> Releases memory obtained from `malloc`, `calloc` or `realloc`. A null pointer is accepted and ignored; freeing twice, or freeing memory from `new`, is undefined behaviour.
+std::exit fn ~cpp/utility/program/exit
+: [[noreturn]] void exit(int exit_code);
+> Ends the program normally: runs the `atexit` handlers and the destructors of static objects, flushes and closes the C streams, then returns `exit_code` to the environment. Destructors of local objects are not run.
+std::abort fn ~cpp/utility/program/abort
+: [[noreturn]] void abort() noexcept;
+> Ends the program abnormally by raising `SIGABRT`, without destructors or `atexit` handlers; buffered output may be lost.
+std::atexit fn ~cpp/utility/program/atexit
+: int atexit(void (*func)());
+> Registers `func` to be called by `exit` or on return from `main`, in reverse order of registration. Returns 0 on success.
+std::getenv fn ~cpp/utility/program/getenv
+: char* getenv(const char* name);
+> Returns the value of the environment variable `name`, or a null pointer when it is not set: check it before use. Do not modify or free the returned string.
+std::system fn ~cpp/utility/program/system
+: int system(const char* command);
+> Runs `command` with the system's command processor (`cmd.exe` on Windows, `/bin/sh` elsewhere) and waits for it; the return value is implementation-defined. Never pass it untrusted input.
+std::rand fn ~cpp/numeric/random/rand
+: int rand();
+> Returns a pseudo-random integer between 0 and `RAND_MAX`, which can be as small as 32767 (it is with MSVC). Low quality and not thread-safe: seed it with `srand`, or prefer `std::mt19937` with a distribution from `<random>`.
+std::srand fn ~cpp/numeric/random/srand
+: void srand(unsigned seed);
+> Seeds the generator of `rand`: the same seed gives the same sequence, and without a call the seed is 1. It is commonly seeded with the current time from `time`.
+RAND_MAX macro ~cpp/numeric/random/RAND_MAX
+: #define RAND_MAX /* at least 32767 */
+> The largest value `rand` returns: at least 32767, and exactly that with MSVC, so `rand() % n` is both small and biased.
+std::qsort fn ~cpp/algorithm/qsort
+: void qsort(void* ptr, std::size_t count, std::size_t size, int (*comp)(const void*, const void*));
+> Sorts an array of `count` elements of `size` bytes with `comp`, which returns a negative, zero or positive value. Not stable; in C++ prefer the type-safe and usually faster `std::sort`.
+std::bsearch fn ~cpp/algorithm/bsearch
+: void* bsearch(const void* key, const void* ptr, std::size_t count, std::size_t size, int (*comp)(const void*, const void*));
+> Searches the sorted array `ptr` for `key` with `comp`; returns a pointer to a matching element or a null pointer. Which one of several equal elements is found is unspecified.
+std::abs fn ~cpp/numeric/math/abs
+: int abs(int n);
+: long abs(long n);
+: long long abs(long long n);
+: double abs(double x); // <cmath>
+> Returns the absolute value of `n`; `abs(INT_MIN)` overflows (undefined behaviour). C has only the `int` version (`labs`, `llabs`, `fabs` for the others), while C++ overloads it for all arithmetic types, floating-point ones in `<cmath>`.
+std::div fn ~cpp/numeric/math/div
+: std::div_t div(int x, int y);
+> Computes the quotient and the remainder of `x / y` in one call, returned in a `div_t` with `quot` and `rem` members. Division by zero is undefined behaviour.
+EXIT_SUCCESS macro ~cpp/utility/program/EXIT_status
+: #define EXIT_SUCCESS /* 0 */
+> Value to return from `main` or pass to `exit` to report success.
+EXIT_FAILURE macro ~cpp/utility/program/EXIT_status
+: #define EXIT_FAILURE /* non-zero, usually 1 */
+> Value to return from `main` or pass to `exit` to report failure.
+
+@ <cmath> cpp/numeric/math C
+std::sqrt fn
+: double sqrt(double x);
+: float sqrt(float x);
+: long double sqrt(long double x);
+> Returns the non-negative square root of `x`. A negative argument gives NaN (domain error); integer arguments are converted to `double`.
+std::pow fn
+: double pow(double base, double exp);
+: float pow(float base, float exp);
+: long double pow(long double base, long double exp);
+> Returns `base` raised to the power `exp`. A negative `base` with a non-integer `exp` gives NaN; for small integer powers `x * x` is faster and exact, and converting the `double` result to an integer truncates (`(int)pow(10, 2)` has given 99 on some compilers).
+std::exp fn
+: double exp(double x);
+> Returns e (Euler's number) raised to the power `x`; large arguments overflow to `HUGE_VAL`.
+std::exp2 fn
+: double exp2(double x);
+> Returns 2 raised to the power `x`.
+std::log fn
+: double log(double x);
+> Returns the natural (base e) logarithm of `x`. `log(0)` is `-HUGE_VAL` (pole error) and negative arguments give NaN.
+std::log10 fn
+: double log10(double x);
+> Returns the base 10 logarithm of `x`; zero gives `-HUGE_VAL` and negative values NaN.
+std::log2 fn
+: double log2(double x);
+> Returns the base 2 logarithm of `x`. For the number of bits of an integer, `std::bit_width` (C++20) is exact.
+std::cbrt fn
+: double cbrt(double x);
+> Returns the cube root of `x`; unlike `pow(x, 1.0 / 3)` it works for negative values.
+std::hypot fn
+: double hypot(double x, double y);
+: double hypot(double x, double y, double z); // C++17
+> Returns the square root of `x*x + y*y` without overflow or underflow in the intermediate results: the length of a vector.
+std::fabs fn
+: double fabs(double x);
+> Returns the absolute value of the floating-point number `x`. In C++ `std::abs` is overloaded for floating-point types too.
+std::fmod fn
+: double fmod(double x, double y);
+> Returns the floating-point remainder of `x / y`, with the sign of `x`; the `%` operator works on integers only.
+std::remainder fn
+: double remainder(double x, double y);
+> Returns the IEEE remainder `x - n*y`, where `n` is the integer nearest to `x / y` (ties to even), so it can be negative for positive arguments.
+std::fma fn
+: double fma(double x, double y, double z);
+> Computes `x * y + z` with a single rounding (fused multiply-add), more precise than the two operations.
+std::fmax fn
+: double fmax(double x, double y);
+> Returns the larger of two floating-point values; when one argument is NaN, the other one is returned.
+std::fmin fn
+: double fmin(double x, double y);
+> Returns the smaller of two floating-point values; when one argument is NaN, the other one is returned.
+std::fdim fn
+: double fdim(double x, double y);
+> Returns `x - y` when it is positive, +0 otherwise.
+std::sin fn
+: double sin(double x);
+> Returns the sine of `x`, an angle in radians (multiply degrees by π / 180).
+std::cos fn
+: double cos(double x);
+> Returns the cosine of `x`, an angle in radians.
+std::tan fn
+: double tan(double x);
+> Returns the tangent of `x`, an angle in radians; very large near odd multiples of π / 2.
+std::asin fn
+: double asin(double x);
+> Returns the arc sine of `x` in radians, in [-π/2, π/2]; arguments outside [-1, 1] give NaN.
+std::acos fn
+: double acos(double x);
+> Returns the arc cosine of `x` in radians, in [0, π]; arguments outside [-1, 1] give NaN.
+std::atan fn
+: double atan(double x);
+> Returns the arc tangent of `x` in radians, in [-π/2, π/2]; use `atan2` for the angle of a vector in the right quadrant.
+std::atan2 fn
+: double atan2(double y, double x);
+> Returns the angle of the point (`x`, `y`) in radians, in [-π, π], using the signs of both arguments to choose the quadrant. Note the order: `y` comes first.
+std::sinh fn
+: double sinh(double x);
+> Returns the hyperbolic sine of `x`.
+std::cosh fn
+: double cosh(double x);
+> Returns the hyperbolic cosine of `x`.
+std::tanh fn
+: double tanh(double x);
+> Returns the hyperbolic tangent of `x`, in (-1, 1).
+std::ceil fn
+: double ceil(double x);
+> Returns the smallest integer value not less than `x`, as a floating-point number: `ceil(2.1)` is 3.0 and `ceil(-2.1)` is -2.0.
+std::floor fn
+: double floor(double x);
+> Returns the largest integer value not greater than `x`, as a floating-point number: `floor(-2.5)` is -3.0.
+std::trunc fn
+: double trunc(double x);
+> Rounds `x` toward zero (`trunc(-2.7)` is -2.0), like a conversion to an integer but returning a floating-point value.
+std::round fn
+: double round(double x);
+> Rounds `x` to the nearest integer value, halfway cases away from zero: `round(2.5)` is 3.0 and `round(-2.5)` is -3.0. `lround` and `llround` return an integer type.
+std::lround fn ~cpp/numeric/math/round
+: long lround(double x);
+: long long llround(double x);
+> Rounds like `round` and returns a `long` (`long long` for `llround`); the result is unspecified when it does not fit.
+std::nearbyint fn
+: double nearbyint(double x);
+> Rounds `x` to an integer value with the current rounding mode, to nearest with ties to even by default: `nearbyint(2.5)` is 2.0.
+std::isnan fn
+: bool isnan(double x);
+> Returns true if `x` is a NaN. A NaN compares unequal to everything, itself included, so `x == NAN` is always false; in C it is a macro.
+std::isinf fn
+: bool isinf(double x);
+> Returns true if `x` is positive or negative infinity.
+std::isfinite fn
+: bool isfinite(double x);
+> Returns true if `x` is neither infinite nor NaN.
+std::signbit fn
+: bool signbit(double x);
+> Returns true if the sign bit of `x` is set, which also tells -0.0 apart from +0.0.
+std::copysign fn
+: double copysign(double mag, double sgn);
+> Returns a value with the magnitude of `mag` and the sign of `sgn`.
+std::frexp fn
+: double frexp(double x, int* exp);
+> Splits `x` into a fraction in [0.5, 1) and a power of two stored in `*exp`, so that `x` equals the fraction times 2 to the power `*exp`.
+std::ldexp fn
+: double ldexp(double x, int exp);
+> Returns `x` multiplied by 2 raised to the power `exp`.
+std::modf fn
+: double modf(double x, double* iptr);
+> Splits `x` into its integral part, stored in `*iptr`, and its fractional part, returned; both have the sign of `x`.
+std::lerp fn -C ~cpp/numeric/lerp
+: constexpr double lerp(double a, double b, double t) noexcept;
+> Linear interpolation `a + t * (b - a)` (C++20), exact at `t == 0` and `t == 1`.
+NAN macro ~cpp/numeric/math/NAN
+: #define NAN /* quiet NaN of type float */
+> A quiet NaN of type `float`. Test for NaN with `isnan`, never with `==`.
+INFINITY macro ~cpp/numeric/math/INFINITY
+: #define INFINITY /* positive infinity of type float */
+> Positive infinity of type `float`; in C++ `std::numeric_limits<double>::infinity()` is the typed alternative.
+HUGE_VAL macro ~cpp/numeric/math/HUGE_VAL
+: #define HUGE_VAL /* positive double, infinity on IEEE platforms */
+> The `double` value returned on overflow by the math functions (positive infinity on IEEE platforms).
+
+@ <cstdio> cpp/io/c C
+std::printf fn ~cpp/io/c/fprintf
+: int printf(const char* format, ...);
+> Writes formatted output to `stdout`: each conversion of `format` takes the next argument (`%d` int, `%u` unsigned, `%ld` long, `%zu` size_t, `%f` double, `%s` string, `%c` char, `%p` pointer, `%x` hexadecimal). The types must match the conversions exactly (undefined behaviour otherwise); in C++, pass a `std::string` as `s.c_str()`. Returns the number of characters written, negative on error.
+std::fprintf fn ~cpp/io/c/fprintf
+: int fprintf(std::FILE* stream, const char* format, ...);
+> Like `printf` but writes to `stream`: `stderr` for error messages, or a file opened with `fopen`.
+std::sprintf fn ~cpp/io/c/fprintf
+: int sprintf(char* buffer, const char* format, ...);
+> Like `printf` but writes into `buffer`, followed by a null character. It does not know the size of the buffer and can overflow it: use `snprintf`.
+std::snprintf fn ~cpp/io/c/fprintf
+: int snprintf(char* buffer, std::size_t bufsz, const char* format, ...);
+> Like `sprintf` but writes at most `bufsz - 1` characters plus the terminator. Returns the length the whole output would have, so a result `>= bufsz` means it was truncated; a null buffer with size 0 just measures.
+std::scanf fn ~cpp/io/c/fscanf
+: int scanf(const char* format, ...);
+> Reads formatted input from `stdin` into the pointed-to arguments: `scanf("%d", &n)`. Returns the number of values assigned, or `EOF` on failure before the first one: always check it. `%s` without a width can overflow the buffer, and `%d` leaves the newline in the input.
+std::fscanf fn ~cpp/io/c/fscanf
+: int fscanf(std::FILE* stream, const char* format, ...);
+> Like `scanf` but reads from `stream`.
+std::sscanf fn ~cpp/io/c/fscanf
+: int sscanf(const char* buffer, const char* format, ...);
+> Like `scanf` but reads from the null-terminated string `buffer`; returns the number of values converted.
+std::puts fn
+: int puts(const char* str);
+> Writes the string `str` followed by a newline to `stdout`. Returns a non-negative value on success, `EOF` on error.
+std::putchar fn
+: int putchar(int ch);
+> Writes the character `ch` to `stdout` and returns it, or `EOF` on error.
+std::getchar fn
+: int getchar();
+> Reads the next character from `stdin`, returned as an `unsigned char` converted to `int`, or `EOF` at end of input or on error. Keep the result in an `int`, not a `char`, so that `EOF` stays distinct from a valid character.
+std::fgets fn
+: char* fgets(char* str, int count, std::FILE* stream);
+> Reads a line from `stream` into `str`: at most `count - 1` characters, stopping after a newline (which is kept), then a null character. Returns `str`, or a null pointer at end of file or on error.
+std::fputs fn
+: int fputs(const char* str, std::FILE* stream);
+> Writes the string `str` to `stream` without adding a newline, unlike `puts`.
+std::fgetc fn
+: int fgetc(std::FILE* stream);
+> Reads one character from `stream`, returned as `int`, or `EOF` at end of file or on error (`feof` and `ferror` tell which).
+std::fputc fn
+: int fputc(int ch, std::FILE* stream);
+> Writes the character `ch` to `stream`; returns it, or `EOF` on error.
+std::fopen fn
+: std::FILE* fopen(const char* filename, const char* mode);
+> Opens the file `filename` and returns a stream, or a null pointer on failure (see `errno`). Common modes: `"r"` read, `"w"` write (creates or truncates), `"a"` append, `+` to update, `b` for binary (on Windows, text mode translates `\r\n` line endings). Close it with `fclose`.
+std::fclose fn
+: int fclose(std::FILE* stream);
+> Flushes and closes `stream`; returns 0 on success, `EOF` on failure. The stream must not be used afterwards.
+std::fread fn
+: std::size_t fread(void* buffer, std::size_t size, std::size_t count, std::FILE* stream);
+> Reads up to `count` objects of `size` bytes from `stream` into `buffer`. Returns the number of complete objects read, less than `count` at end of file or on error.
+std::fwrite fn
+: std::size_t fwrite(const void* buffer, std::size_t size, std::size_t count, std::FILE* stream);
+> Writes `count` objects of `size` bytes from `buffer` to `stream`; returns the number written, less than `count` on error.
+std::fseek fn
+: int fseek(std::FILE* stream, long offset, int origin);
+> Moves the position of `stream` to `offset` bytes from `SEEK_SET` (start), `SEEK_CUR` (current position) or `SEEK_END` (end). Returns 0 on success; on text streams only offsets obtained from `ftell` are portable.
+std::ftell fn
+: long ftell(std::FILE* stream);
+> Returns the current position of `stream`, or -1 on error. After `fseek(f, 0, SEEK_END)` it gives the size of a binary file (limited to `long`, 32 bits on Windows).
+std::rewind fn
+: void rewind(std::FILE* stream);
+> Moves the position of `stream` back to the beginning and clears its end-of-file and error indicators.
+std::feof fn
+: int feof(std::FILE* stream);
+> Returns non-zero if the end-of-file indicator of `stream` is set. It is set only after a read has failed, so `while (!feof(f))` loops once too often: test the result of the read instead.
+std::ferror fn
+: int ferror(std::FILE* stream);
+> Returns non-zero if the error indicator of `stream` is set.
+std::fflush fn
+: int fflush(std::FILE* stream);
+> Writes the buffered output of `stream` to the file; a null pointer flushes every output stream. Calling it on an input stream is undefined behaviour.
+std::perror fn
+: void perror(const char* s);
+> Prints `s`, a colon and the text of the current `errno` to `stderr`, typically after a failed `fopen`.
+std::remove fn
+: int remove(const char* pathname);
+> Deletes the file `pathname`; returns 0 on success. In C++ `std::remove` usually means the algorithm of `<algorithm>`; `std::filesystem::remove` is the modern way to delete files.
+std::rename fn
+: int rename(const char* old_filename, const char* new_filename);
+> Renames or moves a file; returns 0 on success. Whether an existing target is replaced is implementation-defined (it fails on Windows).
+std::FILE type
+: typedef /* unspecified */ FILE;
+> The type of C streams, only used through the pointers returned by `fopen` and the standard streams `stdin`, `stdout` and `stderr`.
+EOF macro ~cpp/io/c
+: #define EOF /* negative int, usually -1 */
+> Negative `int` returned by the input functions at end of file or on error. Compare the `int` result of `getchar` or `fgetc` with it before converting to `char`.
+stdin macro ~cpp/io/c/std_streams
+: #define stdin /* std::FILE* */
+> The standard input stream of the C library.
+stdout macro ~cpp/io/c/std_streams
+: #define stdout /* std::FILE* */
+> The standard output stream, line-buffered when it is a terminal. It can be mixed with `std::cout` as long as `std::ios::sync_with_stdio(false)` was not called.
+stderr macro ~cpp/io/c/std_streams
+: #define stderr /* std::FILE* */
+> The standard error stream, unbuffered: for diagnostics and error messages.
+
+@ <ctime> cpp/chrono/c C
+std::time fn
+: std::time_t time(std::time_t* arg);
+> Returns the current calendar time (seconds since 1970-01-01 UTC on common systems) and also stores it in `*arg` when `arg` is not null. Returns -1 on failure.
+std::clock fn
+: std::clock_t clock();
+> Returns the processor time used by the program in ticks; divide a difference by `CLOCKS_PER_SEC` for seconds. It is CPU time on POSIX but elapsed time on Windows: use `std::chrono::steady_clock` to measure durations.
+std::difftime fn
+: double difftime(std::time_t end, std::time_t beginning);
+> Returns `end - beginning` in seconds as a `double`.
+std::localtime fn
+: std::tm* localtime(const std::time_t* time);
+> Converts a calendar time to the broken-down local time. Returns a pointer to a static `tm` overwritten by later calls, so it is not thread-safe (`localtime_r` on POSIX, `localtime_s` on Windows).
+std::gmtime fn
+: std::tm* gmtime(const std::time_t* time);
+> Converts a calendar time to the broken-down UTC time, in the same static buffer as `localtime`.
+std::mktime fn
+: std::time_t mktime(std::tm* time);
+> Converts a broken-down local time to `time_t`, normalizing out-of-range fields of `*time` (day 32 becomes the next month). Returns -1 when the time cannot be represented.
+std::strftime fn
+: std::size_t strftime(char* str, std::size_t count, const char* format, const std::tm* tp);
+> Formats the time `*tp` into `str` with `format` codes (`%Y-%m-%d %H:%M:%S`). Returns the number of characters written without the terminator, or 0 when `count` is too small.
+std::time_t type
+: typedef /* arithmetic type */ time_t;
+> Arithmetic type holding a calendar time, usually a 64-bit number of seconds since 1970-01-01 UTC.
+std::clock_t type
+: typedef /* arithmetic type */ clock_t;
+> Arithmetic type of the processor time returned by `clock`.
+std::tm class
+: struct tm;
+> Broken-down calendar time: `tm_year` (years since 1900), `tm_mon` (0 to 11), `tm_mday` (1 to 31), `tm_hour`, `tm_min`, `tm_sec`, `tm_wday`, `tm_yday`, `tm_isdst`. Mind the 1900 offset and the zero-based month.
+CLOCKS_PER_SEC macro
+: #define CLOCKS_PER_SEC /* 1000000 on POSIX, 1000 on Windows */
+> Number of `clock` ticks per second.
+
+@ <climits> =cpp/types/climits
+INT_MAX macro
+: #define INT_MAX /* 2147483647 with a 32-bit int */
+> Largest value of `int`. Signed overflow past it is undefined behaviour; in C++ `std::numeric_limits<int>::max()` is the typed alternative.
+INT_MIN macro
+: #define INT_MIN /* -2147483648 with a 32-bit int */
+> Smallest value of `int`; `-INT_MIN` and `abs(INT_MIN)` overflow.
+UINT_MAX macro
+: #define UINT_MAX /* 4294967295 with a 32-bit int */
+> Largest value of `unsigned int`; unsigned arithmetic wraps around past it.
+LONG_MAX macro
+: #define LONG_MAX /* 2147483647 or 9223372036854775807 */
+> Largest value of `long`: 2147483647 on Windows (32-bit `long`), 9223372036854775807 on 64-bit Linux and macOS.
+LLONG_MAX macro
+: #define LLONG_MAX /* 9223372036854775807 */
+> Largest value of `long long`.
+CHAR_BIT macro
+: #define CHAR_BIT /* 8 */
+> Number of bits in a byte (a `char`), 8 on all common platforms.
+SIZE_MAX macro <cstdint>
+: #define SIZE_MAX /* largest std::size_t */
+> Largest value of `std::size_t`.
+
+@ <cstdint> =cpp/types/integer C
+std::int8_t type
+: typedef /* signed 8-bit integer */ int8_t;
+> Signed integer of exactly 8 bits. Streams print it as a character (it is a `signed char`): convert it to `int` before `std::cout <<`.
+std::uint8_t type
+: typedef /* unsigned 8-bit integer */ uint8_t;
+> Unsigned integer of exactly 8 bits, usually `unsigned char`: like `int8_t`, streams print it as a character.
+std::int16_t type
+: typedef /* signed 16-bit integer */ int16_t;
+> Signed integer of exactly 16 bits.
+std::uint16_t type
+: typedef /* unsigned 16-bit integer */ uint16_t;
+> Unsigned integer of exactly 16 bits.
+std::int32_t type
+: typedef /* signed 32-bit integer */ int32_t;
+> Signed integer of exactly 32 bits.
+std::uint32_t type
+: typedef /* unsigned 32-bit integer */ uint32_t;
+> Unsigned integer of exactly 32 bits.
+std::int64_t type
+: typedef /* signed 64-bit integer */ int64_t;
+> Signed integer of exactly 64 bits (`long` on 64-bit Linux, `long long` on Windows); print it with `PRId64` from `<cinttypes>` in `printf`.
+std::uint64_t type
+: typedef /* unsigned 64-bit integer */ uint64_t;
+> Unsigned integer of exactly 64 bits; print it with `PRIu64` from `<cinttypes>` in `printf`.
+std::intptr_t type
+: typedef /* signed integer */ intptr_t;
+> Signed integer type able to hold any object pointer converted to it and back.
+std::uintptr_t type
+: typedef /* unsigned integer */ uintptr_t;
+> Unsigned integer type able to hold any object pointer converted to it and back.
+
+@ <cstddef> cpp/types C
+std::size_t type
+: typedef /* unsigned integer */ size_t;
+> Unsigned integer type of `sizeof` and of the sizes and indexes of the library (64 bits on 64-bit platforms). Mixing it with signed integers surprises: `i < v.size() - 1` wraps around when the vector is empty.
+std::ptrdiff_t type
+: typedef /* signed integer */ ptrdiff_t;
+> Signed integer type of the difference of two pointers.
+std::nullptr_t type -C
+: using nullptr_t = decltype(nullptr);
+> The type of the `nullptr` literal (C++11), convertible to any pointer type.
+std::byte enum -C
+: enum class byte : unsigned char {};
+> A byte of raw memory (C++17): bitwise operators but no arithmetic; convert it with `std::to_integer<int>(b)`.
+NULL macro
+: #define NULL /* null pointer constant */
+> Null pointer constant (`0` or similar, implementation-defined). In C++ prefer `nullptr`, which cannot be taken for an integer in overload resolution.
+offsetof macro
+: #define offsetof(type, member) /* std::size_t */
+> Offset in bytes of `member` from the start of the standard-layout type `type`.
+
+@ <cassert> cpp/error
+assert macro
+: #define assert(condition) /* implementation-defined */
+> Aborts the program with a message showing the expression, file and line when `condition` is false. Compiled out when `NDEBUG` is defined (release builds), so never put side effects in it.
+
+@ <cerrno> cpp/error
+errno macro
+: #define errno /* thread-local int lvalue */
+> Thread-local error code set by many library functions on failure (`EDOM`, `ERANGE`, `ENOENT`…). They never reset it to zero: set it to 0 before the call when you test it afterwards.

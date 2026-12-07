@@ -1610,6 +1610,10 @@ impl App {
     pub(super) fn local_completion(&mut self, index: usize) {
         use crate::core::lsp::CompletionItem;
         use crate::core::syntax::SymbolKind;
+        // C++: the standard library after `std::` and after `.` on a variable of a standard type.
+        if self.cpp_scope_completion(index) {
+            return;
+        }
         let Some(doc) = self.docs.get(index) else { return };
         let (prefix, after_dot) = doc.completion_prefix();
         if prefix.is_empty() && !after_dot {
@@ -1618,6 +1622,9 @@ impl App {
         let is_csharp = doc.is_csharp();
         let mut seen = std::collections::HashSet::new();
         let mut items: Vec<CompletionItem> = Vec::new();
+        // C and C++: the C library and the names of `std`, documented.
+        let (cpp_items, cpp_docs) = if after_dot { Default::default() } else { super::cppdocs::word_items(doc, &mut seen) };
+        items.extend(cpp_items);
         let mut push = |label: String, kind: u8, detail: String, rank: u8| {
             if label.len() < 2 || label == prefix || !seen.insert(label.clone()) {
                 return;
@@ -1692,6 +1699,9 @@ impl App {
             None => None,
         };
         self.apply_completion(index, items);
+        if let Some(doc) = self.docs.get_mut(index) {
+            super::cppdocs::fill_completion_docs(doc, cpp_docs);
+        }
         if let Some(completion) = self.docs.get_mut(index).and_then(|d| d.completion.as_mut()) {
             completion.note = note;
         }
@@ -1960,12 +1970,15 @@ impl App {
                         self.local_completion(index);
                     } else {
                         self.apply_completion(index, items);
+                        // C/C++: standard names documented by the built-in reference meanwhile.
+                        super::cppdocs::document_server_items(&mut self.docs[index]);
                     }
                 }
             }
             Pending::ResolveCompletion { path, list, item } => {
                 if let Some(completion) = self.doc_index(&path).and_then(|i| self.docs[i].completion.as_mut()).filter(|c| c.id == list) {
-                    completion.resolved.insert(item, lsp::parse_resolved_completion(&value));
+                    let resolved = super::cppdocs::keep_reference_docs(completion.resolved.get(&item), lsp::parse_resolved_completion(&value));
+                    completion.resolved.insert(item, resolved);
                 }
             }
             Pending::CompletionOverloads { path, list, item } => {

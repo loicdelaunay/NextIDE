@@ -1,0 +1,313 @@
+# Strings, string views, streams, formatting. Format: see src/core/cppdocs.rs.
+
+@ <string> cpp/string
+std::string class ~cpp/string/basic_string
+: using string = std::basic_string<char>;
+> Owning, growable sequence of `char` with value semantics (copies are deep), always null-terminated for C functions through `c_str()`. It holds bytes, not characters: UTF-8 text has more bytes than characters and `size()` counts bytes. Short strings are usually stored inline, without allocation.
+std::wstring type ~cpp/string/basic_string
+: using wstring = std::basic_string<wchar_t>;
+> String of `wchar_t`: UTF-16 on Windows (16-bit `wchar_t`, the encoding of the wide Windows API functions), UTF-32 on Linux and macOS.
+std::basic_string class ~cpp/string/basic_string
+: template<class CharT, class Traits = std::char_traits<CharT>, class Allocator = std::allocator<CharT>> class basic_string;
+> The class template behind `std::string`, `std::wstring`, `std::u8string`, `std::u16string` and `std::u32string`.
+std::to_string fn ~cpp/string/basic_string/to_string
+: std::string to_string(int value);
+: std::string to_string(long long value);
+: std::string to_string(double value);
+> Converts a number to its decimal text. Before C++26, floating-point values are written like `%f` of `printf` (`to_string(0.1)` gives "0.100000"): use `std::format` or a stream for other formats.
+std::to_wstring fn ~cpp/string/basic_string/to_wstring
+: std::wstring to_wstring(int value);
+: std::wstring to_wstring(double value);
+> Converts a number to its decimal text as a `std::wstring`.
+std::stoi fn ~cpp/string/basic_string/stol
+: int stoi(const std::string& str, std::size_t* pos = nullptr, int base = 10);
+> Parses an integer at the start of `str` (leading whitespace skipped); `*pos` receives the number of characters used. Throws `std::invalid_argument` when no number can be read and `std::out_of_range` when it does not fit; trailing characters are silently ignored ("42abc" gives 42).
+std::stol fn ~cpp/string/basic_string/stol
+: long stol(const std::string& str, std::size_t* pos = nullptr, int base = 10);
+> Like `std::stoi` for `long`: throws `std::invalid_argument` or `std::out_of_range`.
+std::stoll fn ~cpp/string/basic_string/stol
+: long long stoll(const std::string& str, std::size_t* pos = nullptr, int base = 10);
+> Like `std::stoi` for `long long`: throws `std::invalid_argument` or `std::out_of_range`.
+std::stoul fn ~cpp/string/basic_string/stoul
+: unsigned long stoul(const std::string& str, std::size_t* pos = nullptr, int base = 10);
+> Parses an unsigned integer like `strtoul` and throws on failure; a leading minus sign is accepted and wraps around.
+std::stof fn ~cpp/string/basic_string/stof
+: float stof(const std::string& str, std::size_t* pos = nullptr);
+> Parses a `float` at the start of `str`; throws `std::invalid_argument` or `std::out_of_range`. The decimal point follows the current C locale.
+std::stod fn ~cpp/string/basic_string/stof
+: double stod(const std::string& str, std::size_t* pos = nullptr);
+> Parses a `double` (decimal, hexadecimal, `inf`, `nan`) at the start of `str`. Throws `std::invalid_argument` when nothing can be read and `std::out_of_range` when out of range; the decimal point follows the current C locale.
+std::getline fn ~cpp/string/basic_string/getline
+: std::istream& getline(std::istream& input, std::string& str);
+: std::istream& getline(std::istream& input, std::string& str, char delim);
+> Reads characters from `input` into `str` up to the delimiter (newline by default), which is consumed but not stored, and returns the stream: `while (std::getline(in, line))` reads a file line by line. After `std::cin >> n`, the newline left in the input makes the next `getline` return an empty line: skip it with `std::cin >> std::ws`.
+
+@ <string> cpp/string/basic_string
+std::string::npos const
+: static const size_type npos = -1;
+> The largest value of `size_type`: what the `find` functions return when nothing is found, and "up to the end" when used as a length.
+std::string::size fn
+: size_type size() const noexcept;
+> Returns the number of `char` elements (bytes) without the terminating null, in constant time. For UTF-8 text it is not the number of characters.
+std::string::length fn ~cpp/string/basic_string/size
+: size_type length() const noexcept;
+> Same as `size()`: the number of `char` elements.
+std::string::empty fn
+: bool empty() const noexcept;
+> Returns true if the string has no characters. It does not clear the string (that is `clear()`).
+std::string::c_str fn
+: const char* c_str() const noexcept;
+> Returns a pointer to the null-terminated characters, for C functions. It becomes invalid when the string is modified or destroyed: never keep the pointer of a temporary string.
+std::string::data fn
+: const char* data() const noexcept;
+: char* data() noexcept; // C++17
+> Returns a pointer to the characters, null-terminated since C++11; the non-const overload allows writing within `size()`.
+std::string::push_back fn
+: void push_back(char ch);
+> Appends the character `ch`, in amortized constant time.
+std::string::pop_back fn
+: void pop_back();
+> Removes the last character; undefined behaviour on an empty string.
+std::string::append fn
+: std::string& append(const std::string& str);
+: std::string& append(const char* s, size_type count);
+: std::string& append(size_type count, char ch);
+> Appends characters and returns `*this`, so calls can be chained; `+=` does the same with one argument.
+std::string::insert fn
+: std::string& insert(size_type index, const std::string& str);
+: std::string& insert(size_type index, size_type count, char ch);
+: iterator insert(const_iterator pos, char ch);
+> Inserts characters before the position `index` (or the iterator `pos`); throws `std::out_of_range` when `index > size()`. Linear in the length of the string.
+std::string::erase fn
+: std::string& erase(size_type index = 0, size_type count = npos);
+: iterator erase(const_iterator position);
+> Removes `count` characters from `index` (all the rest by default), or the character at an iterator. `s.erase(i)` with an index removes everything from `i`, not one character: write `s.erase(i, 1)`.
+std::string::find fn
+: size_type find(const std::string& str, size_type pos = 0) const noexcept;
+: size_type find(const char* s, size_type pos = 0) const;
+: size_type find(char ch, size_type pos = 0) const noexcept;
+> Returns the position of the first occurrence of `str` (or `ch`) at or after `pos`, or `std::string::npos` when it is not found. Compare the result with `npos`, not with -1 or 0.
+std::string::rfind fn
+: size_type rfind(const std::string& str, size_type pos = npos) const noexcept;
+: size_type rfind(char ch, size_type pos = npos) const noexcept;
+> Returns the position of the last occurrence of `str` (or `ch`) that starts at or before `pos`, or `npos`.
+std::string::find_first_of fn
+: size_type find_first_of(const std::string& chars, size_type pos = 0) const noexcept;
+> Returns the position of the first character equal to any character of `chars`, or `npos`. It does not look for `chars` as a whole (that is `find`).
+std::string::find_last_of fn
+: size_type find_last_of(const std::string& chars, size_type pos = npos) const noexcept;
+> Returns the position of the last character equal to any character of `chars`, or `npos`: `path.find_last_of("/\\")` finds the last separator.
+std::string::find_first_not_of fn
+: size_type find_first_not_of(const std::string& chars, size_type pos = 0) const noexcept;
+> Returns the position of the first character not in `chars`, or `npos`; with `" \t"` it skips leading blanks.
+std::string::find_last_not_of fn
+: size_type find_last_not_of(const std::string& chars, size_type pos = npos) const noexcept;
+> Returns the position of the last character not in `chars`, or `npos`; used to trim trailing blanks.
+std::string::substr fn
+: std::string substr(size_type pos = 0, size_type count = npos) const;
+> Returns a new string of `count` characters from `pos` (fewer when the string ends first). The second argument is a length, not an end position; throws `std::out_of_range` when `pos > size()`.
+std::string::replace fn
+: std::string& replace(size_type pos, size_type count, const std::string& str);
+> Replaces the `count` characters from `pos` with `str`. It replaces one range: to replace every occurrence of a text, loop with `find`.
+std::string::compare fn
+: int compare(const std::string& str) const noexcept;
+> Compares lexicographically and returns a negative value, zero or a positive value; `==` and `<` are usually clearer.
+std::string::starts_with fn
+: bool starts_with(std::string_view sv) const noexcept;
+: bool starts_with(char ch) const noexcept;
+> Returns true if the string begins with the given text or character (C++20).
+std::string::ends_with fn
+: bool ends_with(std::string_view sv) const noexcept;
+: bool ends_with(char ch) const noexcept;
+> Returns true if the string ends with the given text or character (C++20).
+std::string::contains fn
+: bool contains(std::string_view sv) const noexcept;
+: bool contains(char ch) const noexcept;
+> Returns true if the string contains the text or character (C++23); before, write `s.find(x) != std::string::npos`.
+std::string::at fn
+: char& at(size_type pos);
+> Returns a reference to the character at `pos`, throwing `std::out_of_range` when `pos >= size()`; `operator[]` does no check.
+std::string::front fn
+: char& front();
+> Returns a reference to the first character; undefined behaviour on an empty string.
+std::string::back fn
+: char& back();
+> Returns a reference to the last character; undefined behaviour on an empty string.
+std::string::clear fn
+: void clear() noexcept;
+> Removes all characters: `size()` becomes 0, the capacity is usually kept.
+std::string::reserve fn
+: void reserve(size_type new_cap);
+> Makes the capacity at least `new_cap`, so that appending up to that length does not reallocate; the size does not change.
+std::string::resize fn
+: void resize(size_type count);
+: void resize(size_type count, char ch);
+> Sets the length to `count`, cutting the end or appending `ch` (null characters by default).
+std::string::capacity fn
+: size_type capacity() const noexcept;
+> Returns the number of characters the string can hold before it reallocates.
+std::string::begin fn
+: iterator begin() noexcept;
+> Returns an iterator to the first character.
+std::string::end fn
+: iterator end() noexcept;
+> Returns an iterator past the last character; it must not be dereferenced.
+
+@ <string_view> cpp/string
+std::string_view class ~cpp/string/basic_string_view
+: using string_view = std::basic_string_view<char>;
+> Non-owning view of a sequence of characters, a pointer and a length (C++17): cheap to copy, the parameter type for read-only text. It does not keep the characters alive and is not null-terminated: never return a view of a temporary, and do not pass `data()` to C functions.
+std::basic_string_view class ~cpp/string/basic_string_view
+: template<class CharT, class Traits = std::char_traits<CharT>> class basic_string_view;
+> The class template behind `std::string_view` and `std::wstring_view`.
+
+@ <string_view> cpp/string/basic_string_view
+std::string_view::size fn
+: constexpr size_type size() const noexcept;
+> Returns the number of characters of the view.
+std::string_view::empty fn
+: constexpr bool empty() const noexcept;
+> Returns true if the view has no characters.
+std::string_view::data fn
+: constexpr const char* data() const noexcept;
+> Returns a pointer to the first character; the view is not null-terminated in general.
+std::string_view::substr fn
+: constexpr std::string_view substr(size_type pos = 0, size_type count = npos) const;
+> Returns a view of `count` characters from `pos`, in constant time and without copying; throws `std::out_of_range` when `pos > size()`.
+std::string_view::find fn
+: constexpr size_type find(std::string_view v, size_type pos = 0) const noexcept;
+> Returns the position of the first occurrence of `v` at or after `pos`, or `npos`.
+std::string_view::starts_with fn
+: constexpr bool starts_with(std::string_view sv) const noexcept;
+> Returns true if the view begins with `sv` (C++20).
+std::string_view::remove_prefix fn
+: constexpr void remove_prefix(size_type n);
+> Moves the start of the view forward by `n` characters; the characters themselves are untouched.
+std::string_view::remove_suffix fn
+: constexpr void remove_suffix(size_type n);
+> Moves the end of the view back by `n` characters.
+
+@ <iostream> cpp/io
+std::cout obj
+: std::ostream cout;
+> The standard output stream (on `stdout`). It is buffered, and `std::endl` flushes it on every line, which is slow in loops: end lines with `'\n'`.
+std::cin obj
+: std::istream cin;
+> The standard input stream. `std::cin >> x` skips leading whitespace and sets the fail state on invalid input (test the stream, then `clear()` and `ignore()` to recover); `std::cout` is flushed before each read.
+std::cerr obj
+: std::ostream cerr;
+> The standard error stream, unbuffered (each output is written at once): for errors and diagnostics.
+std::clog obj
+: std::ostream clog;
+> Buffered stream on the standard error output, for logging.
+std::endl fn ~cpp/io/manip/endl <ostream>
+: template<class CharT, class Traits> std::basic_ostream<CharT, Traits>& endl(std::basic_ostream<CharT, Traits>& os);
+> Writes a newline and flushes the stream. Flushing on every line is slow when writing a lot: write `'\n'` and flush only when needed.
+std::flush fn ~cpp/io/manip/flush <ostream>
+: template<class CharT, class Traits> std::basic_ostream<CharT, Traits>& flush(std::basic_ostream<CharT, Traits>& os);
+> Flushes the output stream without writing anything.
+std::ws fn ~cpp/io/manip/ws <istream>
+: template<class CharT, class Traits> std::basic_istream<CharT, Traits>& ws(std::basic_istream<CharT, Traits>& is);
+> Discards leading whitespace from an input stream: `std::getline(std::cin >> std::ws, line)` skips the newline left by a previous `>>`.
+std::ostream class ~cpp/io/basic_ostream <ostream>
+: using ostream = std::basic_ostream<char>;
+> Output stream of `char`, the type of `std::cout` and the base of `std::ofstream` and `std::ostringstream`. Overload `std::ostream& operator<<(std::ostream&, const T&)` to print your own types.
+std::istream class ~cpp/io/basic_istream <istream>
+: using istream = std::basic_istream<char>;
+> Input stream of `char`, the type of `std::cin` and the base of `std::ifstream` and `std::istringstream`.
+std::ios type ~cpp/io/basic_ios <ios>
+: using ios = std::basic_ios<char>;
+> The stream state and formatting base of the `char` streams; its flags are used as `std::ios::app`, `std::ios::binary`…
+std::ios::sync_with_stdio fn ~cpp/io/ios_base/sync_with_stdio <ios>
+: static bool sync_with_stdio(bool sync = true);
+> `std::ios::sync_with_stdio(false)` makes the standard C++ streams faster by unsyncing them from the C streams; call it before any input or output, and do not mix `printf` or `scanf` with them afterwards.
+
+@ <fstream> cpp/io
+std::ifstream class ~cpp/io/basic_ifstream
+: using ifstream = std::basic_ifstream<char>;
+> Input file stream: `std::ifstream in("data.txt");` opens the file for reading. Opening fails silently: test `if (!in)` before reading. The file is closed by the destructor.
+std::ofstream class ~cpp/io/basic_ofstream
+: using ofstream = std::basic_ofstream<char>;
+> Output file stream: creates or truncates the file (`std::ios::app` appends). The data reaches the file when the buffer fills, on `flush`, or when the stream is closed or destroyed.
+std::fstream class ~cpp/io/basic_fstream
+: using fstream = std::basic_fstream<char>;
+> File stream for reading and writing; with the default mode it fails if the file does not exist.
+
+@ <sstream> cpp/io
+std::stringstream class ~cpp/io/basic_stringstream
+: using stringstream = std::basic_stringstream<char>;
+> Stream reading from and writing to an internal `std::string`: build text with `<<` and get it with `str()`, or parse values with `>>`.
+std::istringstream class ~cpp/io/basic_istringstream
+: using istringstream = std::basic_istringstream<char>;
+> Input stream reading from a string: `std::istringstream in(line); in >> a >> b;` parses values separated by whitespace.
+std::ostringstream class ~cpp/io/basic_ostringstream
+: using ostringstream = std::basic_ostringstream<char>;
+> Output stream writing into a string, read back with `str()`.
+
+@ <iomanip> cpp/io/manip
+std::setw fn
+: /* unspecified */ setw(int n);
+> Sets the minimum width of the next field only: it is reset after each value. Combine it with `std::setfill`, `std::left` or `std::right`.
+std::setprecision fn
+: /* unspecified */ setprecision(int n);
+> Sets the precision of floating-point output: significant digits by default, digits after the point with `std::fixed` or `std::scientific`. Unlike `setw` it stays in effect.
+std::setfill fn
+: template<class CharT> /* unspecified */ setfill(CharT c);
+> Sets the character used to pad fields to the `setw` width: `std::setfill('0')` gives leading zeros.
+std::fixed fn <ios>
+: std::ios_base& fixed(std::ios_base& str);
+> Writes floating-point values in fixed-point notation; with `std::setprecision(n)` it gives `n` digits after the point.
+std::scientific fn ~cpp/io/manip/fixed <ios>
+: std::ios_base& scientific(std::ios_base& str);
+> Writes floating-point values in scientific notation (`1.234560e+02`).
+std::hex fn <ios>
+: std::ios_base& hex(std::ios_base& str);
+> Uses base 16 for integer output and input until changed (`std::dec` restores base 10); `std::showbase` adds the `0x` prefix.
+std::dec fn ~cpp/io/manip/hex <ios>
+: std::ios_base& dec(std::ios_base& str);
+> Uses base 10 for integers, the default.
+std::boolalpha fn <ios>
+: std::ios_base& boolalpha(std::ios_base& str);
+> Writes and reads `bool` values as `true` and `false` instead of 1 and 0.
+std::left fn <ios>
+: std::ios_base& left(std::ios_base& str);
+> Pads on the right, so that values are aligned to the left of the `setw` width.
+std::right fn ~cpp/io/manip/left <ios>
+: std::ios_base& right(std::ios_base& str);
+> Pads on the left, so that values are aligned to the right of the `setw` width (the default).
+std::quoted fn
+: template<class CharT> /* unspecified */ quoted(const CharT* s, CharT delim = CharT('"'), CharT escape = CharT('\\'));
+> Writes a string between double quotes with inner quotes escaped, or reads such a string back, spaces included (C++14).
+std::put_time fn
+: template<class CharT> /* unspecified */ put_time(const std::tm* tmb, const CharT* fmt);
+> Writes a broken-down time with `strftime` codes: `std::cout << std::put_time(std::localtime(&t), "%F %T");`.
+
+@ <format> cpp/utility/format
+std::format fn
+: template<class... Args> std::string format(std::format_string<Args...> fmt, Args&&... args);
+> Formats the arguments into a new string with `{}` placeholders and optional specifications (`{:>8}`, `{:.2f}`, `{:x}`), checked at compile time (C++20). A type-safe replacement for `sprintf` and stream manipulators; literal braces are written `{{` and `}}`.
+std::format_to fn
+: template<class OutputIt, class... Args> OutputIt format_to(OutputIt out, std::format_string<Args...> fmt, Args&&... args);
+> Like `std::format` but writes to an output iterator (`std::back_inserter(text)`) and returns the iterator past the output.
+std::formatter class
+: template<class T, class CharT = char> struct formatter;
+> Specialize it, with `parse` and `format` members, to make your own types usable with `std::format`.
+std::format_error class
+: class format_error : public std::runtime_error;
+> Exception thrown by the formatting functions on an invalid format string checked at run time.
+std::print fn ~cpp/io/print <print>
+: template<class... Args> void print(std::format_string<Args...> fmt, Args&&... args);
+> Formats like `std::format` and writes to `stdout` (C++23), with correct Unicode output on Windows consoles.
+std::println fn ~cpp/io/println <print>
+: template<class... Args> void println(std::format_string<Args...> fmt, Args&&... args);
+> Like `std::print`, followed by a newline (C++23).
+
+@ <charconv> cpp/utility
+std::from_chars fn
+: std::from_chars_result from_chars(const char* first, const char* last, int& value, int base = 10);
+: std::from_chars_result from_chars(const char* first, const char* last, double& value);
+> Parses a number from `[first, last)` without allocation, locale or exceptions (C++17). Returns the position where parsing stopped and an error code (`std::errc::invalid_argument`, `std::errc::result_out_of_range`); it neither skips whitespace nor accepts a leading `+`.
+std::to_chars fn
+: std::to_chars_result to_chars(char* first, char* last, int value, int base = 10);
+: std::to_chars_result to_chars(char* first, char* last, double value);
+> Writes the text of a number into `[first, last)` without allocation or locale (C++17) and returns the position past the output; the text is not null-terminated.

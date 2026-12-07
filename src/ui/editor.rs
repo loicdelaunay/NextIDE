@@ -3915,6 +3915,10 @@ fn completion_type(item: &CompletionItem, resolved: Option<&crate::core::lsp::Re
     if let Some(description) = super::editor_templates::description(item) {
         return description;
     }
+    // Items of a built-in reference (C/C++ standard library) say their type themselves.
+    if item.raw.is_null() && resolved.is_some() && !item.detail.is_empty() {
+        return item.detail.clone();
+    }
     if let Some(resolved) = resolved {
         let text = crate::core::completion::signature_type(&resolved.signature, &item.label, item.kind);
         if !text.is_empty() {

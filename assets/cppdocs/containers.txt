@@ -1,0 +1,382 @@
+# Containers, container adaptors, views of sequences and their main members.
+# Format: see src/core/cppdocs.rs.
+
+@ <vector> cpp/container
+std::vector class
+: template<class T, class Allocator = std::allocator<T>> class vector;
+> Dynamic array storing its elements contiguously: constant-time indexed access and amortized constant-time insertion at the end. Growing may reallocate, which invalidates every pointer, reference and iterator to the elements; call `reserve` first when the final size is known.
+std::erase fn ~cpp/container/vector/erase2
+: template<class T, class Alloc, class U> typename std::vector<T, Alloc>::size_type erase(std::vector<T, Alloc>& c, const U& value);
+> Removes every element equal to `value` from a container (C++20; also for `std::string`, `std::deque`, `std::list`…) and returns how many were removed. Replaces the erase-remove idiom.
+std::erase_if fn ~cpp/container/vector/erase2
+: template<class T, class Alloc, class Pred> typename std::vector<T, Alloc>::size_type erase_if(std::vector<T, Alloc>& c, Pred pred);
+> Removes every element for which `pred` returns true from a container (C++20, also for the maps and sets) and returns how many were removed.
+
+@ <vector> cpp/container/vector
+std::vector::push_back fn
+: void push_back(const T& value);
+: void push_back(T&& value);
+> Appends a copy of `value` (or moves it) at the end, in amortized constant time. When it reallocates, every iterator, pointer and reference to the elements is invalidated.
+std::vector::emplace_back fn
+: template<class... Args> reference emplace_back(Args&&... args);
+> Constructs a new element at the end directly from `args` (passed to its constructor) and returns a reference to it (C++17). Avoids the temporary of `push_back(T(args...))`.
+std::vector::pop_back fn
+: void pop_back();
+> Removes the last element; undefined behaviour on an empty vector. It returns nothing: read `back()` first.
+std::vector::size fn
+: size_type size() const noexcept;
+> Returns the number of elements. The type is unsigned: `v.size() - 1` wraps around to a huge value when the vector is empty.
+std::vector::empty fn
+: bool empty() const noexcept;
+> Returns true if the vector has no elements. It does not remove anything (that is `clear()`).
+std::vector::clear fn
+: void clear() noexcept;
+> Destroys all elements: `size()` becomes 0 but the capacity is kept (`shrink_to_fit` releases it).
+std::vector::reserve fn
+: void reserve(size_type new_cap);
+> Raises the capacity to at least `new_cap` so that adding up to that many elements does not reallocate. The size does not change, so the reserved places cannot be accessed with `[]` (that is `resize`).
+std::vector::resize fn
+: void resize(size_type count);
+: void resize(size_type count, const T& value);
+> Changes the number of elements to `count`: removes elements from the end, or appends value-initialized ones (zeros for numbers) or copies of `value`.
+std::vector::capacity fn
+: size_type capacity() const noexcept;
+> Returns the number of elements the vector can hold before it must reallocate.
+std::vector::shrink_to_fit fn
+: void shrink_to_fit();
+> Asks to reduce the capacity to the size and release the unused memory (a non-binding request).
+std::vector::insert fn
+: iterator insert(const_iterator pos, const T& value);
+: iterator insert(const_iterator pos, size_type count, const T& value);
+: template<class InputIt> iterator insert(const_iterator pos, InputIt first, InputIt last);
+> Inserts elements before `pos` and returns an iterator to the first one inserted. Linear time, since the following elements move; iterators from `pos` on (all of them on reallocation) are invalidated.
+std::vector::emplace fn
+: template<class... Args> iterator emplace(const_iterator pos, Args&&... args);
+> Constructs an element before `pos` directly from `args` and returns an iterator to it.
+std::vector::erase fn
+: iterator erase(const_iterator pos);
+: iterator erase(const_iterator first, const_iterator last);
+> Removes the element at `pos` (or the range `[first, last)`) and returns an iterator to the element that followed: continue a loop with it. Linear time; to remove by value use `std::erase(v, value)` (C++20) or the erase-remove idiom.
+std::vector::at fn
+: reference at(size_type pos);
+> Returns a reference to the element at `pos`, throwing `std::out_of_range` when `pos >= size()`; `operator[]` does no check.
+std::vector::front fn
+: reference front();
+> Returns a reference to the first element; undefined behaviour on an empty vector.
+std::vector::back fn
+: reference back();
+> Returns a reference to the last element; undefined behaviour on an empty vector.
+std::vector::data fn
+: T* data() noexcept;
+> Returns a pointer to the contiguous storage of the elements, for C functions; valid until the next reallocation.
+std::vector::begin fn
+: iterator begin() noexcept;
+> Returns an iterator to the first element (equal to `end()` when the vector is empty).
+std::vector::end fn
+: iterator end() noexcept;
+> Returns an iterator past the last element; it must not be dereferenced.
+std::vector::assign fn
+: void assign(size_type count, const T& value);
+: template<class InputIt> void assign(InputIt first, InputIt last);
+> Replaces the contents with `count` copies of `value`, or with the elements of a range.
+std::vector::swap fn
+: void swap(vector& other) noexcept;
+> Exchanges the contents with `other` in constant time, without copying elements.
+
+@ <array> cpp/container
+std::array class
+: template<class T, std::size_t N> struct array;
+> Fixed-size array with the size in its type: the speed of a C array plus value semantics (copy, comparison), `size()` and iterators, without decaying to a pointer. Initialize it with braces: `std::array<int, 3> a{1, 2, 3};`.
+
+@ <array> cpp/container/array
+std::array::size fn
+: constexpr size_type size() const noexcept;
+> Returns `N`, the number of elements, as a constant expression.
+std::array::fill fn
+: void fill(const T& value);
+> Assigns `value` to every element.
+std::array::at fn
+: reference at(size_type pos);
+> Returns a reference to the element at `pos`, throwing `std::out_of_range` when `pos >= N`.
+std::array::data fn
+: T* data() noexcept;
+> Returns a pointer to the first element.
+
+@ <list> cpp/container
+std::list class
+: template<class T, class Allocator = std::allocator<T>> class list;
+> Doubly linked list: constant-time insertion and removal anywhere given an iterator, and iterators stay valid. No indexed access and poor cache locality: `std::vector` is usually faster, even for insertions in the middle of small sequences.
+std::forward_list class <forward_list>
+: template<class T, class Allocator = std::allocator<T>> class forward_list;
+> Singly linked list (C++11) with minimal overhead: no `size()`, and insertions happen after a given position (`insert_after`).
+
+@ <list> cpp/container/list
+std::list::sort fn
+: void sort();
+: template<class Compare> void sort(Compare comp);
+> Sorts the list by relinking its nodes, stable, in O(n log n). `std::sort` cannot be used on a list because it needs random-access iterators.
+std::list::push_front fn
+: void push_front(const T& value);
+> Inserts `value` at the beginning in constant time.
+
+@ <deque> cpp/container
+std::deque class
+: template<class T, class Allocator = std::allocator<T>> class deque;
+> Double-ended queue: constant-time insertion and removal at both ends, and indexed access. The elements are not contiguous; adding at either end invalidates iterators but not references to the elements.
+
+@ <deque> cpp/container/deque
+std::deque::push_front fn
+: void push_front(const T& value);
+> Inserts `value` at the beginning in constant time.
+std::deque::pop_front fn
+: void pop_front();
+> Removes the first element; undefined behaviour on an empty deque.
+std::deque::push_back fn
+: void push_back(const T& value);
+> Appends `value` at the end in constant time.
+std::deque::pop_back fn
+: void pop_back();
+> Removes the last element; undefined behaviour on an empty deque.
+std::deque::size fn
+: size_type size() const noexcept;
+> Returns the number of elements.
+
+@ <map> cpp/container
+std::map class
+: template<class Key, class T, class Compare = std::less<Key>, class Allocator = std::allocator<std::pair<const Key, T>>> class map;
+> Sorted associative container of unique keys with a value each, usually a red-black tree: logarithmic lookup, insertion and removal, iteration in key order. `m[key]` inserts a default value when the key is missing: use `find`, `contains` or `at` to only read.
+std::multimap class
+: template<class Key, class T, class Compare = std::less<Key>, class Allocator = std::allocator<std::pair<const Key, T>>> class multimap;
+> Like `std::map` but several elements may share a key, and there is no `operator[]`. `equal_range` gives the elements of one key.
+
+@ <map> cpp/container/map
+std::map::insert fn
+: std::pair<iterator, bool> insert(const value_type& value);
+> Inserts the key-value pair if its key is not present yet; returns an iterator to the element with that key and whether it was inserted. An existing value is not replaced (that is `insert_or_assign` or `[]`).
+std::map::emplace fn
+: template<class... Args> std::pair<iterator, bool> emplace(Args&&... args);
+> Constructs the element in place if its key is not present; returns the iterator and whether it was inserted.
+std::map::try_emplace fn
+: template<class... Args> std::pair<iterator, bool> try_emplace(const Key& k, Args&&... args);
+> Inserts a value constructed from `args` only when `k` is missing (C++17); unlike `emplace`, nothing is moved from the arguments when the key exists.
+std::map::insert_or_assign fn
+: template<class M> std::pair<iterator, bool> insert_or_assign(const Key& k, M&& obj);
+> Inserts `obj` for `k`, or assigns it when the key exists (C++17); returns the iterator and whether it was inserted.
+std::map::find fn
+: iterator find(const Key& key);
+> Returns an iterator to the element with `key`, or `end()` when there is none, in logarithmic time. Unlike `operator[]`, it never inserts.
+std::map::count fn
+: size_type count(const Key& key) const;
+> Returns the number of elements with `key`: 0 or 1 in a map.
+std::map::contains fn
+: bool contains(const Key& key) const;
+> Returns true if an element with `key` exists (C++20).
+std::map::erase fn
+: iterator erase(iterator pos);
+: size_type erase(const Key& key);
+> Removes the element at `pos` (returning the next iterator) or the element with `key` (returning the number removed). Other iterators stay valid.
+std::map::at fn
+: T& at(const Key& key);
+> Returns a reference to the value of `key`, throwing `std::out_of_range` when it is missing; unlike `[]` it works on a const map and never inserts.
+std::map::lower_bound fn
+: iterator lower_bound(const Key& key);
+> Returns an iterator to the first element whose key is not less than `key`, or `end()`.
+std::map::upper_bound fn
+: iterator upper_bound(const Key& key);
+> Returns an iterator to the first element whose key is greater than `key`, or `end()`.
+std::map::size fn
+: size_type size() const noexcept;
+> Returns the number of elements.
+std::map::empty fn
+: bool empty() const noexcept;
+> Returns true if the map has no elements.
+std::map::clear fn
+: void clear() noexcept;
+> Removes all elements.
+
+@ <unordered_map> cpp/container
+std::unordered_map class
+: template<class Key, class T, class Hash = std::hash<Key>, class KeyEqual = std::equal_to<Key>, class Allocator = std::allocator<std::pair<const Key, T>>> class unordered_map;
+> Hash table of unique keys with a value each: average constant-time lookup, insertion and removal, in no particular order. Keys need a `std::hash` specialization and `==`; a rehash invalidates iterators but not references to the elements.
+std::unordered_multimap class
+: template<class Key, class T, class Hash = std::hash<Key>, class KeyEqual = std::equal_to<Key>, class Allocator = std::allocator<std::pair<const Key, T>>> class unordered_multimap;
+> Hash table in which several elements may share a key; `equal_range` gives the elements of one key.
+
+@ <unordered_map> cpp/container/unordered_map
+std::unordered_map::insert fn
+: std::pair<iterator, bool> insert(const value_type& value);
+> Inserts the key-value pair if its key is not present yet; returns an iterator to the element with that key and whether it was inserted.
+std::unordered_map::emplace fn
+: template<class... Args> std::pair<iterator, bool> emplace(Args&&... args);
+> Constructs the element in place if its key is not present; returns the iterator and whether it was inserted.
+std::unordered_map::try_emplace fn
+: template<class... Args> std::pair<iterator, bool> try_emplace(const Key& k, Args&&... args);
+> Inserts a value constructed from `args` only when `k` is missing (C++17), without moving from the arguments otherwise.
+std::unordered_map::find fn
+: iterator find(const Key& key);
+> Returns an iterator to the element with `key`, or `end()`, in average constant time; never inserts.
+std::unordered_map::count fn
+: size_type count(const Key& key) const;
+> Returns the number of elements with `key`: 0 or 1.
+std::unordered_map::contains fn
+: bool contains(const Key& key) const;
+> Returns true if an element with `key` exists (C++20).
+std::unordered_map::erase fn
+: iterator erase(iterator pos);
+: size_type erase(const Key& key);
+> Removes the element at `pos` (returning the next iterator) or the element with `key` (returning the number removed).
+std::unordered_map::at fn
+: T& at(const Key& key);
+> Returns a reference to the value of `key`, throwing `std::out_of_range` when it is missing; never inserts.
+std::unordered_map::reserve fn
+: void reserve(size_type count);
+> Prepares buckets for at least `count` elements so that inserting them does not rehash.
+std::unordered_map::size fn
+: size_type size() const noexcept;
+> Returns the number of elements.
+std::unordered_map::empty fn
+: bool empty() const noexcept;
+> Returns true if the map has no elements.
+std::unordered_map::clear fn
+: void clear() noexcept;
+> Removes all elements.
+
+@ <set> cpp/container
+std::set class
+: template<class Key, class Compare = std::less<Key>, class Allocator = std::allocator<Key>> class set;
+> Sorted container of unique keys (usually a red-black tree): logarithmic insertion, removal and lookup, iteration in order. The elements are const: to change one, erase it and insert the new value.
+std::multiset class
+: template<class Key, class Compare = std::less<Key>, class Allocator = std::allocator<Key>> class multiset;
+> Sorted container of keys that allows duplicates; `count(key)` gives the number of copies, and `erase(key)` removes all of them.
+
+@ <set> cpp/container/set
+std::set::insert fn
+: std::pair<iterator, bool> insert(const value_type& value);
+> Inserts `value` if it is not present yet; returns an iterator to the element and whether it was inserted.
+std::set::find fn
+: iterator find(const Key& key);
+> Returns an iterator to the element equal to `key`, or `end()`, in logarithmic time.
+std::set::count fn
+: size_type count(const Key& key) const;
+> Returns 1 if `key` is in the set, 0 otherwise.
+std::set::contains fn
+: bool contains(const Key& key) const;
+> Returns true if `key` is in the set (C++20).
+std::set::erase fn
+: iterator erase(iterator pos);
+: size_type erase(const Key& key);
+> Removes the element at `pos` or the element equal to `key` (returning the number removed).
+std::set::lower_bound fn
+: iterator lower_bound(const Key& key);
+> Returns an iterator to the first element not less than `key`, or `end()`.
+std::set::size fn
+: size_type size() const noexcept;
+> Returns the number of elements.
+std::set::empty fn
+: bool empty() const noexcept;
+> Returns true if the set has no elements.
+
+@ <unordered_set> cpp/container
+std::unordered_set class
+: template<class Key, class Hash = std::hash<Key>, class KeyEqual = std::equal_to<Key>, class Allocator = std::allocator<Key>> class unordered_set;
+> Hash set of unique keys: average constant-time insertion, removal and lookup, in no particular order. Keys need a `std::hash` specialization and `==`.
+
+@ <unordered_set> cpp/container/unordered_set
+std::unordered_set::insert fn
+: std::pair<iterator, bool> insert(const value_type& value);
+> Inserts `value` if it is not present yet; returns an iterator to the element and whether it was inserted.
+std::unordered_set::find fn
+: iterator find(const Key& key);
+> Returns an iterator to the element equal to `key`, or `end()`, in average constant time.
+std::unordered_set::count fn
+: size_type count(const Key& key) const;
+> Returns 1 if `key` is in the set, 0 otherwise.
+std::unordered_set::contains fn
+: bool contains(const Key& key) const;
+> Returns true if `key` is in the set (C++20).
+std::unordered_set::erase fn
+: iterator erase(iterator pos);
+: size_type erase(const Key& key);
+> Removes the element at `pos` or the element equal to `key` (returning the number removed).
+std::unordered_set::size fn
+: size_type size() const noexcept;
+> Returns the number of elements.
+std::unordered_set::empty fn
+: bool empty() const noexcept;
+> Returns true if the set has no elements.
+
+@ <stack> cpp/container
+std::stack class
+: template<class T, class Container = std::deque<T>> class stack;
+> LIFO adaptor over a container (`std::deque` by default): `push`, `top` and `pop`. `pop()` returns nothing: read `top()` first, and never on an empty stack.
+
+@ <stack> cpp/container/stack
+std::stack::push fn
+: void push(const value_type& value);
+> Puts `value` on the top of the stack.
+std::stack::pop fn
+: void pop();
+> Removes the top element without returning it; undefined behaviour on an empty stack.
+std::stack::top fn
+: reference top();
+> Returns a reference to the top element (the last pushed); undefined behaviour on an empty stack.
+std::stack::empty fn
+: bool empty() const;
+> Returns true if the stack has no elements.
+std::stack::size fn
+: size_type size() const;
+> Returns the number of elements.
+
+@ <queue> cpp/container
+std::queue class
+: template<class T, class Container = std::deque<T>> class queue;
+> FIFO adaptor over a container (`std::deque` by default): `push` at the back, `front` and `pop` at the front; `pop()` does not return the element.
+std::priority_queue class
+: template<class T, class Container = std::vector<T>, class Compare = std::less<typename Container::value_type>> class priority_queue;
+> Heap giving constant-time access to the largest element (`top()`) with logarithmic `push` and `pop`. It is a max-heap by default: pass `std::greater<T>` as `Compare` for a min-heap.
+
+@ <queue> cpp/container/queue
+std::queue::push fn
+: void push(const value_type& value);
+> Adds `value` at the back of the queue.
+std::queue::pop fn
+: void pop();
+> Removes the front element without returning it; undefined behaviour on an empty queue.
+std::queue::front fn
+: reference front();
+> Returns a reference to the front element, the oldest one.
+std::queue::back fn
+: reference back();
+> Returns a reference to the back element, the newest one.
+std::queue::empty fn
+: bool empty() const;
+> Returns true if the queue has no elements.
+std::queue::size fn
+: size_type size() const;
+> Returns the number of elements.
+
+@ <queue> cpp/container/priority_queue
+std::priority_queue::push fn
+: void push(const value_type& value);
+> Inserts `value` and restores the heap order, in logarithmic time.
+std::priority_queue::pop fn
+: void pop();
+> Removes the top element (the largest by default) without returning it.
+std::priority_queue::top fn
+: const_reference top() const;
+> Returns the largest element (the first by `Compare`); undefined behaviour when empty.
+
+@ <span> cpp/container
+std::span class
+: template<class T, std::size_t Extent = std::dynamic_extent> class span;
+> Non-owning view of a contiguous sequence (C++20): a pointer and a size, built from a C array, a `std::vector` or a `std::array`. A good parameter type for functions that read or modify elements; it does not keep the data alive.
+
+@ <initializer_list> cpp/utility
+std::initializer_list class
+: template<class E> class initializer_list;
+> Light read-only view of the array created by a braced list `{1, 2, 3}`. Brace initialization prefers constructors taking it: `std::vector<int> v{3, 1}` has two elements, `std::vector<int> v(3, 1)` three.
+
+@ <bitset> cpp/utility
+std::bitset class
+: template<std::size_t N> class bitset;
+> Fixed-size sequence of `N` bits with bitwise operators, `count()`, `test()`, `set()`, `reset()`, and conversion to a string or an integer.

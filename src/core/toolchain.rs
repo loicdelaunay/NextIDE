@@ -661,13 +661,26 @@ pub struct ServerCommand {
     pub init_options: Value,
 }
 
+/// clangd's arguments. On Windows, the MinGW compilers named in a `compile_commands.json`
+/// (NextIDE's llvm-mingw, MSYS2) may be run by clangd to learn their target and standard
+/// headers; without it clangd assumes MSVC and finds no `<vector>`. Only those folders,
+/// never a project's own, so that opening a repository cannot run its programs.
+fn clangd_args(paths: &WorkspacePaths, windows: bool) -> Vec<String> {
+    let mut args = vec!["--background-index".to_string(), "--header-insertion=never".to_string()];
+    if windows {
+        let llvm_mingw = paths.sdks.join("llvm-mingw").join("bin").to_string_lossy().replace('\\', "/");
+        args.push(format!("--query-driver={llvm_mingw}/*,C:/msys64/*/bin/*"));
+    }
+    args
+}
+
 /// The command line that starts a language server found by `detect`.
 pub fn server_command(paths: &WorkspacePaths, kind: ServerKind, executable: &Path) -> Option<ServerCommand> {
     let env = environment(paths);
     match kind {
         ServerKind::CSharp | ServerKind::Plugin(_) => None,
         ServerKind::FSharp => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: serde_json::json!({ "AutomaticWorkspaceInit": true }) }),
-        ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: vec!["--background-index".into(), "--header-insertion=never".into()], init_options: Value::Null }),
+        ServerKind::Clangd => Some(ServerCommand { program: executable.to_path_buf(), args: clangd_args(paths, cfg!(windows)), init_options: Value::Null }),
         ServerKind::RustAnalyzer | ServerKind::Gopls => Some(ServerCommand { program: executable.to_path_buf(), args: vec![], init_options: Value::Null }),
         ServerKind::Pyright | ServerKind::Json | ServerKind::Html | ServerKind::Css => {
             let init_options = match kind {
@@ -1425,6 +1438,11 @@ mod tests {
         }
         let native = server_command(&paths, ServerKind::Clangd, Path::new("/usr/bin/clangd")).unwrap();
         assert_eq!(native.program, Path::new("/usr/bin/clangd"));
+        // clangd may query the MinGW compilers of NextIDE and MSYS2 on Windows, nothing else.
+        assert_eq!(clangd_args(&paths, false), ["--background-index", "--header-insertion=never"]);
+        let windows = clangd_args(&paths, true);
+        let query = windows.last().unwrap();
+        assert!(query.starts_with("--query-driver=") && query.ends_with("/llvm-mingw/bin/*,C:/msys64/*/bin/*") && !query.contains('\\'), "{query}");
     }
 
     /// Real downloads, run on demand: `NEXTIDE_TEST_INSTALL=1 cargo test toolchain -- --ignored`.

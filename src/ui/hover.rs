@@ -34,8 +34,14 @@ impl App {
         let diagnostics: Vec<_> = doc.diagnostics.iter().filter(|d| d.range.start <= word_range.end && d.range.end >= word_range.start).map(|d| (d.severity, if d.code.is_empty() { d.message.clone() } else { format!("{} — {}", d.code, d.message) })).collect();
         let in_text = matches!(token, Some(Token::String | Token::Comment));
 
+        // C and C++: the standard library reference (`std::tolower`, `printf`).
+        let mut cpp = if in_text { None } else { super::cppdocs::card_at(doc, word_range.start) };
         // Keywords and built-in types: the reference card.
         let mut card = if in_text { None } else { docs::keyword_card(language, &word) };
+        // A name written with its namespace, or `string` / `vector` (also in the keyword table).
+        if cpp.as_ref().is_some_and(|(_, qualified)| *qualified || card.is_some()) {
+            card = cpp.take().map(|(card, _)| card);
+        }
         // Declarations: in this file first (nearest one before the word), then in the index.
         if card.is_none() && !in_text && !language.is_data() {
             let line = doc.buffer.rope.char_to_line(word_range.start.min(doc.buffer.rope.len_chars())) + 1;
@@ -55,6 +61,10 @@ impl App {
                     card = None;
                 }
             }
+        }
+        // A standard name the code does not declare itself.
+        if card.is_none() {
+            card = cpp.map(|(card, _)| card);
         }
         // Framework types and members (DateTime, DateTime.UtcNow): the .NET reference docs.
         if card.is_none() && !in_text && language == crate::core::syntax::Language::CSharp {
@@ -124,6 +134,13 @@ impl App {
                     }
                     card.link.get_or_insert(link);
                 }
+            }
+            card
+        });
+        // clangd: its card made readable, with the standard library reference when it has no text.
+        let server = server.map(|mut card| {
+            if kind == ServerKind::Clangd {
+                super::cppdocs::refine_server_card(doc, at, &mut card);
             }
             card
         });
@@ -273,7 +290,7 @@ impl App {
         if let Some(hit) = hit {
             let length = hit.name.chars().count();
             self.open_at(&hit.path, hit.line, hit.column.saturating_sub(1), length);
-        } else if docs::keyword_card(language, &word).is_some() || framework_card(&self.docs[index], word_range.clone(), &word).is_some() {
+        } else if docs::keyword_card(language, &word).is_some() || framework_card(&self.docs[index], word_range.clone(), &word).is_some() || super::cppdocs::entry_at(&self.docs[index], word_range.start).is_some() {
             // A built-in or framework type without its source: its documentation.
             self.hover_at(index, word_range.start, true);
         } else if symbols.iter().any(|s| s.name == word && s.line == line) {

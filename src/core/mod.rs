@@ -23,6 +23,7 @@ pub mod db;
 pub mod dbserver;
 pub mod decompiler;
 pub mod docs;
+pub mod cppdocs;
 pub mod doccomment;
 pub mod docker;
 pub mod dotnettool;

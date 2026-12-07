@@ -1,0 +1,330 @@
+# Algorithms, numeric operations, iterators and ranges. Format: see src/core/cppdocs.rs.
+
+@ <algorithm> cpp/algorithm
+std::sort fn
+: template<class RandomIt> void sort(RandomIt first, RandomIt last);
+: template<class RandomIt, class Compare> void sort(RandomIt first, RandomIt last, Compare comp);
+> Sorts `[first, last)` in ascending order, or by `comp`, in O(n log n). `comp` must be a strict weak ordering (`<`, never `<=`, or the behaviour is undefined); the sort is not stable (see `std::stable_sort`). It needs random-access iterators: `std::list` has its own `sort()`.
+std::stable_sort fn
+: template<class RandomIt> void stable_sort(RandomIt first, RandomIt last);
+: template<class RandomIt, class Compare> void stable_sort(RandomIt first, RandomIt last, Compare comp);
+> Sorts like `std::sort` but keeps the relative order of equal elements; O(n log n) with extra memory, O(n log² n) without.
+std::partial_sort fn
+: template<class RandomIt> void partial_sort(RandomIt first, RandomIt middle, RandomIt last);
+> Rearranges the range so that `[first, middle)` holds its smallest elements in order; the rest is in unspecified order. Cheaper than a full sort to get the first k elements.
+std::nth_element fn
+: template<class RandomIt> void nth_element(RandomIt first, RandomIt nth, RandomIt last);
+> Puts at `nth` the element a full sort would put there, with no greater element before it and no smaller one after; linear on average. Handy for a median.
+std::is_sorted fn
+: template<class ForwardIt> bool is_sorted(ForwardIt first, ForwardIt last);
+> Returns true if `[first, last)` is in non-descending order (or sorted by `comp`).
+std::find fn
+: template<class InputIt, class T> InputIt find(InputIt first, InputIt last, const T& value);
+> Returns an iterator to the first element equal to `value`, or `last` when there is none, in linear time. Sorted ranges are searched faster with `std::lower_bound`, and maps and sets with their member `find`.
+std::find_if fn ~cpp/algorithm/find
+: template<class InputIt, class UnaryPred> InputIt find_if(InputIt first, InputIt last, UnaryPred p);
+> Returns an iterator to the first element for which `p` returns true, or `last`.
+std::find_if_not fn ~cpp/algorithm/find
+: template<class InputIt, class UnaryPred> InputIt find_if_not(InputIt first, InputIt last, UnaryPred q);
+> Returns an iterator to the first element for which `q` returns false, or `last`.
+std::count fn
+: template<class InputIt, class T> typename std::iterator_traits<InputIt>::difference_type count(InputIt first, InputIt last, const T& value);
+> Returns the number of elements equal to `value`, as a signed difference type.
+std::count_if fn ~cpp/algorithm/count
+: template<class InputIt, class UnaryPred> typename std::iterator_traits<InputIt>::difference_type count_if(InputIt first, InputIt last, UnaryPred p);
+> Returns the number of elements for which `p` returns true.
+std::all_of fn ~cpp/algorithm/all_any_none_of
+: template<class InputIt, class UnaryPred> bool all_of(InputIt first, InputIt last, UnaryPred p);
+> Returns true if `p` returns true for every element; true for an empty range.
+std::any_of fn ~cpp/algorithm/all_any_none_of
+: template<class InputIt, class UnaryPred> bool any_of(InputIt first, InputIt last, UnaryPred p);
+> Returns true if `p` returns true for at least one element; false for an empty range.
+std::none_of fn ~cpp/algorithm/all_any_none_of
+: template<class InputIt, class UnaryPred> bool none_of(InputIt first, InputIt last, UnaryPred p);
+> Returns true if `p` returns true for no element; true for an empty range.
+std::for_each fn
+: template<class InputIt, class UnaryFunc> UnaryFunc for_each(InputIt first, InputIt last, UnaryFunc f);
+> Calls `f` on every element in order and returns `f`. A range-based `for` loop is usually clearer.
+std::transform fn
+: template<class InputIt, class OutputIt, class UnaryOp> OutputIt transform(InputIt first1, InputIt last1, OutputIt d_first, UnaryOp op);
+: template<class InputIt1, class InputIt2, class OutputIt, class BinaryOp> OutputIt transform(InputIt1 first1, InputIt1 last1, InputIt2 first2, OutputIt d_first, BinaryOp op);
+> Writes `op` applied to each element (or to pairs of elements of two ranges) from `d_first` on, which may be the input itself, and returns the end of the output. The destination must already have room: append with `std::back_inserter`. With `std::tolower`, use a lambda taking `unsigned char`.
+std::copy fn
+: template<class InputIt, class OutputIt> OutputIt copy(InputIt first, InputIt last, OutputIt d_first);
+> Copies `[first, last)` to the range starting at `d_first` and returns the end of the output. The destination must be large enough (or be a `std::back_inserter`) and must not start inside the source (`std::copy_backward` handles that).
+std::copy_if fn ~cpp/algorithm/copy
+: template<class InputIt, class OutputIt, class UnaryPred> OutputIt copy_if(InputIt first, InputIt last, OutputIt d_first, UnaryPred pred);
+> Copies the elements for which `pred` returns true and returns the end of the output.
+std::copy_n fn
+: template<class InputIt, class Size, class OutputIt> OutputIt copy_n(InputIt first, Size count, OutputIt result);
+> Copies the first `count` elements starting at `first`.
+std::fill fn
+: template<class ForwardIt, class T> void fill(ForwardIt first, ForwardIt last, const T& value);
+> Assigns `value` to every element of `[first, last)`.
+std::fill_n fn
+: template<class OutputIt, class Size, class T> OutputIt fill_n(OutputIt first, Size count, const T& value);
+> Assigns `value` to the first `count` elements from `first` and returns the iterator past them.
+std::generate fn
+: template<class ForwardIt, class Generator> void generate(ForwardIt first, ForwardIt last, Generator g);
+> Assigns the results of successive calls of `g()` to the elements.
+std::remove fn
+: template<class ForwardIt, class T> ForwardIt remove(ForwardIt first, ForwardIt last, const T& value);
+> Moves the elements not equal to `value` to the front and returns the new logical end: the container keeps its size. Follow it with `erase` (`v.erase(std::remove(v.begin(), v.end(), x), v.end());`) or use `std::erase` (C++20). `std::remove(const char*)` of `<cstdio>` deletes a file.
+std::remove_if fn ~cpp/algorithm/remove
+: template<class ForwardIt, class UnaryPred> ForwardIt remove_if(ForwardIt first, ForwardIt last, UnaryPred p);
+> Like `std::remove` for the elements for which `p` returns true: returns the new logical end, to pass to the container's `erase`. C++20 has `std::erase_if(container, p)`.
+std::unique fn
+: template<class ForwardIt> ForwardIt unique(ForwardIt first, ForwardIt last);
+> Removes consecutive duplicates by moving the kept elements to the front, and returns the new logical end. Sort first to remove every duplicate, then `erase` from the returned iterator.
+std::reverse fn
+: template<class BidirIt> void reverse(BidirIt first, BidirIt last);
+> Reverses the order of the elements in place.
+std::rotate fn
+: template<class ForwardIt> ForwardIt rotate(ForwardIt first, ForwardIt middle, ForwardIt last);
+> Rotates the range so that `middle` becomes the first element; returns the new position of the old first element.
+std::shuffle fn ~cpp/algorithm/random_shuffle
+: template<class RandomIt, class URBG> void shuffle(RandomIt first, RandomIt last, URBG&& g);
+> Reorders the elements randomly with the generator `g` (such as a `std::mt19937`); replaces the removed `std::random_shuffle`.
+std::lower_bound fn
+: template<class ForwardIt, class T> ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value);
+: template<class ForwardIt, class T, class Compare> ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp);
+> In a sorted range, returns an iterator to the first element not less than `value` (where it can be inserted keeping the order), or `last`. Logarithmic number of comparisons; maps and sets have a faster member `lower_bound`.
+std::upper_bound fn
+: template<class ForwardIt, class T> ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T& value);
+> In a sorted range, returns an iterator to the first element greater than `value`, or `last`.
+std::binary_search fn
+: template<class ForwardIt, class T> bool binary_search(ForwardIt first, ForwardIt last, const T& value);
+> Returns true if the sorted range contains an element equal to `value`. It only answers yes or no: `std::lower_bound` gives the position.
+std::equal_range fn
+: template<class ForwardIt, class T> std::pair<ForwardIt, ForwardIt> equal_range(ForwardIt first, ForwardIt last, const T& value);
+> Returns the sub-range of the elements equal to `value` in a sorted range: the pair of `lower_bound` and `upper_bound`.
+std::max_element fn
+: template<class ForwardIt> ForwardIt max_element(ForwardIt first, ForwardIt last);
+: template<class ForwardIt, class Compare> ForwardIt max_element(ForwardIt first, ForwardIt last, Compare comp);
+> Returns an iterator to the greatest element (the first of equal ones), or `last` for an empty range: check before dereferencing it.
+std::min_element fn
+: template<class ForwardIt> ForwardIt min_element(ForwardIt first, ForwardIt last);
+: template<class ForwardIt, class Compare> ForwardIt min_element(ForwardIt first, ForwardIt last, Compare comp);
+> Returns an iterator to the smallest element (the first of equal ones), or `last` for an empty range.
+std::minmax_element fn
+: template<class ForwardIt> std::pair<ForwardIt, ForwardIt> minmax_element(ForwardIt first, ForwardIt last);
+> Returns iterators to the smallest and the greatest elements, found in one pass.
+std::min fn
+: template<class T> constexpr const T& min(const T& a, const T& b);
+: template<class T> constexpr T min(std::initializer_list<T> list);
+> Returns the smaller of `a` and `b` (`a` when equal), or the smallest value of a braced list. Both arguments must have the same type (`std::min(1, 2L)` does not compile). The `min` macro of `<windows.h>` breaks it: define `NOMINMAX` or write `(std::min)(a, b)`.
+std::max fn
+: template<class T> constexpr const T& max(const T& a, const T& b);
+: template<class T> constexpr T max(std::initializer_list<T> list);
+> Returns the greater of `a` and `b` (`a` when equal), or the greatest value of a braced list. Both arguments must have the same type, and the reference returned for temporaries dangles. The `max` macro of `<windows.h>` breaks it: define `NOMINMAX` or write `(std::max)(a, b)`.
+std::minmax fn
+: template<class T> constexpr std::pair<const T&, const T&> minmax(const T& a, const T& b);
+> Returns the pair (smaller, greater) of two values, or of a braced list.
+std::clamp fn
+: template<class T> constexpr const T& clamp(const T& v, const T& lo, const T& hi);
+> Returns `v` limited to the range [`lo`, `hi`] (C++17); undefined behaviour when `lo > hi`.
+std::equal fn
+: template<class InputIt1, class InputIt2> bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2);
+: template<class InputIt1, class InputIt2> bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2);
+> Returns true if two ranges have equal elements. The three-iterator form assumes the second range is at least as long: pass `last2` too (C++14) to compare the lengths as well.
+std::mismatch fn
+: template<class InputIt1, class InputIt2> std::pair<InputIt1, InputIt2> mismatch(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2);
+> Returns the first positions where two ranges differ.
+std::search fn
+: template<class ForwardIt1, class ForwardIt2> ForwardIt1 search(ForwardIt1 first, ForwardIt1 last, ForwardIt2 s_first, ForwardIt2 s_last);
+> Returns the start of the first occurrence of the sequence `[s_first, s_last)` in `[first, last)`, or `last`.
+std::replace fn
+: template<class ForwardIt, class T> void replace(ForwardIt first, ForwardIt last, const T& old_value, const T& new_value);
+> Replaces every element equal to `old_value` with `new_value`: `std::replace(s.begin(), s.end(), '\\', '/')` changes the separators of a path.
+std::replace_if fn ~cpp/algorithm/replace
+: template<class ForwardIt, class UnaryPred, class T> void replace_if(ForwardIt first, ForwardIt last, UnaryPred p, const T& new_value);
+> Replaces with `new_value` every element for which `p` returns true.
+std::merge fn
+: template<class InputIt1, class InputIt2, class OutputIt> OutputIt merge(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, OutputIt d_first);
+> Merges two sorted ranges into one sorted output from `d_first`; stable.
+std::includes fn
+: template<class InputIt1, class InputIt2> bool includes(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2);
+> Returns true if every element of the sorted range `[first2, last2)` is in the sorted range `[first1, last1)`.
+std::set_intersection fn
+: template<class InputIt1, class InputIt2, class OutputIt> OutputIt set_intersection(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, OutputIt d_first);
+> Writes the elements found in both sorted ranges, in order, from `d_first`.
+std::set_union fn
+: template<class InputIt1, class InputIt2, class OutputIt> OutputIt set_union(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, OutputIt d_first);
+> Writes the elements found in either sorted range, in order and without repeating common ones, from `d_first`.
+std::set_difference fn
+: template<class InputIt1, class InputIt2, class OutputIt> OutputIt set_difference(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, OutputIt d_first);
+> Writes the elements of the first sorted range that are not in the second one, in order, from `d_first`.
+std::next_permutation fn
+: template<class BidirIt> bool next_permutation(BidirIt first, BidirIt last);
+> Rearranges the elements into the next lexicographically greater permutation and returns true, or into the first (sorted) one and returns false. Start from a sorted range to visit every permutation in a `do … while` loop.
+std::partition fn
+: template<class ForwardIt, class UnaryPred> ForwardIt partition(ForwardIt first, ForwardIt last, UnaryPred p);
+> Moves the elements for which `p` returns true before the others and returns the start of the second group; not stable (`std::stable_partition` is).
+std::adjacent_find fn
+: template<class ForwardIt> ForwardIt adjacent_find(ForwardIt first, ForwardIt last);
+> Returns an iterator to the first of two consecutive equal elements, or `last`.
+std::lexicographical_compare fn
+: template<class InputIt1, class InputIt2> bool lexicographical_compare(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2);
+> Returns true if the first range is lexicographically less than the second (as words in a dictionary).
+
+@ <numeric> cpp/algorithm
+std::accumulate fn
+: template<class InputIt, class T> T accumulate(InputIt first, InputIt last, T init);
+: template<class InputIt, class T, class BinaryOp> T accumulate(InputIt first, InputIt last, T init, BinaryOp op);
+> Folds the range from left to right starting from `init`: returns `init + a + b + …` (or with `op`). The result has the type of `init`: summing doubles from `0` truncates every step, start from `0.0`.
+std::reduce fn
+: template<class InputIt> typename std::iterator_traits<InputIt>::value_type reduce(InputIt first, InputIt last);
+: template<class InputIt, class T> T reduce(InputIt first, InputIt last, T init);
+> Like `std::accumulate` but in an unspecified order (C++17), which allows the parallel execution policies; the operation must be associative and commutative.
+std::transform_reduce fn
+: template<class InputIt1, class InputIt2, class T> T transform_reduce(InputIt1 first1, InputIt1 last1, InputIt2 first2, T init);
+> Transforms each element (or pair of elements) and reduces the results (C++17); with two ranges and no functions it computes their inner product.
+std::inner_product fn
+: template<class InputIt1, class InputIt2, class T> T inner_product(InputIt1 first1, InputIt1 last1, InputIt2 first2, T init);
+> Returns `init` plus the sum of the products of the corresponding elements of two ranges (a dot product).
+std::partial_sum fn
+: template<class InputIt, class OutputIt> OutputIt partial_sum(InputIt first, InputIt last, OutputIt d_first);
+> Writes the running sums (prefix sums) of the range from `d_first`.
+std::adjacent_difference fn
+: template<class InputIt, class OutputIt> OutputIt adjacent_difference(InputIt first, InputIt last, OutputIt d_first);
+> Writes the differences between consecutive elements from `d_first`; the first element is copied as it is.
+std::inclusive_scan fn
+: template<class InputIt, class OutputIt> OutputIt inclusive_scan(InputIt first, InputIt last, OutputIt d_first);
+> Like `std::partial_sum` in an unspecified order (C++17): the i-th output includes the i-th input.
+std::exclusive_scan fn
+: template<class InputIt, class OutputIt, class T> OutputIt exclusive_scan(InputIt first, InputIt last, OutputIt d_first, T init);
+> Prefix sums starting from `init` (C++17): the i-th output excludes the i-th input.
+std::iota fn
+: template<class ForwardIt, class T> void iota(ForwardIt first, ForwardIt last, T value);
+> Fills the range with `value`, `value + 1`, `value + 2`…: `std::iota(v.begin(), v.end(), 0)` numbers the elements.
+std::gcd fn ~cpp/numeric/gcd
+: template<class M, class N> constexpr std::common_type_t<M, N> gcd(M m, N n);
+> Returns the greatest common divisor of two integers (C++17), 0 when both are 0.
+std::lcm fn ~cpp/numeric/lcm
+: template<class M, class N> constexpr std::common_type_t<M, N> lcm(M m, N n);
+> Returns the least common multiple of two integers (C++17), 0 when either is 0.
+std::midpoint fn ~cpp/numeric/midpoint
+: template<class T> constexpr T midpoint(T a, T b) noexcept;
+> Returns the middle of `a` and `b` without overflow (C++20); for integers it rounds towards `a`.
+
+@ <iterator> cpp/iterator
+std::begin fn
+: template<class C> constexpr auto begin(C& c) -> decltype(c.begin());
+: template<class T, std::size_t N> constexpr T* begin(T (&array)[N]) noexcept;
+> Returns an iterator to the first element of a container or a C array; unlike the member function it also works on arrays.
+std::end fn
+: template<class C> constexpr auto end(C& c) -> decltype(c.end());
+: template<class T, std::size_t N> constexpr T* end(T (&array)[N]) noexcept;
+> Returns an iterator past the last element of a container or a C array.
+std::next fn
+: template<class InputIt> constexpr InputIt next(InputIt it, typename std::iterator_traits<InputIt>::difference_type n = 1);
+> Returns the iterator `n` positions after `it`, leaving `it` unchanged; linear time for non-random-access iterators.
+std::prev fn
+: template<class BidirIt> constexpr BidirIt prev(BidirIt it, typename std::iterator_traits<BidirIt>::difference_type n = 1);
+> Returns the iterator `n` positions before `it`; needs a bidirectional iterator.
+std::advance fn
+: template<class InputIt, class Distance> constexpr void advance(InputIt& it, Distance n);
+> Moves `it` by `n` positions in place (backwards for a negative `n` with a bidirectional iterator) and returns nothing.
+std::distance fn
+: template<class InputIt> constexpr typename std::iterator_traits<InputIt>::difference_type distance(InputIt first, InputIt last);
+> Returns the number of increments from `first` to `last`: constant time for random-access iterators, linear otherwise.
+std::back_inserter fn
+: template<class Container> std::back_insert_iterator<Container> back_inserter(Container& c);
+> Returns an output iterator calling `c.push_back` on each assignment, so that `std::copy`, `std::transform`… append to a container.
+std::inserter fn
+: template<class Container> std::insert_iterator<Container> inserter(Container& c, typename Container::iterator i);
+> Returns an output iterator inserting into `c` before `i`; works with `std::set` and `std::map`.
+std::size fn
+: template<class C> constexpr auto size(const C& c) -> decltype(c.size());
+: template<class T, std::size_t N> constexpr std::size_t size(const T (&array)[N]) noexcept;
+> Returns the number of elements of a container or a C array (C++17); `std::ssize` (C++20) returns it signed.
+std::empty fn
+: template<class C> constexpr auto empty(const C& c) -> decltype(c.empty());
+> Returns true if the container (or initializer list) is empty (C++17).
+std::data fn
+: template<class C> constexpr auto data(C& c) -> decltype(c.data());
+> Returns a pointer to the elements of a container or a C array (C++17).
+std::reverse_iterator class
+: template<class Iter> class reverse_iterator;
+> Iterator adaptor walking a range backwards; `rbegin()` and `rend()` return it, and `base()` gives the underlying iterator (one position after).
+std::istream_iterator class
+: template<class T, class CharT = char> class istream_iterator;
+> Input iterator reading successive values of type `T` from a stream with `>>`; a default-constructed one is the end.
+std::ostream_iterator class
+: template<class T, class CharT = char> class ostream_iterator;
+> Output iterator writing values to a stream with `<<`, each followed by an optional delimiter.
+
+@
+std::ranges ns ~cpp/ranges
+: namespace std::ranges {}
+> The ranges library (C++20): algorithms taking a whole range (`std::ranges::sort(v)`) with projections, lazy views composed with `|`, and the range concepts.
+std::views ns ~cpp/ranges
+: namespace std::views = std::ranges::views;
+> The range adaptors (C++20), evaluated lazily and composed with `|`: `v | std::views::filter(pred) | std::views::transform(f)`.
+
+@ <algorithm> cpp/algorithm/ranges
+std::ranges::sort fn
+: template<std::ranges::random_access_range R, class Comp = std::ranges::less, class Proj = std::identity> constexpr std::ranges::borrowed_iterator_t<R> sort(R&& r, Comp comp = {}, Proj proj = {});
+> Sorts a whole range (C++20): `std::ranges::sort(v)`. A projection sorts by a member: `std::ranges::sort(people, {}, &Person::age)`.
+std::ranges::find fn
+: template<std::ranges::input_range R, class T, class Proj = std::identity> constexpr std::ranges::borrowed_iterator_t<R> find(R&& r, const T& value, Proj proj = {});
+> Returns an iterator to the first element equal to `value` (through the projection), or the end of the range (C++20).
+std::ranges::find_if fn ~cpp/algorithm/ranges/find
+: template<std::ranges::input_range R, class Proj = std::identity, class Pred> constexpr std::ranges::borrowed_iterator_t<R> find_if(R&& r, Pred pred, Proj proj = {});
+> Returns an iterator to the first element for which `pred` returns true, or the end of the range (C++20).
+std::ranges::count_if fn ~cpp/algorithm/ranges/count
+: template<std::ranges::input_range R, class Proj = std::identity, class Pred> constexpr std::ranges::range_difference_t<R> count_if(R&& r, Pred pred, Proj proj = {});
+> Returns the number of elements of the range for which `pred` returns true (C++20).
+std::ranges::for_each fn
+: template<std::ranges::input_range R, class Proj = std::identity, class Fun> constexpr std::ranges::for_each_result<std::ranges::borrowed_iterator_t<R>, Fun> for_each(R&& r, Fun f, Proj proj = {});
+> Calls `f` on every element of the range (C++20).
+std::ranges::transform fn
+: template<std::ranges::input_range R, class O, class F, class Proj = std::identity> constexpr std::ranges::unary_transform_result<std::ranges::borrowed_iterator_t<R>, O> transform(R&& r, O result, F op, Proj proj = {});
+> Writes `op` applied to each element of the range from `result` (C++20).
+std::ranges::copy fn
+: template<std::ranges::input_range R, class O> constexpr std::ranges::copy_result<std::ranges::borrowed_iterator_t<R>, O> copy(R&& r, O result);
+> Copies the elements of the range from `result` (C++20).
+std::ranges::max fn
+: template<class T, class Proj = std::identity, class Comp = std::ranges::less> constexpr const T& max(const T& a, const T& b, Comp comp = {}, Proj proj = {});
+> Returns the greater of two values or the greatest element of a range (C++20).
+
+@ <ranges> cpp/ranges
+std::ranges::to fn
+: template<class C, std::ranges::input_range R, class... Args> constexpr C to(R&& r, Args&&... args);
+> Builds a container from a range (C++23): `auto v = view | std::ranges::to<std::vector>();`.
+std::ranges::range concept
+: template<class T> concept range = /* has std::ranges::begin and std::ranges::end */;
+> Satisfied by the types `std::ranges::begin` and `std::ranges::end` work on: containers, arrays and views (C++20).
+std::views::filter obj ~cpp/ranges/filter_view
+: inline constexpr /* unspecified */ filter;
+> View of the elements of a range that satisfy a predicate, computed lazily during the iteration: `v | std::views::filter([](int x) { return x % 2 == 0; })`.
+std::views::transform obj ~cpp/ranges/transform_view
+: inline constexpr /* unspecified */ transform;
+> View applying a function to each element when it is read: `v | std::views::transform([](int x) { return x * x; })`.
+std::views::iota obj ~cpp/ranges/iota_view
+: inline constexpr /* unspecified */ iota;
+> View of increasing values: `std::views::iota(0, 10)` is 0 to 9, `std::views::iota(1)` never ends.
+std::views::take obj ~cpp/ranges/take_view
+: inline constexpr /* unspecified */ take;
+> View of the first `n` elements of a range.
+std::views::drop obj ~cpp/ranges/drop_view
+: inline constexpr /* unspecified */ drop;
+> View of a range without its first `n` elements.
+std::views::reverse obj ~cpp/ranges/reverse_view
+: inline constexpr /* unspecified */ reverse;
+> View of a bidirectional range in reverse order.
+std::views::keys obj ~cpp/ranges/keys_view
+: inline constexpr /* unspecified */ keys;
+> View of the first elements of pairs or tuples, such as the keys of a `std::map`.
+std::views::values obj ~cpp/ranges/values_view
+: inline constexpr /* unspecified */ values;
+> View of the second elements of pairs or tuples, such as the values of a `std::map`.
+std::views::split obj ~cpp/ranges/split_view
+: inline constexpr /* unspecified */ split;
+> View splitting a range into sub-ranges at a delimiter element or pattern.
+std::views::enumerate obj ~cpp/ranges/enumerate_view
+: inline constexpr /* unspecified */ enumerate;
+> View of (index, element) pairs (C++23): `for (auto [i, x] : std::views::enumerate(v))`.
+std::views::zip obj ~cpp/ranges/zip_view
+: inline constexpr /* unspecified */ zip;
+> View of tuples of the corresponding elements of several ranges, as long as the shortest one (C++23).

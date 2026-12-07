@@ -7,6 +7,7 @@ pub mod assemblies;
 pub mod bookmarks;
 pub mod chat;
 pub mod coverage;
+pub mod cppdocs;
 pub mod cleanup;
 pub mod compound;
 pub mod database;
