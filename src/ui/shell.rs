@@ -36,6 +36,8 @@ enum TabAction {
     MoveToOther,
     Float,
     OpenWith(bool),
+    /// The documentation page of a C# file.
+    Documentation,
 }
 
 /// Where a dragged editor tab goes.
@@ -335,6 +337,7 @@ impl App {
                 self.show_tool(Tool::Explorer);
             }
             TabAction::CopyPath => self.ctx.copy_text(path.to_string_lossy().to_string()),
+            TabAction::Documentation => self.open_api_doc(&path),
         }
         if !self.docs.is_empty() {
             self.active = self.active.min(self.docs.len() - 1);
@@ -1233,6 +1236,9 @@ impl App {
                                     if widgets::menu_item(ui, th, icons::ACCOUNT_TREE, "Reveal in explorer", "", true) {
                                         tab_action = Some((index, TabAction::Reveal));
                                     }
+                                    if super::apidoc::documentable(&doc.path) && widgets::menu_item(ui, th, icons::LIBRARY_BOOKS, "Documentation", "", true) {
+                                        tab_action = Some((index, TabAction::Documentation));
+                                    }
                                     if widgets::menu_item(ui, th, icons::LAUNCH, "Open with the default application", "", true) {
                                         tab_action = Some((index, TabAction::OpenWith(false)));
                                     }
@@ -1303,7 +1309,9 @@ impl App {
             }
             None => root,
         };
-        let relative = base.as_ref().and_then(|b| doc.path.strip_prefix(b).ok()).unwrap_or(&doc.path).to_path_buf();
+        // Pages NextIDE generates (documentation views) by their name only.
+        let generated = doc.path.starts_with(&self.paths.cache).then(|| doc.path.file_name().map(PathBuf::from)).flatten();
+        let relative = generated.unwrap_or_else(|| base.as_ref().and_then(|b| doc.path.strip_prefix(b).ok()).unwrap_or(&doc.path).to_path_buf());
         let parts: Vec<String> = relative.components().map(|p| p.as_os_str().to_string_lossy().to_string()).collect();
         for (index, part) in parts.iter().enumerate() {
             crumbs.push((part.clone(), None, index == parts.len() - 1));

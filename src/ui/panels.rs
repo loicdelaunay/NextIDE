@@ -261,6 +261,7 @@ impl App {
             Build { project, action, options } => self.build_project_with(action, project, options),
             InstallDependencies(project) => self.build_project(crate::core::build::BuildAction::Restore, project),
             Preview(path) => self.open_preview(&path),
+            Documentation(path) => self.open_api_doc(&path),
             ManageReferences(path) => {
                 // The other .NET projects of the solution, ticked when referenced.
                 let Some(solution) = self.solution.clone() else { return };

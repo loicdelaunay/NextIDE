@@ -2,6 +2,7 @@
 //! code index, syntax highlighting and the language-server client.
 
 pub mod ai;
+pub mod apidoc;
 pub mod audit;
 pub mod bookmarks;
 pub mod buffer;

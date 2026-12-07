@@ -602,6 +602,11 @@ impl App {
         self.markdown.views.entry(path.to_path_buf()).or_insert_with(View::new)
     }
 
+    /// Shows a Markdown file as `layout` (a generated page opens as its preview).
+    pub(super) fn markdown_set_layout(&mut self, path: &Path, layout: Layout) {
+        self.md_view(path).layout = layout;
+    }
+
     /// The buttons at the right of a Markdown file's header: the three layouts and a menu.
     pub(super) fn markdown_header(&mut self, ui: &mut Ui, th: &Theme, path: &Path) {
         let c = th.c;

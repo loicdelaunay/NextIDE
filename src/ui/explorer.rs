@@ -47,6 +47,8 @@ pub enum ExplorerAction {
     ManageReferences(PathBuf),
     /// EF Core, user secrets, publish, Docker… of a project or file (`super::tech`).
     Tech(PathBuf, super::tech::TechAction),
+    /// The documentation page of a C# file (its types and public members).
+    Documentation(PathBuf),
 }
 
 /// The explorer's options, as in Rider (its ⋮ menu).
@@ -652,6 +654,9 @@ impl Explorer {
                         actions.extend(super::tech::file_menu(ui, th, &row.path).into_iter().map(|a| ExplorerAction::Tech(row.path.clone(), a)));
                         if Language::from_path(&row.path) == Language::Html && item(ui, icons::OPEN_IN_BROWSER, "Open preview in browser") {
                             actions.push(ExplorerAction::Preview(row.path.clone()));
+                        }
+                        if super::apidoc::documentable(&row.path) && item(ui, icons::LIBRARY_BOOKS, "Documentation") {
+                            actions.push(ExplorerAction::Documentation(row.path.clone()));
                         }
                         if item(ui, icons::LAUNCH, "Open with the default application") {
                             actions.push(ExplorerAction::OpenWith(row.path.clone(), false));

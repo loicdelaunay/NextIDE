@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod analysis;
+pub mod apidoc;
 pub mod app;
 pub mod assemblies;
 pub mod bookmarks;
