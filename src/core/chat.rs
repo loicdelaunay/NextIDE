@@ -31,6 +31,9 @@ pub struct Message {
     /// The model that answered.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// What a thinking model reasoned before answering (shown folded, never sent back).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
     /// Unix seconds.
     #[serde(default)]
     pub at: i64,
@@ -38,11 +41,11 @@ pub struct Message {
 
 impl Message {
     pub fn user(text: &str, prompt: String, context: Vec<String>) -> Self {
-        Self { role: Role::User, text: text.to_string(), context, prompt, error: None, model: String::new(), at: now() }
+        Self { role: Role::User, text: text.to_string(), context, prompt, error: None, model: String::new(), reasoning: String::new(), at: now() }
     }
 
     pub fn assistant(model: &str) -> Self {
-        Self { role: Role::Assistant, text: String::new(), context: vec![], prompt: String::new(), error: None, model: model.to_string(), at: now() }
+        Self { role: Role::Assistant, text: String::new(), context: vec![], prompt: String::new(), error: None, model: model.to_string(), reasoning: String::new(), at: now() }
     }
 }
 
@@ -271,12 +274,21 @@ pub fn fence_for(extension: &str) -> &'static str {
 
 // ------------------------------------------------------------------------ prompt
 
-/// What the assistant knows of the IDE and the open solution.
-pub fn system_prompt(solution: Option<&str>) -> String {
+/// What the assistant knows of the IDE and the open solution; `language` is the one answers
+/// are written in (empty: the language of the user's message).
+pub fn system_prompt(solution: Option<&str>, language: &str) -> String {
+    let answer = if language.trim().is_empty() {
+        "- Answer in the language of the user's last message.\n".to_string()
+    } else {
+        format!("- Always answer in {}, whatever the language of the question; keep code, identifiers and quoted text as they are.\n", language.trim())
+    };
     let mut prompt = String::from(
         "You are the AI assistant of NextIDE, an IDE for C#/.NET, Rust, Go, JavaScript, TypeScript and C/C++. \
-You are an expert programmer who helps the user with their code: explain, write, fix, test and document it.\n\
-- Answer in the language of the user's last message.\n\
+You are an expert programmer who helps the user with their code: explain, write, fix, test and document it.\n",
+    );
+    prompt.push_str(&answer);
+    prompt.push_str(
+        "\
 - Use Markdown. Put code in fenced code blocks that name their language (```csharp, ```rust...). \
 The user can insert a code block at the caret of the editor: when you change existing code, show the complete changed member or block, not a diff.\n\
 - Be concise and precise; do not repeat the question or the whole context. Say so when something is uncertain instead of inventing APIs.\n\
@@ -380,6 +392,13 @@ mod tests {
         assert!(prompt.ends_with("it returns 0 for (2, 2)"));
         assert_eq!(user_prompt("hello", None, &[]), "hello");
         assert!(truncate(&"x".repeat(50), 10).starts_with("xxxxxxxxxx\n… (truncated, 40 more"));
+    }
+
+    #[test]
+    fn the_answer_language_is_asked_in_the_instructions() {
+        assert!(system_prompt(None, "").contains("language of the user's last message"));
+        let french = system_prompt(Some("Calc.slnx"), "French");
+        assert!(french.contains("Always answer in French") && !french.contains("last message") && french.ends_with("Calc.slnx"));
     }
 
     #[test]

@@ -470,17 +470,19 @@ impl App {
     /// Asks for the answer to the last request, streamed into a new message.
     fn chat_request(&mut self, config: AiConfig) {
         let local = self.ai_provider() == Provider::Local;
-        let model = if local { "Local model".to_string() } else { config.model.clone() };
-        // The context chosen (tokens, about 3.5 characters each) holds the answer too.
-        let (budget, max_tokens) = match self.ai_context() {
-            0 if local => (14_000, 1024),
-            0 => (120_000, 4096),
+        let model = if local { "Local model".to_string() } else { config.chat_model().to_string() };
+        // The model's context window (tokens, about 3.5 characters each) holds the answer too;
+        // the longest answer as set for the model, else a quarter of the window.
+        let (context, output) = self.ai_model_tokens();
+        let (budget, max_tokens) = match context {
+            0 if local => (14_000, if output > 0 { output } else { 1024 }),
+            0 => (120_000, if output > 0 { output } else { 4096 }),
             tokens => {
-                let answer = (tokens / 4).clamp(256, 4096);
-                (((tokens - answer) as usize) * 7 / 2, answer)
+                let answer = if output > 0 { output.min(tokens / 2).max(256) } else { (tokens / 4).clamp(256, 4096) };
+                (((tokens.saturating_sub(answer)) as usize) * 7 / 2, answer)
             }
         };
-        let system = chat::system_prompt(self.chat_solution_summary().as_deref());
+        let system = chat::system_prompt(self.chat_solution_summary().as_deref(), &config.language);
         let turns = chat::build_messages(&system, &self.chat.conversation.messages, budget);
         self.chat.conversation.messages.push(Message::assistant(&model));
         self.chat.generation += 1;
@@ -490,21 +492,46 @@ impl App {
         self.chat.scroll_to_bottom = true;
         self.chat_save();
         self.spawn(move |tx, ctx| {
-            let mut pending = String::new();
-            let mut last = Instant::now();
-            let result = config.chat_stream(&turns, max_tokens, &|| cancel.is_cancelled(), &mut |text| {
-                pending.push_str(text);
-                if last.elapsed() >= Duration::from_millis(40) {
-                    let _ = tx.send(Msg::ChatDelta { generation, text: std::mem::take(&mut pending) });
-                    ctx.request_repaint();
-                    last = Instant::now();
+            let pending = std::cell::RefCell::new((String::new(), String::new(), Instant::now()));
+            // Sent every 40 ms at most: (answer, reasoning).
+            let flush = |force: bool| {
+                let mut pending = pending.borrow_mut();
+                if !force && pending.2.elapsed() < Duration::from_millis(40) {
+                    return;
                 }
-            });
-            if !pending.is_empty() {
-                let _ = tx.send(Msg::ChatDelta { generation, text: pending });
-            }
+                if !pending.1.is_empty() {
+                    let _ = tx.send(Msg::ChatReasoning { generation, text: std::mem::take(&mut pending.1) });
+                }
+                if !pending.0.is_empty() {
+                    let _ = tx.send(Msg::ChatDelta { generation, text: std::mem::take(&mut pending.0) });
+                }
+                ctx.request_repaint();
+                pending.2 = Instant::now();
+            };
+            let result = config.chat_stream(
+                &turns,
+                max_tokens,
+                &|| cancel.is_cancelled(),
+                &mut |text| {
+                    pending.borrow_mut().0.push_str(text);
+                    flush(false);
+                },
+                &mut |text| {
+                    pending.borrow_mut().1.push_str(text);
+                    flush(false);
+                },
+            );
+            flush(true);
             let _ = tx.send(Msg::ChatDone { generation, error: result.err() });
         });
+    }
+
+    pub(super) fn on_chat_reasoning(&mut self, generation: u64, text: String) {
+        if self.chat.streaming.as_ref().is_some_and(|s| s.generation == generation) {
+            if let Some(last) = self.chat.conversation.messages.last_mut().filter(|m| m.role == Role::Assistant) {
+                last.reasoning.push_str(&text);
+            }
+        }
     }
 
     pub(super) fn on_chat_delta(&mut self, generation: u64, text: String) {
@@ -781,7 +808,7 @@ impl App {
                                 // NextIDE's own answers (/help) are interface text; the model's are not.
                                 let text = if message.model == "NextIDE" { tr(&message.text) } else { message.text.as_str() };
                                 let blocks = self.chat_blocks(index, text, last && streaming);
-                                assistant_message(ui, th, message, &blocks, width, last, last && streaming, actions);
+                                assistant_message(ui, th, message, index, &blocks, width, last, last && streaming, actions);
                             }
                         }
                     });
@@ -1101,14 +1128,22 @@ impl App {
                 }
             }
         });
+        // Thinking, as the provider allows it: an effort, on / off, or nothing to choose.
+        let style = self.ai_thinking_style();
+        let levels = style.levels();
+        if levels.is_empty() {
+            return;
+        }
         let thinking = Thinking::from_id(&self.db.setting_or(keys::AI_THINKING, "default"));
-        let text = if thinking == Thinking::Default { "Thinking".to_string() } else { trf("Thinking: {0}", &[tr(thinking.label())]) };
+        let label = super::ai::thinking_label(style, thinking);
+        let text = if thinking == Thinking::Default { "Thinking".to_string() } else { trf("Thinking: {0}", &[tr(label)]) };
         let response = widgets::chip(ui, th, Some(icons::LIGHTBULB), &text, thinking != Thinking::Default).on_hover_text(tr("How much a reasoning model thinks before answering"));
         egui::Popup::menu(&response).width(220.0).show(|ui| {
             widgets::section(ui, th, "Thinking");
-            for level in Thinking::ALL {
-                if widgets::menu_item(ui, th, if level == thinking { icons::CHECK } else { icons::LIGHTBULB }, level.label(), "", true) {
-                    actions.push(Action::SetThinking(level));
+            for level in levels {
+                let current = level == &thinking || (level == &Thinking::High && style != crate::core::ai::ThinkingStyle::Effort && matches!(thinking, Thinking::Low | Thinking::Medium));
+                if widgets::menu_item(ui, th, if current { icons::CHECK } else { icons::LIGHTBULB }, super::ai::thinking_label(style, *level), "", true) {
+                    actions.push(Action::SetThinking(*level));
                 }
             }
         });
@@ -1126,7 +1161,7 @@ impl App {
             widgets::chip(ui, th, Some(icons::MEMORY), "Local model", false).on_hover_text(tr("The local model of Settings › AI"));
             return;
         }
-        let response = model_pill(ui, th, &config.model).on_hover_text(tr("Model"));
+        let response = model_pill(ui, th, config.chat_model()).on_hover_text(tr("Model"));
         if response.clicked() && self.ai.models.is_none() && !self.ai.models_busy {
             actions.push(Action::RefreshModels);
         }
@@ -1255,7 +1290,7 @@ fn user_message(ui: &mut Ui, th: &Theme, message: &Message, index: usize, width:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn assistant_message(ui: &mut Ui, th: &Theme, message: &Message, blocks: &[Block], width: f32, last: bool, streaming: bool, actions: &mut Vec<Action>) {
+fn assistant_message(ui: &mut Ui, th: &Theme, message: &Message, index: usize, blocks: &[Block], width: f32, last: bool, streaming: bool, actions: &mut Vec<Action>) {
     let c = th.c;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1268,11 +1303,27 @@ fn assistant_message(ui: &mut Ui, th: &Theme, message: &Message, blocks: &[Block
         }
     });
     ui.add_space(6.0);
+    // What a thinking model reasoned: folded once the answer comes, open while it thinks.
+    if !message.reasoning.trim().is_empty() {
+        let thinking_now = streaming && message.text.is_empty();
+        let words = message.reasoning.split_whitespace().count();
+        let title = if thinking_now { tr("Thinking…").to_string() } else { trf("Reasoning ({0} words)", &[&words.to_string()]) };
+        egui::CollapsingHeader::new(egui::RichText::new(title).font(widgets::small()).color(c.on_surface_variant)).id_salt(("chat-reasoning", index, message.at)).default_open(false).open(thinking_now.then_some(true)).show(ui, |ui| {
+            egui::Frame::NONE.fill(c.surface_container_low).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.set_width(width - 40.0);
+                // The end of a long reasoning while it streams.
+                let text = if thinking_now && message.reasoning.len() > 4000 { &message.reasoning[message.reasoning.char_indices().map(|(i, _)| i).find(|i| *i >= message.reasoning.len() - 4000).unwrap_or(0)..] } else { message.reasoning.as_str() };
+                ui.add(egui::Label::new(egui::RichText::new(text.trim()).font(widgets::small()).color(c.on_surface_variant)).wrap());
+            });
+        });
+        ui.add_space(4.0);
+    }
     if streaming && message.text.is_empty() {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(14.0).color(c.primary));
             widgets::text(ui, "Thinking…", widgets::small(), c.on_surface_variant);
         });
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
         return;
     }
     markdown(ui, th, blocks, width, actions);

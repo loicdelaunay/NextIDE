@@ -98,7 +98,112 @@ pub struct AiConfig {
     pub max_tokens: u32,
     /// How much the model reasons before answering (the chat), as VS Code lets choose it.
     pub thinking: Thinking,
+    /// How the provider turns reasoning on and off, and the model that reasons when it is a
+    /// separate one (DeepSeek: deepseek-reasoner beside deepseek-chat).
+    pub thinking_style: ThinkingStyle,
+    pub thinking_model: String,
+    /// The language answers are written in ("French"); empty: the language of the request.
+    pub language: String,
 }
+
+/// How a provider switches a model's reasoning on and off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThinkingStyle {
+    /// `reasoning_effort` low / medium / high (OpenAI's reasoning models, many compatible servers).
+    #[default]
+    Effort,
+    /// One model reasons, another does not: thinking chooses the model (DeepSeek).
+    Models,
+    /// `chat_template_kwargs.enable_thinking` (Qwen3 and other hybrid models on vLLM, SGLang,
+    /// llama.cpp, LM Studio).
+    Switch,
+    /// The model does not reason, or decides alone.
+    None,
+}
+
+impl ThinkingStyle {
+    pub const ALL: [ThinkingStyle; 4] = [ThinkingStyle::Effort, ThinkingStyle::Models, ThinkingStyle::Switch, ThinkingStyle::None];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ThinkingStyle::Effort => "effort",
+            ThinkingStyle::Models => "models",
+            ThinkingStyle::Switch => "switch",
+            ThinkingStyle::None => "none",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|s| s.id() == id).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThinkingStyle::Effort => "Reasoning effort",
+            ThinkingStyle::Models => "Separate model",
+            ThinkingStyle::Switch => "enable_thinking",
+            ThinkingStyle::None => "None",
+        }
+    }
+
+    /// The thinking levels that mean something with this style: low to high for an effort, on
+    /// and off for a switch or a second model (On is stored as `High`), none otherwise.
+    pub fn levels(self) -> &'static [Thinking] {
+        match self {
+            ThinkingStyle::Effort => &Thinking::ALL,
+            ThinkingStyle::Models | ThinkingStyle::Switch => &[Thinking::Default, Thinking::Off, Thinking::High],
+            ThinkingStyle::None => &[],
+        }
+    }
+}
+
+/// What NextIDE knows of a model: the tokens of its context window and of an answer at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub id: &'static str,
+    pub context: u32,
+    pub max_output: u32,
+    /// It reasons before answering.
+    pub thinks: bool,
+}
+
+/// A provider set up in one click: its address, its models and how it reasons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preset {
+    pub base_url: &'static str,
+    /// The model without reasoning, and the one with (empty when the same).
+    pub model: &'static str,
+    pub thinking_model: &'static str,
+    pub style: ThinkingStyle,
+    pub models: &'static [ModelInfo],
+    /// Where to get an API key.
+    pub keys_page: &'static str,
+}
+
+/// DeepSeek: deepseek-chat answers at once, deepseek-reasoner thinks first (the same model in
+/// its two modes); 128K tokens of context, answers up to 8K and 64K tokens (thinking included).
+pub const DEEPSEEK: Preset = Preset {
+    base_url: "https://api.deepseek.com",
+    model: "deepseek-chat",
+    thinking_model: "deepseek-reasoner",
+    style: ThinkingStyle::Models,
+    models: &[
+        ModelInfo { id: "deepseek-chat", context: 131_072, max_output: 8_192, thinks: false },
+        ModelInfo { id: "deepseek-reasoner", context: 131_072, max_output: 65_536, thinks: true },
+    ],
+    keys_page: "https://platform.deepseek.com/api_keys",
+};
+
+/// The limits of a known model (its id as the provider names it).
+pub fn known_model(id: &str) -> Option<ModelInfo> {
+    DEEPSEEK.models.iter().find(|m| m.id.eq_ignore_ascii_case(id.trim())).copied()
+}
+
+/// The languages answers can be asked in, named in English (as the model is told; the
+/// interface translates the names).
+pub const LANGUAGES: [&str; 16] = [
+    "English", "French", "Spanish", "German", "Italian", "Portuguese", "Dutch", "Polish", "Russian", "Ukrainian", "Turkish", "Arabic", "Hindi", "Chinese", "Japanese", "Korean",
+];
 
 /// The reasoning effort asked of the model: its default, none, or low to high
 /// (`reasoning_effort`; `enable_thinking` for the local model's chat template).
@@ -139,8 +244,9 @@ impl Thinking {
         }
     }
 
-    /// Fields added to a chat request (none for the model's default).
-    fn request_fields(self, local: bool) -> Vec<(&'static str, Value)> {
+    /// Fields added to a chat request (none for the model's default). The local model gets
+    /// both the effort and the switch of its chat template.
+    fn request_fields(self, style: ThinkingStyle, local: bool) -> Vec<(&'static str, Value)> {
         let effort = match self {
             Thinking::Default => return Vec::new(),
             Thinking::Off => "minimal",
@@ -148,11 +254,13 @@ impl Thinking {
             Thinking::Medium => "medium",
             Thinking::High => "high",
         };
-        let mut fields = vec![("reasoning_effort", json!(effort))];
-        if local {
-            fields.push(("chat_template_kwargs", json!({ "enable_thinking": self != Thinking::Off })));
+        let switch = ("chat_template_kwargs", json!({ "enable_thinking": self != Thinking::Off }));
+        match style {
+            _ if local => vec![("reasoning_effort", json!(effort)), switch],
+            ThinkingStyle::Effort => vec![("reasoning_effort", json!(effort))],
+            ThinkingStyle::Switch => vec![switch],
+            ThinkingStyle::Models | ThinkingStyle::None => Vec::new(),
         }
-        fields
     }
 }
 
@@ -165,6 +273,19 @@ pub fn context_label(tokens: u32) -> String {
 }
 
 impl AiConfig {
+    /// The model a chat request goes to: the reasoning one when thinking is on and the provider
+    /// has a separate model for it.
+    pub fn chat_model(&self) -> &str {
+        let thinking = matches!(self.thinking, Thinking::Low | Thinking::Medium | Thinking::High);
+        if self.thinking_style == ThinkingStyle::Models && thinking && !self.thinking_model.trim().is_empty() { self.thinking_model.trim() } else { &self.model }
+    }
+
+    /// The instruction that makes the model answer in the chosen language ("" for none).
+    pub fn language_instruction(&self) -> String {
+        let language = self.language.trim();
+        if language.is_empty() { String::new() } else { format!("Always write your answer (the text meant for the user) in {language}, whatever the language of the request; keep code, identifiers and quoted text as they are.") }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}/{}", self.base_url.trim_end_matches('/'), path.trim_start_matches('/'))
     }
@@ -261,10 +382,11 @@ impl AiConfig {
     /// A short explanation of `symbol` for the hover card, from the code around it.
     pub fn explain(&self, symbol: &str, language: &str, context: &str, known: &str) -> Res<String> {
         let known = if known.trim().is_empty() { String::new() } else { format!("\n\nWhat the IDE already knows about it:\n{known}") };
+        let system = format!("{EXPLAIN_INSTRUCTIONS} {}", self.language_instruction());
         let body = json!({
             "model": self.model,
             "messages": [
-                { "role": "system", "content": EXPLAIN_INSTRUCTIONS },
+                { "role": "system", "content": system.trim_end() },
                 { "role": "user", "content": format!("Language: {language}\nExplain `{symbol}` as used here:\n\n{context}{known}") },
             ],
             "max_tokens": 350,
@@ -289,22 +411,24 @@ pub struct ChatTurn {
 
 impl AiConfig {
     /// A chat answer streamed piece by piece (server-sent events); a provider that does not
-    /// stream answers at once. `stop()` ends the reading early.
-    pub fn chat_stream(&self, messages: &[ChatTurn], max_tokens: u32, stop: &dyn Fn() -> bool, on_text: &mut dyn FnMut(&str)) -> Res<()> {
-        let thinking = self.thinking.request_fields(self.is_local());
-        match self.chat_stream_with(messages, max_tokens, &thinking, stop, on_text) {
+    /// stream answers at once. The reasoning of a thinking model (`reasoning_content`, or
+    /// `reasoning`) goes to `on_reasoning`. `stop()` ends the reading early.
+    pub fn chat_stream(&self, messages: &[ChatTurn], max_tokens: u32, stop: &dyn Fn() -> bool, on_text: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str)) -> Res<()> {
+        let thinking = self.thinking.request_fields(self.thinking_style, self.is_local());
+        match self.chat_stream_with(messages, max_tokens, &thinking, stop, on_text, on_reasoning) {
             // A provider that does not know the thinking fields: asked again without them.
             Err(error) if !thinking.is_empty() && error.starts_with("HTTP 4") && (error.contains("reasoning") || error.contains("chat_template") || error.contains("nsupported") || error.contains("nrecognized")) => {
-                self.chat_stream_with(messages, max_tokens, &[], stop, on_text)
+                self.chat_stream_with(messages, max_tokens, &[], stop, on_text, on_reasoning)
             }
             other => other,
         }
     }
 
-    fn chat_stream_with(&self, messages: &[ChatTurn], max_tokens: u32, extra: &[(&'static str, Value)], stop: &dyn Fn() -> bool, on_text: &mut dyn FnMut(&str)) -> Res<()> {
+    fn chat_stream_with(&self, messages: &[ChatTurn], max_tokens: u32, extra: &[(&'static str, Value)], stop: &dyn Fn() -> bool, on_text: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str)) -> Res<()> {
         use std::io::{BufRead, Read};
+        let reasoning_model = self.chat_model() != self.model;
         let mut body = json!({
-            "model": self.model,
+            "model": self.chat_model(),
             "messages": messages.iter().map(|m| json!({ "role": m.role, "content": m.content })).collect::<Vec<_>>(),
             "max_tokens": max_tokens,
             "temperature": 0.2,
@@ -314,7 +438,7 @@ impl AiConfig {
             body[*key] = value.clone();
         }
         // Reasoning models refuse a temperature (and take max_completion_tokens).
-        if !extra.is_empty() && !self.is_local() {
+        if (!extra.is_empty() || reasoning_model) && !self.is_local() {
             if let Some(object) = body.as_object_mut() {
                 object.remove("temperature");
             }
@@ -337,6 +461,9 @@ impl AiConfig {
                 let message = value.get("error").and_then(|e| e.get("message").and_then(Value::as_str).or(e.as_str())).map(str::to_string).unwrap_or_else(|| text.chars().take(300).collect());
                 return Err(format!("HTTP {status}: {message}"));
             }
+            if let Some(reasoning) = value.pointer("/choices/0/message/reasoning_content").or_else(|| value.pointer("/choices/0/message/reasoning")).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                on_reasoning(reasoning);
+            }
             on_text(value.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or(""));
             return Ok(());
         }
@@ -354,6 +481,9 @@ impl AiConfig {
             if let Some(error) = value.get("error") {
                 return Err(error.get("message").and_then(Value::as_str).unwrap_or("The provider reported an error.").to_string());
             }
+            if let Some(text) = value.pointer("/choices/0/delta/reasoning_content").or_else(|| value.pointer("/choices/0/delta/reasoning")).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                on_reasoning(text);
+            }
             if let Some(text) = value.pointer("/choices/0/delta/content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
                 on_text(text);
             }
@@ -363,10 +493,11 @@ impl AiConfig {
 
     /// One chat request: instructions and a message, the whole answer back.
     pub fn chat(&self, system: &str, user: &str, max_tokens: u32, timeout: Duration) -> Res<String> {
+        let system = format!("{system}\n{}", self.language_instruction());
         let body = json!({
             "model": self.model,
             "messages": [
-                { "role": "system", "content": system },
+                { "role": "system", "content": system.trim_end() },
                 { "role": "user", "content": user },
             ],
             "max_tokens": max_tokens,
@@ -768,7 +899,7 @@ impl LocalServer {
         let child = command.spawn().map_err(|e| format!("Could not start llama-server: {e}"))?;
         let mut server = Self { child, port };
 
-        let config = AiConfig { base_url: server.base_url(), api_key: String::new(), model: String::new(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 1, thinking: Thinking::Default };
+        let config = AiConfig { base_url: server.base_url(), api_key: String::new(), model: String::new(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 1, thinking: Thinking::Default, thinking_style: ThinkingStyle::Switch, thinking_model: String::new(), language: String::new() };
         let health = format!("http://127.0.0.1:{port}/health");
         let agent = config.agent(Duration::from_secs(2))?;
         let started = std::time::Instant::now();
@@ -812,10 +943,10 @@ pub(crate) mod tests {
 
     #[test]
     fn thinking_and_context_options() {
-        assert!(Thinking::Default.request_fields(false).is_empty());
-        let fields = Thinking::High.request_fields(false);
+        assert!(Thinking::Default.request_fields(ThinkingStyle::Effort, false).is_empty());
+        let fields = Thinking::High.request_fields(ThinkingStyle::Effort, false);
         assert_eq!(fields, vec![("reasoning_effort", json!("high"))]);
-        let local = Thinking::Off.request_fields(true);
+        let local = Thinking::Off.request_fields(ThinkingStyle::Effort, true);
         assert_eq!(local[1], ("chat_template_kwargs", json!({ "enable_thinking": false })));
         assert_eq!(Thinking::from_id(Thinking::Medium.id()), Thinking::Medium);
         assert_eq!((context_label(0).as_str(), context_label(131072).as_str()), ("Auto", "128K"));
@@ -849,6 +980,9 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("stream"):
                 if user == "fail": self.reply(500, {"error": {"message": "model overloaded"}}); return
                 self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                if body["model"] == "coder-reasoner":
+                    for piece in ["Let me ", "think."]:
+                        self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"reasoning_content": piece, "content": None}}]}) + "\n\n").encode()); self.wfile.flush()
                 for piece in ["Hel", "lo ", "world"]:
                     self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode()); self.wfile.flush()
                 self.wfile.write(b"data: [DONE]\n\n"); return
@@ -860,6 +994,28 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     fn python() -> bool {
         Command::new("python3").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    }
+
+    #[test]
+    fn thinking_styles_choose_fields_and_models() {
+        let fields = |thinking: Thinking, style: ThinkingStyle, local: bool| thinking.request_fields(style, local).into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>();
+        assert_eq!(fields(Thinking::High, ThinkingStyle::Effort, false), ["reasoning_effort=\"high\""]);
+        assert_eq!(fields(Thinking::Off, ThinkingStyle::Switch, false), ["chat_template_kwargs={\"enable_thinking\":false}"]);
+        assert!(fields(Thinking::High, ThinkingStyle::Models, false).is_empty());
+        assert!(fields(Thinking::Default, ThinkingStyle::Effort, false).is_empty());
+        assert_eq!(fields(Thinking::Low, ThinkingStyle::None, true).len(), 2, "the local model gets both");
+        let mut config = AiConfig { base_url: DEEPSEEK.base_url.into(), api_key: String::new(), model: DEEPSEEK.model.into(), mode: ApiMode::Chat, fim: FimTemplate::Qwen, max_tokens: 64, thinking: Thinking::Default, thinking_style: DEEPSEEK.style, thinking_model: DEEPSEEK.thinking_model.into(), language: String::new() };
+        assert_eq!(config.chat_model(), "deepseek-chat");
+        config.thinking = Thinking::High;
+        assert_eq!(config.chat_model(), "deepseek-reasoner");
+        config.thinking_style = ThinkingStyle::Effort;
+        assert_eq!(config.chat_model(), "deepseek-chat", "one model with an effort");
+        assert_eq!(known_model("deepseek-reasoner").map(|m| (m.context, m.max_output, m.thinks)), Some((131_072, 65_536, true)));
+        assert_eq!(known_model("gpt-unknown"), None);
+        assert_eq!(ThinkingStyle::Models.levels(), &[Thinking::Default, Thinking::Off, Thinking::High]);
+        assert!(config.language_instruction().is_empty());
+        config.language = "French".into();
+        assert!(config.language_instruction().contains("in French"));
     }
 
     #[test]
@@ -931,7 +1087,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut child = Command::new("python3").arg(&script).arg(port.to_string()).spawn().unwrap();
         let base = format!("http://127.0.0.1:{port}/v1/");
-        let mut config = AiConfig { base_url: base, api_key: "sk-test".into(), model: "coder-mini".into(), mode: ApiMode::Chat, fim: FimTemplate::Qwen, max_tokens: 64, thinking: Thinking::Default };
+        let mut config = AiConfig { base_url: base, api_key: "sk-test".into(), model: "coder-mini".into(), mode: ApiMode::Chat, fim: FimTemplate::Qwen, max_tokens: 64, thinking: Thinking::Default, thinking_style: ThinkingStyle::Effort, thinking_model: String::new(), language: String::new() };
         let started = std::time::Instant::now();
         let models = loop {
             match config.list_models() {
@@ -950,10 +1106,21 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         // The chat streams its answer piece by piece; errors keep the provider's message.
         let turns = [ChatTurn { role: "system", content: "Be brief.".into() }, ChatTurn { role: "user", content: "hi".into() }];
         let mut pieces = Vec::new();
-        config.chat_stream(&turns, 64, &|| false, &mut |t| pieces.push(t.to_string())).unwrap();
+        config.chat_stream(&turns, 64, &|| false, &mut |t| pieces.push(t.to_string()), &mut |_| {}).unwrap();
         assert_eq!(pieces, ["Hel", "lo ", "world"]);
         let failing = [ChatTurn { role: "user", content: "fail".into() }];
-        assert_eq!(config.chat_stream(&failing, 64, &|| false, &mut |_| {}).unwrap_err(), "HTTP 500: model overloaded");
+        assert_eq!(config.chat_stream(&failing, 64, &|| false, &mut |_| {}, &mut |_| {}).unwrap_err(), "HTTP 500: model overloaded");
+        // A separate reasoning model (DeepSeek): thinking on asks it, its reasoning streams apart.
+        config.thinking_style = ThinkingStyle::Models;
+        config.thinking_model = "coder-reasoner".into();
+        config.thinking = Thinking::High;
+        let (mut text, mut reasoning) = (String::new(), String::new());
+        config.chat_stream(&turns, 64, &|| false, &mut |t| text.push_str(t), &mut |t| reasoning.push_str(t)).unwrap();
+        assert_eq!((text.as_str(), reasoning.as_str()), ("Hello world", "Let me think."));
+        config.thinking = Thinking::Off;
+        let mut text = String::new();
+        config.chat_stream(&turns, 64, &|| false, &mut |t| text.push_str(t), &mut |_| {}).unwrap();
+        assert_eq!(text, "Hello world");
 
         config.api_key = "wrong".into();
         assert_eq!(config.list_models().unwrap_err(), "HTTP 401: Incorrect API key provided");
@@ -977,7 +1144,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let model = dir.file("model.gguf", "weights");
         let mut local = LocalServer::start(&server, &model, &dir.0.join("server.log"), Duration::from_secs(15), false, 0).unwrap();
         assert!(local.is_running());
-        let config = AiConfig { base_url: local.base_url(), api_key: String::new(), model: "local".into(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 32, thinking: Thinking::Default };
+        let config = AiConfig { base_url: local.base_url(), api_key: String::new(), model: "local".into(), mode: ApiMode::Completions, fim: FimTemplate::Qwen, max_tokens: 32, thinking: Thinking::Default, thinking_style: ThinkingStyle::Switch, thinking_model: String::new(), language: String::new() };
         let request = InlineRequest { file_name: "A.cs".into(), language: "C#".into(), prefix: "var total = ".into(), suffix: String::new() };
         assert_eq!(config.inline_completion(&request).unwrap(), "Calculator.Add(1, 2);");
         let port = local.port;

@@ -104,6 +104,8 @@ pub enum Msg {
     SecurityReview { findings: Result<Vec<crate::core::codescan::CodeFinding>, String>, done: usize, total: usize, last: bool },
     /// A piece of the answer being streamed in the AI chat, then its end.
     ChatDelta { generation: u64, text: String },
+    /// Reasoning of a thinking model, streamed before (or with) its answer.
+    ChatReasoning { generation: u64, text: String },
     ChatDone { generation: u64, error: Option<String> },
     /// Code Vision hints of a file, for a version of its buffer.
     CodeVision { path: PathBuf, version: u64, lenses: Vec<crate::core::codevision::Lens> },
@@ -2971,6 +2973,7 @@ impl App {
                 Msg::SecurityChecked(result) => self.on_security_checked(result),
                 Msg::SecurityReview { findings, done, total, last } => self.on_security_review(findings, done, total, last),
                 Msg::ChatDelta { generation, text } => self.on_chat_delta(generation, text),
+                Msg::ChatReasoning { generation, text } => self.on_chat_reasoning(generation, text),
                 Msg::ChatDone { generation, error } => self.on_chat_done(generation, error),
                 Msg::CodeVision { path, version, lenses } => self.on_code_vision(path, version, lenses),
                 Msg::LocalAiStarted(result) => self.handle_local_started(result),

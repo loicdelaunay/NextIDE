@@ -459,6 +459,14 @@ pub mod keys {
     /// Context size of the chat (tokens, 0 automatic) and the model's thinking level.
     pub const AI_CONTEXT: &str = "ai.context";
     pub const AI_THINKING: &str = "ai.thinking";
+    /// How the OpenAI-compatible provider turns reasoning on (`ai::ThinkingStyle` id), and the
+    /// model that reasons when it is a separate one.
+    pub const AI_THINKING_STYLE: &str = "ai.thinkingStyle";
+    pub const AI_THINKING_MODEL: &str = "ai.thinkingModel";
+    /// The context window and longest answer of each model, in tokens: JSON `{ "model": [context, answer] }`.
+    pub const AI_MODEL_TOKENS: &str = "ai.modelTokens";
+    /// The language AI answers are written in: "ide" (the interface's), "message", or a language name.
+    pub const AI_LANGUAGE: &str = "ai.language";
     pub const AI_FIM: &str = "ai.fim";
     pub const AI_INLINE: &str = "ai.inline";
     pub const AI_RANK: &str = "ai.rank";
