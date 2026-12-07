@@ -1119,6 +1119,7 @@ impl App {
             if let Some(index) = picked {
                 self.db.set_setting(keys::OPEN_SOLUTION_IN, options[index].0);
             }
+            self.system_settings(ui, th);
 
             ui.add_space(4.0);
             let database_size = std::fs::metadata(self.db.path()).map(|m| m.len()).unwrap_or(0);

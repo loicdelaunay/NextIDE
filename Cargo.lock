@@ -2336,6 +2336,7 @@ dependencies = [
  "portable-pty",
  "postgres",
  "pulldown-cmark",
+ "raw-window-handle",
  "regex",
  "rfd",
  "ropey",

@@ -1409,4 +1409,18 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("the answer was not the expected JSON", "la réponse n'était pas le JSON attendu"),
     ("API documentation: {0} types, {1} public members. Read-only, generated from the source.", "Documentation de l'API : {0} types, {1} membres publics. En lecture seule, générée à partir du source."),
     ("Could not read {0}: {1}", "Impossible de lire {0} : {1}"),
+    // Background, start at login, "Open with".
+    ("Open NextIDE", "Ouvrir NextIDE"),
+    ("Quit NextIDE", "Quitter NextIDE"),
+    ("SYSTEM", "SYSTÈME"),
+    ("Keep running in the background", "Continuer en arrière-plan"),
+    ("Closing the window keeps NextIDE in the notification area, solution and servers loaded: opening it again, or a file with it, is instant. Quit from the icon's menu or File > Exit.", "Fermer la fenêtre garde NextIDE dans la zone de notification, solution et serveurs chargés : le rouvrir, ou ouvrir un fichier avec, est instantané. Pour quitter : menu de l'icône ou Fichier > Quitter."),
+    ("Windows only for now: elsewhere, closing the window quits NextIDE.", "Windows uniquement pour le moment : ailleurs, fermer la fenêtre quitte NextIDE."),
+    ("Start with the system", "Lancer au démarrage du système"),
+    ("NextIDE starts when you log in, hidden in the background (where supported), so that it opens at once.", "NextIDE démarre à l'ouverture de session, masqué en arrière-plan (là où c'est possible), pour s'ouvrir aussitôt."),
+    ("Show in \"Open with\"", "Proposer dans « Ouvrir avec »"),
+    ("NextIDE in Windows' \"Open with\" for every file type it supports (.cs, .sln, .csproj, .md, .json…); the default application of each type is left as it is.", "NextIDE dans le menu « Ouvrir avec » de Windows pour chaque type de fichier qu'il prend en charge (.cs, .sln, .csproj, .md, .json…) ; l'application par défaut de chaque type ne change pas."),
+    ("A desktop entry offers NextIDE in \"Open with\" for the file types it supports.", "Une entrée de bureau propose NextIDE dans « Ouvrir avec » pour les types de fichiers qu'il prend en charge."),
+    ("NextIDE is offered in \"Open with\".", "NextIDE est proposé dans « Ouvrir avec »."),
+    ("NextIDE is no longer offered in \"Open with\".", "NextIDE n'est plus proposé dans « Ouvrir avec »."),
 ];

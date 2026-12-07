@@ -467,6 +467,10 @@ pub mod keys {
     pub const AI_MODEL_TOKENS: &str = "ai.modelTokens";
     /// The language AI answers are written in: "ide" (the interface's), "message", or a language name.
     pub const AI_LANGUAGE: &str = "ai.language";
+    /// Closing the window keeps NextIDE running in the background (Windows notification area).
+    pub const SYSTEM_BACKGROUND: &str = "system.background";
+    /// NextIDE offered in the system's "Open with" for the files it supports.
+    pub const SYSTEM_OPEN_WITH: &str = "system.openWith";
     pub const AI_FIM: &str = "ai.fim";
     pub const AI_INLINE: &str = "ai.inline";
     pub const AI_RANK: &str = "ai.rank";

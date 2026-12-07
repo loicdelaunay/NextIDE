@@ -88,7 +88,11 @@ impl eframe::App for App {
         // Ctrl+Q is a shortcut of the editor (quick documentation in Rider), never "quit".
         if ui.input(|i| i.viewport().close_requested() && i.modifiers.command && i.key_down(egui::Key::Q)) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else {
+            // The close button hides the window: NextIDE waits in the background (Windows).
+            self.close_to_background(ui.ctx());
         }
+        self.track_window(frame);
         super::keymap::strip_modifier_keys(ui.ctx());
         // A bug in one frame must not close the IDE and lose the user's work: the panic is
         // written to logs/crash.log, the popups that may have caused it are closed, and the
@@ -760,7 +764,7 @@ impl App {
                 self.close_solution();
                 self.db.set_setting(keys::LAST_SOLUTION, "");
             }
-            Some("exit") => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            Some("exit") => self.quit(),
             Some("sdk") => self.open_settings(SettingsTab::Sdk),
             Some("plugins") => self.open_settings(SettingsTab::Plugins),
             Some("ai") => self.open_settings(SettingsTab::Ai),
@@ -2214,7 +2218,7 @@ impl App {
         let Some(path) = self.startup.screenshot.clone() else { return };
         ui.ctx().request_repaint_after_secs(0.1);
         if self.screenshot_done.load(std::sync::atomic::Ordering::Relaxed) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            self.quit();
             return;
         }
         if now - started >= self.startup.wait.max(0.6) && !self.screenshot_requested {

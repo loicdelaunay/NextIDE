@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod apidoc;
 pub mod app;
 pub mod assemblies;
+pub mod background;
 pub mod bookmarks;
 pub mod chat;
 pub mod coverage;

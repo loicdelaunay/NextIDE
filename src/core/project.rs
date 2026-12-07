@@ -202,6 +202,12 @@ impl TargetFramework {
     }
 }
 
+/// Whether a path given to NextIDE opens as the solution (a solution, a project, a manifest
+/// such as Cargo.toml) rather than as a file in a tab.
+pub fn opens_as_solution(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "sln" | "slnx") || is_project_file(path) || manifest_toolchain(path).is_some()
+}
+
 pub fn is_project_file(path: &Path) -> bool {
     matches!(extension(path).as_str(), "csproj" | "fsproj" | "vbproj")
 }

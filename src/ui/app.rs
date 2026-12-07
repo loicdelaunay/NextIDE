@@ -104,6 +104,10 @@ pub enum Msg {
     SecurityReview { findings: Result<Vec<crate::core::codescan::CodeFinding>, String>, done: usize, total: usize, last: bool },
     /// A piece of the answer being streamed in the AI chat, then its end.
     ChatDelta { generation: u64, text: String },
+    /// Another launch handed its request over (show the window, open what it asked).
+    Instance(crate::core::instance::Request),
+    /// The notification-area icon's Quit.
+    Quit,
     /// Reasoning of a thinking model, streamed before (or with) its answer.
     ChatReasoning { generation: u64, text: String },
     ChatDone { generation: u64, error: Option<String> },
@@ -360,6 +364,24 @@ pub struct Startup {
     pub dump_untranslated: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub wait: f64,
+    /// Started at login: hidden, waiting in the background (`--background`).
+    pub background: bool,
+    /// A window of its own, not handed to the running NextIDE (`--new-window`).
+    pub new_window: bool,
+}
+
+impl Startup {
+    /// Scenario options (screenshots, automated runs): such a run never hands over to another
+    /// NextIDE.
+    pub fn automated(&self) -> bool {
+        self.screenshot.is_some() || self.dump_untranslated.is_some() || self.dialog.is_some() || self.quick.is_some() || self.search.is_some() || self.type_text.is_some() || self.chat.is_some() || self.terminal_run.is_some() || self.build || self.tests || self.review || self.debug || self.hover
+    }
+
+    /// What this launch asks of a running NextIDE.
+    pub fn request(&self) -> crate::core::instance::Request {
+        let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
+        crate::core::instance::Request { open: self.open.as_ref().map(absolute), files: self.files.iter().map(absolute).collect(), goto: self.goto }
+    }
 }
 
 pub struct App {
@@ -517,6 +539,10 @@ pub struct App {
     pub(super) terminal: super::terminal::TerminalView,
     /// Images decoded, zoom and players of the media previews.
     pub(super) media: super::mediaview::MediaCache,
+    /// Running in the background, and the requests of the next launches.
+    pub(super) background: super::background::Background,
+    /// Whether NextIDE starts at login, as the system says (read when Settings shows it).
+    pub(super) autostart: Option<bool>,
     /// The previews of Markdown files.
     pub(super) markdown: super::markdown_view::MarkdownState,
     /// A solution to open on the next frame (chosen in a dialog).
@@ -680,6 +706,8 @@ impl App {
             git: Default::default(),
             terminal: Default::default(),
             media: Default::default(),
+            background: Default::default(),
+            autostart: None,
             markdown: Default::default(),
             pending_open: None,
             analysis: Default::default(),
@@ -712,6 +740,9 @@ impl App {
         if let (Some((line, column)), Some(doc)) = (startup.goto, app.docs.get_mut(app.active)) {
             doc.goto(line, column, 0);
         }
+        app.start_background();
+        app.background.hidden.store(startup.background && super::background::supported(), std::sync::atomic::Ordering::Relaxed);
+        app.sync_open_with();
         Ok(app)
     }
 
@@ -905,7 +936,7 @@ impl App {
 
     /// Starts another NextIDE process on the solution (same workspace and database).
     pub(super) fn open_in_new_window(&mut self, path: &Path) {
-        let result = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--open").arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
+        let result = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--new-window").arg("--open").arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
         match result {
             Ok(_) => self.toast(trf("Opening {0} in a new window…", &[path.file_name().and_then(|n| n.to_str()).unwrap_or(tr("the solution"))]), Some(Severity::Info)),
             Err(error) => self.error(trf("Could not start a new window: {0}", &[&error.to_string()])),
@@ -2699,7 +2730,7 @@ impl App {
         self.save_session();
         let Ok(executable) = std::env::current_exe() else { return };
         match update::restart(&executable, &[]) {
-            Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ok(()) => self.quit(),
             Err(error) => self.error(error),
         }
     }
@@ -2986,6 +3017,8 @@ impl App {
                 Msg::SecurityChecked(result) => self.on_security_checked(result),
                 Msg::SecurityReview { findings, done, total, last } => self.on_security_review(findings, done, total, last),
                 Msg::ChatDelta { generation, text } => self.on_chat_delta(generation, text),
+                Msg::Instance(request) => self.on_instance_request(request),
+                Msg::Quit => self.quit(),
                 Msg::ChatReasoning { generation, text } => self.on_chat_reasoning(generation, text),
                 Msg::ChatDone { generation, error } => self.on_chat_done(generation, error),
                 Msg::CodeVision { path, version, lenses } => self.on_code_vision(path, version, lenses),

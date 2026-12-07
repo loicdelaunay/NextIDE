@@ -111,6 +111,7 @@ quels ; ceux du `workspace/` passent en tête du `PATH`.
 | Plugins | Dossiers déclaratifs `plugin.json` (voir « Plugins » plus bas) : outils externes avec macros (menu Tools > External tools, menus de l'éditeur et de l'explorateur, « Search everywhere », raccourcis modifiables dans Réglages > Keymap ; dans le terminal intégré ou dans la fenêtre Tools avec une notification à la fin ; `$Prompt$` demande une valeur, « save all » avant), serveurs de langage pour de nouvelles extensions (diagnostics, complétion, survol, aller à la définition par le client LSP de l'IDE), live templates, modèles de fichiers (explorateur > New from template), thèmes de couleurs (Réglages > Appearance) ; Réglages > Plugins : liste, activer / désactiver, recharger, erreurs par plugin, nouveau plugin commenté, formulaire « New external tool » ; un plugin d'une solution (`.nextide/plugins`) demande l'accord de l'utilisateur avant sa première commande |
 | Développement à distance | Fenêtre « Remote » (partiel, sans serveur à installer) : hôtes SSH de `~/.ssh/config` et ajoutés à la main (utilisateur, port), distributions WSL (Windows), conteneurs Docker en marche ; parcourir les dossiers de la cible, ouvrir un fichier dans l'éditeur (copie locale dans `workspace/cache/remote`, onglet « fichier — ssh: hôte »), l'enregistrer le renvoie sur la cible (notification, erreur en clair, la copie locale reste pour réessayer) ; ouvrir un terminal sur la cible dans le dossier (`ssh -t`, `wsl -d … --cd`, `docker exec -it -w`) ; lancer une commande (build, run, tests) dans le dossier, sortie dans le terminal intégré. Tout passe par les programmes `ssh`, `wsl.exe` et `docker` du système, hors du fil de l'interface ; SSH sans terminal (`BatchMode`) : clé ou agent nécessaires pour lire les fichiers. Pas de serveur de langage ni de débogage à distance, pas de cycle de vie des dev containers. Pour les conteneurs, la fenêtre « Docker » gère leur cycle de vie (démarrer, arrêter, logs, shell) ; « Remote » sert à parcourir et modifier les fichiers d'un conteneur en marche et à y lancer une commande dans un dossier |
 | Langue | Interface en anglais ou en français (Réglages > Appearance > Language : System, English, Français), appliquée sans redémarrer ; environ 2 700 textes traduits dans des tables intégrées : menus, barre d'état, réglages, fenêtres d'outils, dialogues, infobulles, notifications et messages composés (« 3 utilisations », « 8 fichiers · 3 symboles ») ; le texte anglais quand une traduction manque ; `--lang fr|en` force la langue au lancement, `--dump-untranslated <fichier>` liste les textes affichés sans traduction |
+| Système | Une seule instance par espace de travail : relancer NextIDE ou ouvrir un fichier avec lui (« Ouvrir avec », glisser sur l'exécutable, `NextIDE chemin\vers\fichier.cs`) transmet la demande à NextIDE déjà lancé, qui s'affiche et ouvre le fichier aussitôt (le second processus se termine en quelques millisecondes ; `--new-window` force une nouvelle fenêtre). Réglages > Workspace > Système : « Continuer en arrière-plan » (Windows, activé par défaut) : fermer la fenêtre la masque et NextIDE reste dans la zone de notification, solution, onglets et serveurs chargés, pour se rouvrir instantanément (clic sur l'icône, menu Ouvrir / Quitter ; Fichier > Quitter quitte vraiment) ; « Lancer au démarrage du système » (clé Run de Windows, `~/.config/autostart` sous Linux, LaunchAgent sous macOS), démarré masqué avec `--background` ; « Proposer dans Ouvrir avec » (Windows, activé par défaut) : NextIDE apparaît dans « Ouvrir avec » pour tous les formats qu'il prend en charge (code, solutions et projets .NET, Markdown, JSON, XML, YAML, bases SQLite…), sans changer l'application par défaut, inscrit dans le registre de l'utilisateur (aucun droit administrateur) et mis à jour si l'exécutable est déplacé ; sous Linux, une entrée de bureau avec les types MIME |
 | Mise à jour | Vérifie les releases GitHub au démarrage puis toutes les heures ; une nouvelle version affiche un bouton vert dans la barre du haut et une notification en haut à droite (nouveautés, Update now / Later), comme Discord ; télécharge, contrôle le SHA-256, remplace l'exécutable, Restart now |
 
 ## Plugins
@@ -240,6 +241,8 @@ src/core/      indépendant de l'interface
   syntax.rs    coloration et symboles (tree-sitter, et des lexers pour SQL, .proto et .http)
   codevision.rs Code Vision : usages, implémentations, overrides, héritiers, méthodes d'extension
   completion.rs ce qui suit une complétion validée (espace, parenthèses, nouvelle ligne)
+  instance.rs  instance unique : port local et jeton dans instance.json, transmission des demandes d'ouverture
+  system.rs    lancement au démarrage et « Ouvrir avec » (registre de l'utilisateur sous Windows, entrées de bureau sous Linux)
   sqlite.rs    bases SQLite : schéma, pages de lignes, scripts SQL
   dbserver.rs  serveurs PostgreSQL : connexions, chaînes de connexion des appsettings, schéma, pages, scripts (curseur, annulation), CSV
   runconfig.rs configurations de lancement (projet, profil de launchSettings.json, arguments, environnement ; composées, programmes)
@@ -314,7 +317,8 @@ src/ui/        interface (egui) : thème M3, composants, éditeur (editor_carets
                raccourcis, plugins_ui.rs plugins (réglages, outils externes, confiance, serveurs déclarés),
                language.rs choix de la langue, remote_ui.rs fenêtre Remote ; markdown_view.rs éditeur et aperçu
                Markdown (disposition, aperçu dessiné, barre de mise en forme, raccourcis, Entrée / Tab, liens, export) ; apidoc.rs
-               vue Documentation d'un fichier C#
+               vue Documentation d'un fichier C# ; background.rs arrière-plan, icône de la zone
+               de notification Windows, demandes des autres lancements
 assets/cppdocs/ documentation de la bibliothèque standard C et C++ (texte rédigé pour NextIDE, une entrée par nom ; format décrit dans src/core/cppdocs.rs)
 assets/dictionary/ liste de mots anglaise du correcteur (SCOWL taille 60, anglais + américain, gzip ; licence de Kevin Atkinson : copie, modification et distribution permises)
 assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécutable Windows par build.rs)
@@ -394,6 +398,11 @@ assets/icon/   logo (SVG source, PNG de la fenêtre, .ico intégré à l'exécut
   l'éditeur mais pas l'inverse ; pas d'export PDF ni DOCX ; les raccourcis de mise en forme ne sont pas
   modifiables dans Réglages > Keymap (Ctrl+Maj+S, Ctrl+Maj+C et Ctrl+Maj+K ne s'appliquent que s'ils ne
   sont pas déjà attribués par le préréglage).
+- Arrière-plan, lancement au démarrage, « Ouvrir avec » : le code Windows (icône de la zone de notification,
+  fenêtre masquée puis réaffichée, registre) est compilé et vérifié par la CI mais n'a pas pu être lancé sur
+  Windows ici ; sous Linux, seuls l'instance unique, l'entrée de démarrage et l'entrée de bureau sont testées.
+  Sous Linux et macOS, fermer la fenêtre quitte NextIDE (pas d'icône de notification). Après une mise à jour,
+  NextIDE inscrit de nouveau son chemin au démarrage si l'exécutable a changé de place.
 - Langue : restent en anglais dans l'interface française les sorties des outils et des serveurs
   (dotnet, Git, Docker, serveurs de langage), les lignes des journaux Run et Tools, les noms des
   actions et les diagnostics de Roslyn (le serveur n'est pas lancé en français : NextIDE reconnaît

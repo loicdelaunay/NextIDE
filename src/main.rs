@@ -42,16 +42,27 @@ fn parse_arguments() -> Startup {
             "--dump-untranslated" => startup.dump_untranslated = Some(PathBuf::from(value())),
             "--screenshot" => startup.screenshot = Some(PathBuf::from(value())),
             "--wait" => startup.wait = value().parse().unwrap_or(1.0),
+            "--background" => startup.background = true,
+            "--new-window" => startup.new_window = true,
             "--bench-scroll" => nextide::ui::editor_folding::start_bench(value().parse().unwrap_or(300)),
             "--version" => {
                 println!("NextIDE {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--help" | "-h" => {
-                println!("NextIDE {}\n\nUsage: NextIDE [PATH] [--open <solution|project|folder>] [--file <file>]…", env!("CARGO_PKG_VERSION"));
+                println!("NextIDE {}\n\nUsage: NextIDE [PATH…] [--open <solution|project|folder>] [--file <file>]… [--new-window] [--background]", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
-            other if !other.starts_with("--") && startup.open.is_none() => startup.open = Some(PathBuf::from(other)),
+            // A path: a solution, project or folder opens as the solution, another file in a tab
+            // (what "Open with" passes).
+            other if !other.starts_with("--") => {
+                let path = PathBuf::from(other);
+                if (path.is_dir() || nextide::core::project::opens_as_solution(&path)) && startup.open.is_none() {
+                    startup.open = Some(path);
+                } else {
+                    startup.files.push(path);
+                }
+            }
             _ => {}
         }
     }
@@ -61,6 +72,12 @@ fn parse_arguments() -> Startup {
 fn main() -> eframe::Result {
     let startup = parse_arguments();
     let paths = WorkspacePaths::for_current_process();
+    // NextIDE already runs: it shows itself and opens what was asked, at once; this process ends.
+    if !startup.new_window && !startup.automated() && nextide::core::instance::forward(&paths.root, &startup.request()) {
+        return Ok(());
+    }
+    // Started at login: hidden in the background where NextIDE can wait there (Windows).
+    let hidden = startup.background && nextide::ui::background::supported();
 
     let renderer = match std::env::var("NEXTIDE_RENDERER").as_deref() {
         Ok("glow") | Ok("opengl") => eframe::Renderer::Glow,
@@ -75,6 +92,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 560.0])
             // The top bar carries the window buttons and moves the window.
             .with_decorations(false)
+            .with_visible(!hidden)
             .with_resizable(true)
             .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(nextide::ui::theme::LOGO_PNG).unwrap_or_default())),
         ..Default::default()
@@ -84,7 +102,10 @@ fn main() -> eframe::Result {
         "NextIDE",
         options,
         Box::new(move |creation| match App::new(&creation.egui_ctx, paths, startup) {
-            Ok(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
+            Ok(mut app) => {
+                app.track_window(creation);
+                Ok(Box::new(app) as Box<dyn eframe::App>)
+            }
             Err(error) => Err(error.into()),
         }),
     );
