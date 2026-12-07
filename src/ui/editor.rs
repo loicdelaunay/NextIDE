@@ -2592,6 +2592,9 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             let x0 = m.text_left() + if row > 0 { wrapped.indent as f32 * char_width } else { 0.0 };
             let text_y = top + (row_height - galley.size().y.max(1.0)) / 2.0;
             let chip_line_hover = chip_hover.as_ref().filter(|h| h.0 == line).map(|h| h.1);
+            // A folded documentation comment shows its summary in place of its first line, as Rider.
+            let fold_summary = if last_row { doc.folded_at(line).and_then(|(start, end)| doc.fold_summary(start, end)) } else { None };
+            let mut summary_chip: Option<Rect> = None;
 
             // Selection and find matches behind the text.
             let line_range = line_start_char..line_start_char + line_len;
@@ -2643,6 +2646,15 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                 before.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
                 painter.galley(pos2(caret_x, text_y), ghost_galley, c.on_surface_variant);
                 after.galley(pos2(x0 + width, text_y), galley.clone(), c.on_surface);
+            } else if let Some(summary) = &fold_summary {
+                let indent = text.chars().take_while(|c| c.is_whitespace()).count();
+                let left = x0 + column_x(&galley, to_display(indent, &hints));
+                let marker = if text.trim_start().starts_with("//!") { "//!" } else { "///" };
+                let summary_galley = painter.layout_no_wrap(format!("{marker} {summary}"), font.clone(), th.syntax(Token::Comment));
+                let chip = Rect::from_min_size(pos2(left - char_width * 0.3, top + 1.0), vec2(summary_galley.size().x + char_width * 0.6, row_height - 2.0));
+                painter.rect_filled(chip, CornerRadius::same(4), Theme::alpha(c.primary, 0.10));
+                painter.galley(pos2(left, text_y), summary_galley, c.on_surface);
+                summary_chip = Some(chip);
             } else {
                 paint_chips(&painter, &galley, &hints, pos2(x0, text_y), galley.size().y, chip_line_hover, th);
                 painter.galley(pos2(x0, text_y), galley.clone(), c.on_surface);
@@ -2689,12 +2701,22 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
             // hidden lines).
             let mut after_x = x0 + galley.size().x;
             if let Some((start, end)) = doc.folded_at(line) {
-                let label = doc.fold_chip(start, end);
-                let chip_galley = painter.layout_no_wrap(label, font.clone(), c.on_surface_variant);
-                let chip = Rect::from_min_size(pos2(after_x + char_width * 0.6, top + 2.0), vec2(chip_galley.size().x + char_width, row_height - 4.0));
+                let chip = match summary_chip {
+                    // The summary is the chip.
+                    Some(chip) => chip,
+                    None => {
+                        let label = doc.fold_chip(start, end);
+                        let chip_galley = painter.layout_no_wrap(label, font.clone(), c.on_surface_variant);
+                        let chip = Rect::from_min_size(pos2(after_x + char_width * 0.6, top + 2.0), vec2(chip_galley.size().x + char_width, row_height - 4.0));
+                        painter.rect_filled(chip, CornerRadius::same(4), Theme::alpha(c.primary, 0.14));
+                        painter.galley(pos2(chip.left() + char_width * 0.5, chip.center().y - chip_galley.size().y / 2.0), chip_galley, c.on_surface_variant);
+                        chip
+                    }
+                };
                 let chip_hit = ui.interact(chip, editor_id.with(("fold-chip", line)), Sense::click());
-                painter.rect_filled(chip, CornerRadius::same(4), Theme::alpha(c.primary, if chip_hit.hovered() { 0.28 } else { 0.14 }));
-                painter.galley(pos2(chip.left() + char_width * 0.5, chip.center().y - chip_galley.size().y / 2.0), chip_galley, c.on_surface_variant);
+                if chip_hit.hovered() {
+                    painter.rect_filled(chip, CornerRadius::same(4), Theme::alpha(c.primary, 0.12));
+                }
                 if chip_hit.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }

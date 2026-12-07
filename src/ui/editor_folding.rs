@@ -379,6 +379,15 @@ impl Doc {
         format!("{}…{}", if opens { "{" } else { "" }, if closes { closing } else { "" })
     }
 
+    /// The summary a folded documentation comment shows on its line (`/// <summary>` blocks).
+    pub(super) fn fold_summary(&self, start: usize, end: usize) -> Option<String> {
+        if end - start > 200 {
+            return None;
+        }
+        let lines: Vec<String> = (start..=end).map(|l| self.buffer.line(l)).collect();
+        crate::core::docs::folded_summary(&lines)
+    }
+
     /// The hidden lines of a folded region, for the chip's preview (at most `max`).
     pub(super) fn fold_preview(&self, start: usize, end: usize, max: usize) -> String {
         let lines: Vec<String> = (start + 1..=end.min(start + max)).map(|l| self.buffer.line(l)).collect();

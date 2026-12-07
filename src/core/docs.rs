@@ -426,6 +426,54 @@ pub fn doc_comment(source: &str, line: usize, language: Language) -> Option<Stri
     (!text.is_empty()).then_some(text)
 }
 
+/// What a folded documentation comment shows on its line, as Rider does: the text of its
+/// `<summary>` (or of its first sentence when it has no XML) for `///` and `//!` lines; None for
+/// other comments.
+pub fn folded_summary(lines: &[String]) -> Option<String> {
+    use std::sync::OnceLock;
+    static INLINE: OnceLock<[regex::Regex; 3]> = OnceLock::new();
+    let [reference, tag, summary] = INLINE.get_or_init(|| {
+        [
+            regex::Regex::new(r#"<(?:see|seealso|paramref|typeparamref)\s+(?:cref|langword|href|name)="(?:[A-Z]:)?([^"]+)"\s*/>"#).expect("regex"),
+            regex::Regex::new(r"</?[a-zA-Z][^>]*>").expect("regex"),
+            regex::Regex::new(r"(?s)<summary>(.*?)(?:</summary>|$)").expect("regex"),
+        ]
+    });
+    let mut text = String::new();
+    for line in lines {
+        let trimmed = line.trim_start();
+        let body = trimmed.strip_prefix("///").or_else(|| trimmed.strip_prefix("//!"))?;
+        // `////` is a plain comment.
+        if body.starts_with('/') {
+            return None;
+        }
+        text.push_str(body.trim());
+        text.push('\n');
+    }
+    let xml = text.contains('<') && text.contains('>');
+    let body = match summary.captures(&text) {
+        Some(found) => found[1].to_string(),
+        None if xml && text.trim_start().starts_with('<') => return None,
+        None => text.clone(),
+    };
+    // A cref names its member by its last part: `T:System.String` → `String`, `M:A.B(int)` → `B(int)`.
+    let body = reference.replace_all(&body, |c: &regex::Captures| {
+        let name = &c[1];
+        let simple = name.split('(').next().unwrap_or(name);
+        let last = simple.rsplit('.').next().unwrap_or(simple);
+        format!("{last}{}", &name[simple.len()..])
+    });
+    let body = tag.replace_all(&body, "");
+    let mut line = body.split_whitespace().collect::<Vec<_>>().join(" ").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() > 160 {
+        line = format!("{}…", line.chars().take(159).collect::<String>().trim_end());
+    }
+    Some(line)
+}
+
 /// C# XML documentation → Markdown.
 fn xml_doc(xml: &str) -> Option<String> {
     let inline = |text: &str| -> String {
@@ -660,6 +708,18 @@ fn keyword_link(language: Language, word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folded_doc_comments_show_their_summary() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(folded_summary(&lines(&["    /// <summary>", "    /// Adds two numbers and returns", "    /// their <see cref=\"T:System.Int32\"/> sum.", "    /// </summary>", "    /// <param name=\"a\">First.</param>"])).as_deref(), Some("Adds two numbers and returns their Int32 sum."));
+        assert_eq!(folded_summary(&lines(&["/// <summary>Uses <paramref name=\"value\"/> and <c>null</c>.</summary>"])).as_deref(), Some("Uses value and null."));
+        assert_eq!(folded_summary(&lines(&["/// Returns the parsed value.", "/// More details."])).as_deref(), Some("Returns the parsed value. More details."));
+        assert_eq!(folded_summary(&lines(&["/// <param name=\"a\">x</param>"])), None, "no summary");
+        assert_eq!(folded_summary(&lines(&["// plain comment", "// more"])), None);
+        assert_eq!(folded_summary(&lines(&["//// banner"])), None);
+        assert_eq!(folded_summary(&lines(&["/// <summary>", "/// </summary>"])), None);
+    }
 
     #[test]
     fn markdown_blocks_and_inlines() {
