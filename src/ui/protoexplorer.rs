@@ -9,7 +9,7 @@ use super::app::App;
 use super::theme::Theme;
 use super::{icons, widgets};
 use crate::core::i18n::{tr, trf};
-use crate::core::protoschema::{self as schema, Item, ProtoFile, Workspace};
+use crate::core::protoschema::{self as schema, Item, Workspace};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,8 +26,19 @@ pub struct ProtoExplorer {
     pub selected: Option<Item>,
     /// Items selected before, for Back.
     history: Vec<Item>,
-    /// Packages and files folded in the tree.
-    folded: HashSet<String>,
+    /// Packages and files whose folding is not the default one (folded when the folder has
+    /// many of them).
+    toggled: HashSet<String>,
+    /// The tree's rows for a query, built again only when the query, the folding or the files
+    /// change.
+    rows: Option<(String, Arc<Vec<Row>>)>,
+    /// The item to bring into view in the tree.
+    reveal: Option<Item>,
+    /// Entries shown beyond the first ones of long lists (fields, uses…), back to 0 on each
+    /// selection.
+    more: usize,
+    /// A message or enum to select once the files are read (startup scenario).
+    pub(super) select_type: Option<String>,
     /// The AI's descriptions of each file's declarations, by the keys of `schema::ai_keys`.
     ai: HashMap<PathBuf, HashMap<String, String>>,
     ai_busy: Option<PathBuf>,
@@ -52,9 +63,9 @@ impl App {
             self.protos.count = 0;
             return;
         };
-        self.protos = ProtoExplorer { folded: std::mem::take(&mut self.protos.folded), ..Default::default() };
+        self.protos = ProtoExplorer { toggled: std::mem::take(&mut self.protos.toggled), ..Default::default() };
         self.spawn(move |tx, _| {
-            let count = schema::find_files(&root, 5000).len();
+            let count = schema::find_files(&root, MAX_FILES).len();
             let _ = tx.send(super::app::Msg::Analysis(Box::new(move |app: &mut App| app.protos.count = count)));
         });
     }
@@ -87,30 +98,59 @@ impl App {
         // Unsaved .proto files are read as edited.
         let open: HashMap<PathBuf, String> = self.docs.iter().filter(|d| d.path.extension().is_some_and(|e| e == "proto")).map(|d| (d.path.clone(), d.buffer.text())).collect();
         self.spawn(move |tx, _| {
-            let paths = schema::find_files(&root, 5000);
-            let files: Vec<ProtoFile> = paths.iter().filter_map(|p| open.get(p).cloned().or_else(|| std::fs::read_to_string(p).ok()).map(|t| schema::parse(p, &t))).collect();
-            let workspace = Arc::new(Workspace { files });
+            let paths = schema::find_files(&root, MAX_FILES);
+            let files = schema::parse_all(&paths, &|p: &Path| open.get(p).cloned().or_else(|| std::fs::read_to_string(p).ok()));
+            let workspace = Arc::new(Workspace::new(files));
             let _ = tx.send(super::app::Msg::Analysis(Box::new(move |app: &mut App| {
                 app.protos.loading = false;
                 app.protos.count = workspace.files.len();
-                if let Some(path) = select {
-                    if let Some(index) = workspace.files.iter().position(|f| crate::core::paths::same_path(&f.path, &path)) {
-                        app.protos.selected = Some(Item::File(index));
+                let select = select.and_then(|path| workspace.files.iter().position(|f| crate::core::paths::same_path(&f.path, &path)));
+                app.set_proto_workspace(workspace);
+                if let Some(index) = select {
+                    app.protos.selected = Some(Item::File(index));
+                    app.protos.reveal = Some(Item::File(index));
+                }
+                if let Some(workspace) = app.protos.workspace.clone() {
+                    if let Some(item) = app.protos.select_type.take().and_then(|name| workspace.resolve(0, &name)) {
+                        app.proto_actions(vec![Action::Go(item)], &workspace);
                     }
                 }
-                if app.protos.selected.is_none() && !workspace.files.is_empty() {
-                    app.protos.selected = Some(Item::File(0));
-                }
-                app.protos.workspace = Some(workspace);
             })));
         });
     }
 
-    /// A .proto file was saved: the explorer reads it again.
+    /// The explorer shows these files: what was selected is kept when it still exists.
+    fn set_proto_workspace(&mut self, workspace: Arc<Workspace>) {
+        let protos = &mut self.protos;
+        protos.selected = protos.selected.and_then(|item| valid(&workspace, item));
+        protos.history.retain(|item| valid(&workspace, *item).is_some());
+        if protos.selected.is_none() && !workspace.files.is_empty() {
+            protos.selected = Some(Item::File(0));
+        }
+        protos.rows = None;
+        protos.workspace = Some(workspace);
+    }
+
+    /// A .proto file was saved: the explorer reads it again (it alone).
     pub(super) fn proto_saved(&mut self, path: &Path) {
         if path.extension().is_some_and(|e| e == "proto") && self.protos.workspace.is_some() {
-            self.load_protos(None);
+            let text = self.docs.iter().find(|d| d.path == path).map(|d| d.buffer.text()).or_else(|| std::fs::read_to_string(path).ok());
+            if let Some(text) = text {
+                self.reload_proto_file(path.to_path_buf(), text);
+            }
         }
+    }
+
+    /// Parses one file again (its text as edited) and indexes the folder again, in the background.
+    fn reload_proto_file(&mut self, path: PathBuf, text: String) {
+        let Some(workspace) = self.protos.workspace.clone() else { return };
+        self.spawn(move |tx, _| {
+            let workspace = Arc::new(workspace.with_file(schema::parse(&path, &text)));
+            let _ = tx.send(super::app::Msg::Analysis(Box::new(move |app: &mut App| {
+                app.protos.count = workspace.files.len();
+                app.set_proto_workspace(workspace);
+            })));
+        });
     }
 
     /// Draws the explorer when `active` is its tab; false for other tabs.
@@ -173,8 +213,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.label(RichText::new(tr("Protobuf Explorer")).font(FontId::new(18.0, super::theme::medium())).color(c.on_surface));
                 if let Some(workspace) = &self.protos.workspace {
-                    let (files, messages, enums, services) = workspace.counts();
-                    let rpcs: usize = workspace.files.iter().flat_map(|f| &f.services).map(|s| s.rpcs.len()).sum();
+                    let (files, messages, enums, services, rpcs) = workspace.counts();
                     widgets::text(ui, trf("{0} files · {1} services · {2} rpcs · {3} messages · {4} enums", &[&files.to_string(), &services.to_string(), &rpcs.to_string(), &messages.to_string(), &enums.to_string()]), widgets::small(), c.on_surface_variant);
                 }
             });
@@ -194,14 +233,34 @@ impl App {
 
     fn proto_tree(&mut self, ui: &mut Ui, th: &Theme, workspace: &Workspace, actions: &mut Vec<Action>) {
         let c = th.c;
-        let rows = self.proto_rows(workspace);
+        let rows = match &self.protos.rows {
+            Some((query, rows)) if *query == self.protos.query => rows.clone(),
+            _ => {
+                let rows = Arc::new(self.proto_rows(workspace));
+                self.protos.rows = Some((self.protos.query.clone(), rows.clone()));
+                rows
+            }
+        };
         if rows.is_empty() {
             ui.add_space(12.0);
             widgets::text(ui, "Nothing matches the search.", widgets::small(), c.outline);
             return;
         }
         let height = 26.0;
-        egui::ScrollArea::vertical().id_salt("proto-tree").auto_shrink([false, false]).show_rows(ui, widgets::dense(height), rows.len(), |ui, range| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt("proto-tree").auto_shrink([false, false]);
+        // An item chosen from the details: its row in view.
+        if let Some(item) = self.protos.reveal.take() {
+            let index = rows.iter().position(|row| match row {
+                Row::File(f) => Item::File(*f) == item,
+                Row::Item(i, _) => *i == item,
+                Row::Package(..) => false,
+            });
+            if let Some(index) = index {
+                let step = widgets::dense(height) + ui.spacing().item_spacing.y;
+                scroll = scroll.vertical_scroll_offset((index as f32 - 4.0).max(0.0) * step);
+            }
+        }
+        scroll.show_rows(ui, widgets::dense(height), rows.len(), |ui, range| {
             for row in &rows[range] {
                 let (depth, glyph, color, label, detail, item, key) = match row {
                     Row::Package(name, depth) => (*depth, icons::CATEGORY, c.on_surface_variant, if name.is_empty() { tr("(no package)").to_string() } else { name.clone() }, String::new(), None, format!("pkg:{name}")),
@@ -220,7 +279,7 @@ impl App {
                 let x = rect.left() + 8.0 + depth as f32 * 14.0;
                 let foldable = matches!(row, Row::Package(..) | Row::File(..)) && self.protos.query.trim().is_empty();
                 if foldable {
-                    let folded = self.protos.folded.contains(&key);
+                    let folded = self.proto_folded(workspace, &key);
                     ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, if folded { icons::CHEVRON_RIGHT } else { icons::EXPAND_MORE }, widgets::icon_font(14.0), c.outline);
                 }
                 ui.painter().text(egui::pos2(x + 16.0, rect.center().y), egui::Align2::LEFT_CENTER, glyph, widgets::icon_font(16.0), color);
@@ -254,7 +313,7 @@ impl App {
         if !query.is_empty() {
             let mut last_file = None;
             for item in workspace.search(query) {
-                let file = file_of(item);
+                let file = schema::item_file(item);
                 if last_file != Some(file) {
                     rows.push(Row::File(file));
                     last_file = Some(file);
@@ -265,17 +324,15 @@ impl App {
             }
             return rows;
         }
-        let mut packages: Vec<&str> = workspace.files.iter().map(|f| f.package.as_str()).collect();
-        packages.sort();
-        packages.dedup();
-        for package in packages {
-            rows.push(Row::Package(package.to_string(), 0));
-            if self.protos.folded.contains(&format!("pkg:{package}")) {
+        for (package, files) in workspace.packages() {
+            rows.push(Row::Package(package.clone(), 0));
+            if self.proto_folded(workspace, &format!("pkg:{package}")) {
                 continue;
             }
-            for (fi, file) in workspace.files.iter().enumerate().filter(|(_, f)| f.package == package) {
+            for &fi in files {
+                let file = &workspace.files[fi];
                 rows.push(Row::File(fi));
-                if self.protos.folded.contains(&format!("file:{}", file.path.display())) {
+                if self.proto_folded(workspace, &format!("file:{}", file.path.display())) {
                     continue;
                 }
                 for (si, service) in file.services.iter().enumerate() {
@@ -295,11 +352,19 @@ impl App {
         rows
     }
 
+    /// Whether a package (`pkg:` key) or a file (`file:` key) is folded: by default when the
+    /// folder has many of them, unless toggled.
+    fn proto_folded(&self, workspace: &Workspace, key: &str) -> bool {
+        let default = if key.starts_with("pkg:") { workspace.packages().len() > 30 } else { workspace.files.len() > 60 };
+        default != self.protos.toggled.contains(key)
+    }
+
     fn proto_detail(&mut self, ui: &mut Ui, th: &Theme, workspace: &Workspace, item: Item, actions: &mut Vec<Action>) {
         let c = th.c;
-        let fi = file_of(item);
+        let fi = schema::item_file(item);
         let Some(file) = workspace.files.get(fi) else { return };
         let ai_on = self.ai_config().is_some();
+        let more = self.protos.more;
         let ai_docs = self.protos.ai.get(&file.path).cloned().unwrap_or_default();
         let file_name = file.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let (kind, title, doc, line, ai_key) = match item {
@@ -391,10 +456,10 @@ impl App {
             ui.add_space(8.0);
         }
         match item {
-            Item::File(_) => file_body(ui, th, workspace, fi, actions),
-            Item::Message(_, m) => message_body(ui, th, workspace, fi, m, &ai_docs, actions),
-            Item::Enum(_, e) => enum_body(ui, th, workspace, fi, e, &ai_docs, actions),
-            Item::Service(_, s) => service_body(ui, th, workspace, fi, s, &ai_docs, actions),
+            Item::File(_) => file_body(ui, th, workspace, fi, more, actions),
+            Item::Message(_, m) => message_body(ui, th, workspace, fi, m, &ai_docs, more, actions),
+            Item::Enum(_, e) => enum_body(ui, th, workspace, fi, e, &ai_docs, more, actions),
+            Item::Service(_, s) => service_body(ui, th, workspace, fi, s, &ai_docs, more, actions),
             Item::Rpc(_, s, r) => rpc_body(ui, th, workspace, fi, s, r, actions),
         }
     }
@@ -402,34 +467,42 @@ impl App {
     fn proto_actions(&mut self, actions: Vec<Action>, workspace: &Arc<Workspace>) {
         for action in actions {
             match action {
-                Action::Select(item) => {
-                    if self.protos.selected != Some(item) {
-                        if let Some(previous) = self.protos.selected {
-                            self.protos.history.push(previous);
+                Action::Select(item) => self.proto_select(item),
+                Action::Go(item) => {
+                    self.proto_select(item);
+                    // Its package and file unfolded, its row brought into view.
+                    let file = &workspace.files[schema::item_file(item)];
+                    let mut keys = vec![format!("pkg:{}", file.package)];
+                    if !matches!(item, Item::File(_)) {
+                        keys.push(format!("file:{}", file.path.display()));
+                    }
+                    for key in keys {
+                        if self.proto_folded(workspace, &key) {
+                            self.proto_toggle(key);
                         }
-                        self.protos.selected = Some(item);
                     }
+                    self.protos.reveal = Some(item);
                 }
-                Action::Back => self.protos.selected = self.protos.history.pop().or(self.protos.selected),
-                Action::Fold(key) => {
-                    if !self.protos.folded.remove(&key) {
-                        self.protos.folded.insert(key);
-                    }
+                Action::Back => {
+                    self.protos.selected = self.protos.history.pop().or(self.protos.selected);
+                    self.protos.more = 0;
                 }
+                Action::Fold(key) => self.proto_toggle(key),
+                Action::More => self.protos.more += 500,
                 Action::Reload => self.load_protos(None),
                 Action::Open(item) => {
                     let (_, line) = workspace.label(item);
-                    let path = workspace.files[file_of(item)].path.clone();
+                    let path = workspace.files[schema::item_file(item)].path.clone();
                     self.open_at(&path, line, 0, 0);
                 }
                 Action::Grpc(item) => {
                     let (_, line) = workspace.label(item);
-                    let path = workspace.files[file_of(item)].path.clone();
+                    let path = workspace.files[schema::item_file(item)].path.clone();
                     self.new_grpc_request(&path, line.saturating_sub(1));
                 }
                 Action::Ask(item) => {
                     let (name, _) = workspace.label(item);
-                    let path = workspace.files[file_of(item)].path.clone();
+                    let path = workspace.files[schema::item_file(item)].path.clone();
                     let question = match item {
                         Item::File(_) => trf("Explain the API of {0}: its services and how to call them.", &[&name]),
                         Item::Service(..) => trf("Explain the gRPC service {0} and how to call its rpcs.", &[&name]),
@@ -446,6 +519,23 @@ impl App {
                 Action::InsertComments(fi) => self.proto_insert_comments(workspace, fi),
             }
         }
+    }
+
+    fn proto_select(&mut self, item: Item) {
+        if self.protos.selected != Some(item) {
+            if let Some(previous) = self.protos.selected {
+                self.protos.history.push(previous);
+            }
+            self.protos.selected = Some(item);
+            self.protos.more = 0;
+        }
+    }
+
+    fn proto_toggle(&mut self, key: String) {
+        if !self.protos.toggled.remove(&key) {
+            self.protos.toggled.insert(key);
+        }
+        self.protos.rows = None;
     }
 
     /// Asks the AI to describe the file's declarations without a comment.
@@ -492,13 +582,18 @@ impl App {
         doc.buffer.set_text(&text, caret);
         self.protos.ai.remove(&file.path);
         self.toast(tr("The descriptions were added as comments: save the file to keep them."), None);
-        self.load_protos(Some(file.path));
+        self.reload_proto_file(file.path, text);
     }
 }
 
 /// What the views ask for.
 enum Action {
+    /// From the tree.
     Select(Item),
+    /// From the details: also brought into view in the tree.
+    Go(Item),
+    /// Longer lists.
+    More,
     Back,
     Fold(String),
     Reload,
@@ -514,16 +609,41 @@ fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 { tr(one).to_string() } else { trf(many, &[&n.to_string()]) }
 }
 
-fn file_of(item: Item) -> usize {
-    match item {
-        Item::File(f) | Item::Message(f, _) | Item::Enum(f, _) | Item::Service(f, _) | Item::Rpc(f, _, _) => f,
+/// The most .proto files read.
+const MAX_FILES: usize = 20_000;
+
+/// The entries of a long list shown before "Show more".
+const SHOWN: usize = 150;
+
+/// The item, or its file when the item is no longer in it (after the file was read again).
+fn valid(workspace: &Workspace, item: Item) -> Option<Item> {
+    let file = workspace.files.get(schema::item_file(item))?;
+    let exists = match item {
+        Item::File(_) => true,
+        Item::Message(_, m) => m < file.messages.len(),
+        Item::Enum(_, e) => e < file.enums.len(),
+        Item::Service(_, s) => s < file.services.len(),
+        Item::Rpc(_, s, r) => file.services.get(s).is_some_and(|service| r < service.rpcs.len()),
+    };
+    Some(if exists { item } else { Item::File(schema::item_file(item)) })
+}
+
+/// How many of `len` entries are shown.
+fn shown(len: usize, more: usize) -> usize {
+    len.min(SHOWN + more)
+}
+
+/// "Show more" under a list cut at `shown` entries.
+fn more_button(ui: &mut Ui, th: &Theme, len: usize, shown: usize, actions: &mut Vec<Action>) {
+    if shown < len && widgets::button(ui, th, widgets::Btn::Text, Some(icons::EXPAND_MORE), &trf("Show more ({0} not shown)", &[&(len - shown).to_string()])).clicked() {
+        actions.push(Action::More);
     }
 }
 
 /// The icon, colour, name and detail of an item in the tree.
 fn item_look(th: &Theme, workspace: &Workspace, item: Item) -> (&'static str, Color32, String, String) {
     use crate::core::syntax::Token;
-    let file = &workspace.files[file_of(item)];
+    let file = &workspace.files[schema::item_file(item)];
     match item {
         Item::File(_) => (icons::DESCRIPTION, th.c.on_surface_variant, file.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), String::new()),
         Item::Message(_, m) => {
@@ -588,7 +708,7 @@ fn type_link(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, type_nam
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if response.clicked() {
-                actions.push(Action::Select(target));
+                actions.push(Action::Go(target));
             }
         }
         None => {
@@ -623,23 +743,25 @@ fn entry_card(ui: &mut Ui, th: &Theme, head: impl FnOnce(&mut Ui), doc: &str, ai
     ui.add_space(4.0);
 }
 
-fn uses_section(ui: &mut Ui, th: &Theme, workspace: &Workspace, target: Item, actions: &mut Vec<Action>) {
+fn uses_section(ui: &mut Ui, th: &Theme, workspace: &Workspace, target: Item, more: usize, actions: &mut Vec<Action>) {
     let uses = workspace.used_by(target);
     section(ui, th, "USED BY", uses.len());
     if uses.is_empty() {
         widgets::text(ui, "Nothing in this folder uses it.", widgets::small(), th.c.outline);
         return;
     }
+    let count = shown(uses.len(), more);
     ui.horizontal_wrapped(|ui| {
-        for (item, text) in uses {
-            if widgets::chip(ui, th, Some(if matches!(item, Item::Rpc(..)) { icons::FUNCTION } else { icons::DATA_OBJECT }), &text, false).clicked() {
-                actions.push(Action::Select(item));
+        for (item, text) in &uses[..count] {
+            if widgets::chip(ui, th, Some(if matches!(item, Item::Rpc(..)) { icons::FUNCTION } else { icons::DATA_OBJECT }), text, false).clicked() {
+                actions.push(Action::Go(*item));
             }
         }
     });
+    more_button(ui, th, uses.len(), count, actions);
 }
 
-fn file_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, actions: &mut Vec<Action>) {
+fn file_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, more: usize, actions: &mut Vec<Action>) {
     let c = th.c;
     let file = &workspace.files[fi];
     ui.horizontal_wrapped(|ui| {
@@ -656,12 +778,11 @@ fn file_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, actions:
     if !file.imports.is_empty() {
         section(ui, th, "IMPORTS", file.imports.len());
         ui.horizontal_wrapped(|ui| {
-            for import in &file.imports {
-                let target = workspace.files.iter().position(|f| f.path.to_string_lossy().replace('\\', "/").ends_with(import.as_str()));
-                match target {
+            for (index, import) in file.imports.iter().enumerate() {
+                match workspace.import_target(fi, index) {
                     Some(index) => {
                         if widgets::chip(ui, th, Some(icons::DESCRIPTION), import, false).clicked() {
-                            actions.push(Action::Select(Item::File(index)));
+                            actions.push(Action::Go(Item::File(index)));
                         }
                     }
                     None => badge(ui, th, import),
@@ -679,8 +800,9 @@ fn file_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, actions:
             continue;
         }
         section(ui, th, title, items.len());
+        let count = shown(items.len(), more);
         ui.horizontal_wrapped(|ui| {
-            for item in items {
+            for &item in &items[..count] {
                 let (glyph, _, label, _) = item_look(th, workspace, item);
                 let label = match item {
                     Item::Message(_, m) => workspace.files[fi].messages[m].name.clone(),
@@ -688,22 +810,24 @@ fn file_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, actions:
                     _ => label,
                 };
                 if widgets::chip(ui, th, Some(glyph), &label, false).clicked() {
-                    actions.push(Action::Select(item));
+                    actions.push(Action::Go(item));
                 }
             }
         });
+        more_button(ui, th, items.len(), count, actions);
     }
     let _ = c;
 }
 
-fn message_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, mi: usize, ai: &HashMap<String, String>, actions: &mut Vec<Action>) {
+fn message_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, mi: usize, ai: &HashMap<String, String>, more: usize, actions: &mut Vec<Action>) {
     use crate::core::syntax::Token;
     let message = &workspace.files[fi].messages[mi];
     section(ui, th, "FIELDS", message.fields.len());
     if message.fields.is_empty() {
         widgets::text(ui, "No field.", widgets::small(), th.c.outline);
     }
-    for field in &message.fields {
+    let count = shown(message.fields.len(), more);
+    for field in &message.fields[..count] {
         let key = format!("field {}.{}", message.name, field.name);
         entry_card(
             ui,
@@ -741,6 +865,7 @@ fn message_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, mi: u
             ai.get(&key).map(String::as_str),
         );
     }
+    more_button(ui, th, message.fields.len(), count, actions);
     let nested: Vec<usize> = workspace.files[fi].messages.iter().enumerate().filter(|(_, m)| m.name.strip_prefix(&format!("{}.", message.name)).is_some_and(|rest| !rest.contains('.'))).map(|(i, _)| i).collect();
     let nested_enums: Vec<usize> = workspace.files[fi].enums.iter().enumerate().filter(|(_, e)| e.name.strip_prefix(&format!("{}.", message.name)).is_some_and(|rest| !rest.contains('.'))).map(|(i, _)| i).collect();
     if !nested.is_empty() || !nested_enums.is_empty() {
@@ -748,12 +873,12 @@ fn message_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, mi: u
         ui.horizontal_wrapped(|ui| {
             for m in nested {
                 if widgets::chip(ui, th, Some(icons::DATA_OBJECT), &workspace.files[fi].messages[m].name, false).clicked() {
-                    actions.push(Action::Select(Item::Message(fi, m)));
+                    actions.push(Action::Go(Item::Message(fi, m)));
                 }
             }
             for e in nested_enums {
                 if widgets::chip(ui, th, Some(icons::LIST), &workspace.files[fi].enums[e].name, false).clicked() {
-                    actions.push(Action::Select(Item::Enum(fi, e)));
+                    actions.push(Action::Go(Item::Enum(fi, e)));
                 }
             }
         });
@@ -766,14 +891,15 @@ fn message_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, mi: u
             }
         });
     }
-    uses_section(ui, th, workspace, Item::Message(fi, mi), actions);
+    uses_section(ui, th, workspace, Item::Message(fi, mi), more, actions);
 }
 
-fn enum_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, ei: usize, ai: &HashMap<String, String>, actions: &mut Vec<Action>) {
+fn enum_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, ei: usize, ai: &HashMap<String, String>, more: usize, actions: &mut Vec<Action>) {
     use crate::core::syntax::Token;
     let e = &workspace.files[fi].enums[ei];
     section(ui, th, "VALUES", e.values.len());
-    for value in &e.values {
+    let count = shown(e.values.len(), more);
+    for value in &e.values[..count] {
         let key = format!("value {}.{}", e.name, value.name);
         entry_card(
             ui,
@@ -791,7 +917,8 @@ fn enum_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, ei: usiz
             ai.get(&key).map(String::as_str),
         );
     }
-    uses_section(ui, th, workspace, Item::Enum(fi, ei), actions);
+    more_button(ui, th, e.values.len(), count, actions);
+    uses_section(ui, th, workspace, Item::Enum(fi, ei), more, actions);
 }
 
 fn rpc_signature(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, rpc: &schema::Rpc, actions: &mut Vec<Action>) {
@@ -807,11 +934,12 @@ fn rpc_signature(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, rpc:
     type_link(ui, th, workspace, fi, &rpc.response, actions);
 }
 
-fn service_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, si: usize, ai: &HashMap<String, String>, actions: &mut Vec<Action>) {
+fn service_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, si: usize, ai: &HashMap<String, String>, more: usize, actions: &mut Vec<Action>) {
     use crate::core::syntax::Token;
     let service = &workspace.files[fi].services[si];
     section(ui, th, "RPCS", service.rpcs.len());
-    for (ri, rpc) in service.rpcs.iter().enumerate() {
+    let count = shown(service.rpcs.len(), more);
+    for (ri, rpc) in service.rpcs.iter().enumerate().take(count) {
         let key = format!("rpc {}.{}", service.name, rpc.name);
         entry_card(
             ui,
@@ -822,7 +950,7 @@ fn service_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, si: u
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if response.clicked() {
-                    actions.push(Action::Select(Item::Rpc(fi, si, ri)));
+                    actions.push(Action::Go(Item::Rpc(fi, si, ri)));
                 }
                 rpc_signature(ui, th, workspace, fi, rpc, actions);
                 for option in &rpc.options {
@@ -833,6 +961,7 @@ fn service_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, si: u
             ai.get(&key).map(String::as_str),
         );
     }
+    more_button(ui, th, service.rpcs.len(), count, actions);
 }
 
 fn rpc_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, si: usize, ri: usize, actions: &mut Vec<Action>) {
@@ -853,7 +982,7 @@ fn rpc_body(ui: &mut Ui, th: &Theme, workspace: &Workspace, fi: usize, si: usize
     });
     ui.horizontal_wrapped(|ui| {
         if widgets::chip(ui, th, Some(icons::HUB), &trf("service {0}", &[&service.name]), false).clicked() {
-            actions.push(Action::Select(Item::Service(fi, si)));
+            actions.push(Action::Go(Item::Service(fi, si)));
         }
     });
     if !rpc.options.is_empty() {

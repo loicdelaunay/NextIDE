@@ -44,6 +44,7 @@ fn parse_arguments() -> Startup {
             "--wait" => startup.wait = value().parse().unwrap_or(1.0),
             "--background" => startup.background = true,
             "--new-window" => startup.new_window = true,
+            "--bench-frames" => nextide::ui::shell::start_frame_bench(value().parse().unwrap_or(300)),
             "--bench-scroll" => nextide::ui::editor_folding::start_bench(value().parse().unwrap_or(300)),
             "--version" => {
                 println!("NextIDE {}", env!("CARGO_PKG_VERSION"));

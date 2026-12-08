@@ -5,6 +5,7 @@
 //! fields and rpcs use a type.
 
 use super::proto::{Raw, raw_tokens};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -506,13 +507,24 @@ pub fn find_files(root: &Path, limit: usize) -> Vec<PathBuf> {
             } else if name.ends_with(".proto") {
                 found.push(path);
                 if found.len() >= limit {
-                    return found;
+                    stack.clear();
+                    break;
                 }
             }
         }
     }
     found.sort();
     found
+}
+
+/// Reads (with `read`) and parses files on several threads; in the order of `paths`.
+pub fn parse_all(paths: &[PathBuf], read: &(dyn Fn(&Path) -> Option<String> + Sync)) -> Vec<ProtoFile> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    let chunk = paths.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = paths.chunks(chunk).map(|part| scope.spawn(move || part.iter().filter_map(|p| read(p).map(|text| parse(p, &text))).collect::<Vec<_>>())).collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap_or_default()).collect()
+    })
 }
 
 /// What a search or a reference names.
@@ -525,15 +537,45 @@ pub enum Item {
     Rpc(usize, usize, usize),
 }
 
-/// The schemas of a folder's .proto files.
+/// The schemas of a folder's .proto files, with what is looked up while browsing them indexed
+/// once (a folder can hold thousands of files: nothing walks every declaration per frame).
 #[derive(Debug, Clone, Default)]
 pub struct Workspace {
     pub files: Vec<ProtoFile>,
+    /// Messages and enums by every dotted suffix of their full name (`Inner`, `Outer.Inner`,
+    /// `pkg.Outer.Inner`), in declaration order; true when the key is the full name.
+    names: HashMap<String, Vec<(Item, bool)>>,
+    /// The fields and rpcs that use each message or enum.
+    uses: HashMap<Item, Vec<(Item, String)>>,
+    /// The lowercase text a search looks into, per item, in the order of the tree.
+    haystacks: Vec<(Item, String)>,
+    /// The file of each import of each file.
+    imports: Vec<Vec<Option<usize>>>,
+    /// The packages, sorted, with their files.
+    packages: Vec<(String, Vec<usize>)>,
+    rpcs: usize,
 }
 
 impl Workspace {
     pub fn load(paths: &[PathBuf]) -> Self {
-        Self { files: paths.iter().filter_map(|p| std::fs::read_to_string(p).ok().map(|t| parse(p, &t))).collect() }
+        Self::new(parse_all(paths, &|p: &Path| std::fs::read_to_string(p).ok()))
+    }
+
+    /// The workspace of these files, indexed.
+    pub fn new(files: Vec<ProtoFile>) -> Self {
+        let mut workspace = Self { files, ..Default::default() };
+        workspace.index();
+        workspace
+    }
+
+    /// The workspace with `file` read again (or added).
+    pub fn with_file(&self, file: ProtoFile) -> Self {
+        let mut files = self.files.clone();
+        match files.iter().position(|f| f.path == file.path) {
+            Some(index) => files[index] = file,
+            None => files.push(file),
+        }
+        Self::new(files)
     }
 
     /// The full name of a declaration: `package.Outer.Inner`.
@@ -541,97 +583,133 @@ impl Workspace {
         if file.package.is_empty() { name.to_string() } else { format!("{}.{name}", file.package) }
     }
 
+    fn index(&mut self) {
+        // Names: every suffix at a dot.
+        let mut names: HashMap<String, Vec<(Item, bool)>> = HashMap::new();
+        for (fi, file) in self.files.iter().enumerate() {
+            let declared = file.messages.iter().enumerate().map(|(i, m)| (Item::Message(fi, i), &m.name)).chain(file.enums.iter().enumerate().map(|(i, e)| (Item::Enum(fi, i), &e.name)));
+            for (item, name) in declared {
+                let full = Self::full(file, name);
+                names.entry(full.clone()).or_default().push((item, true));
+                for (dot, _) in full.match_indices('.') {
+                    names.entry(full[dot + 1..].to_string()).or_default().push((item, false));
+                }
+            }
+        }
+        self.names = names;
+        // Uses.
+        let mut uses: HashMap<Item, Vec<(Item, String)>> = HashMap::new();
+        for (fi, file) in self.files.iter().enumerate() {
+            for (mi, message) in file.messages.iter().enumerate() {
+                for field in &message.fields {
+                    if let Some(target) = self.resolve(fi, &field.type_name) {
+                        uses.entry(target).or_default().push((Item::Message(fi, mi), format!("{}.{}", message.name, field.name)));
+                    }
+                }
+            }
+            for (si, service) in file.services.iter().enumerate() {
+                for (ri, rpc) in service.rpcs.iter().enumerate() {
+                    let request = self.resolve(fi, &rpc.request);
+                    let response = self.resolve(fi, &rpc.response);
+                    let name = format!("{}.{}", service.name, rpc.name);
+                    if request.is_some() && request == response {
+                        uses.entry(request.unwrap_or(Item::File(fi))).or_default().push((Item::Rpc(fi, si, ri), format!("{name} (request, response)")));
+                        continue;
+                    }
+                    for (target, role) in [(request, "request"), (response, "response")] {
+                        if let Some(target) = target {
+                            uses.entry(target).or_default().push((Item::Rpc(fi, si, ri), format!("{name} ({role})")));
+                        }
+                    }
+                }
+            }
+        }
+        self.uses = uses;
+        // Search texts.
+        let mut haystacks = Vec::new();
+        for (fi, file) in self.files.iter().enumerate() {
+            let file_name = file.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            haystacks.push((Item::File(fi), format!("{file_name}\n{}", file.package).to_lowercase()));
+            for (si, service) in file.services.iter().enumerate() {
+                haystacks.push((Item::Service(fi, si), service.name.to_lowercase()));
+                for (ri, rpc) in service.rpcs.iter().enumerate() {
+                    haystacks.push((Item::Rpc(fi, si, ri), rpc.name.to_lowercase()));
+                }
+            }
+            for (mi, message) in file.messages.iter().enumerate() {
+                let text = std::iter::once(message.name.as_str()).chain(message.fields.iter().map(|f| f.name.as_str())).collect::<Vec<_>>().join("\n");
+                haystacks.push((Item::Message(fi, mi), text.to_lowercase()));
+            }
+            for (ei, e) in file.enums.iter().enumerate() {
+                let text = std::iter::once(e.name.as_str()).chain(e.values.iter().map(|v| v.name.as_str())).collect::<Vec<_>>().join("\n");
+                haystacks.push((Item::Enum(fi, ei), text.to_lowercase()));
+            }
+        }
+        self.haystacks = haystacks;
+        // Imports, by the file name then the end of the path.
+        let paths: Vec<String> = self.files.iter().map(|f| f.path.to_string_lossy().replace('\\', "/")).collect();
+        let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, path) in paths.iter().enumerate() {
+            by_name.entry(path.rsplit('/').next().unwrap_or(path)).or_default().push(index);
+        }
+        self.imports = self
+            .files
+            .iter()
+            .map(|file| {
+                file.imports
+                    .iter()
+                    .map(|import| {
+                        let import = import.replace('\\', "/");
+                        let name = import.rsplit('/').next().unwrap_or(&import);
+                        by_name.get(name)?.iter().copied().find(|&i| paths[i] == import || paths[i].ends_with(&format!("/{import}")))
+                    })
+                    .collect()
+            })
+            .collect();
+        // Packages.
+        let mut packages: std::collections::BTreeMap<&str, Vec<usize>> = std::collections::BTreeMap::new();
+        for (index, file) in self.files.iter().enumerate() {
+            packages.entry(&file.package).or_default().push(index);
+        }
+        self.packages = packages.into_iter().map(|(name, files)| (name.to_string(), files)).collect();
+        self.rpcs = self.files.iter().flat_map(|f| &f.services).map(|s| s.rpcs.len()).sum();
+    }
+
     /// The message or enum a type names, as seen from `file`: a full name, a name of the same
     /// package, or a name nested in the referring message's scope.
     pub fn resolve(&self, from: usize, type_name: &str) -> Option<Item> {
         let wanted = type_name.trim_start_matches('.');
         let package = self.files.get(from).map(|f| f.package.as_str()).unwrap_or("");
-        let candidates = |full: &str| full == wanted || (!package.is_empty() && full == format!("{package}.{wanted}")) || full.ends_with(&format!(".{wanted}"));
         let mut best: Option<(Item, bool)> = None;
-        for (fi, file) in self.files.iter().enumerate() {
-            for (mi, message) in file.messages.iter().enumerate() {
-                let full = Self::full(file, &message.name);
-                if candidates(&full) {
-                    let exact = full == wanted || file.package == package;
-                    if best.is_none_or(|(_, e)| !e && exact) {
-                        best = Some((Item::Message(fi, mi), exact));
-                    }
-                }
-            }
-            for (ei, e) in file.enums.iter().enumerate() {
-                let full = Self::full(file, &e.name);
-                if candidates(&full) {
-                    let exact = full == wanted || file.package == package;
-                    if best.is_none_or(|(_, x)| !x && exact) {
-                        best = Some((Item::Enum(fi, ei), exact));
-                    }
-                }
+        for &(item, full) in self.names.get(wanted)? {
+            let exact = full || self.files[item_file(item)].package == package;
+            if best.is_none_or(|(_, e)| !e && exact) {
+                best = Some((item, exact));
             }
         }
         best.map(|(item, _)| item)
     }
 
     /// The fields and rpcs that use a message or an enum: (where, text).
-    pub fn used_by(&self, target: Item) -> Vec<(Item, String)> {
-        let mut uses = Vec::new();
-        for (fi, file) in self.files.iter().enumerate() {
-            for (mi, message) in file.messages.iter().enumerate() {
-                for field in &message.fields {
-                    if self.resolve(fi, &field.type_name) == Some(target) {
-                        uses.push((Item::Message(fi, mi), format!("{}.{}", message.name, field.name)));
-                    }
-                }
-            }
-            for (si, service) in file.services.iter().enumerate() {
-                for (ri, rpc) in service.rpcs.iter().enumerate() {
-                    let request = self.resolve(fi, &rpc.request) == Some(target);
-                    let response = self.resolve(fi, &rpc.response) == Some(target);
-                    if request || response {
-                        let role = match (request, response) {
-                            (true, true) => "request, response",
-                            (true, false) => "request",
-                            _ => "response",
-                        };
-                        uses.push((Item::Rpc(fi, si, ri), format!("{}.{} ({role})", service.name, rpc.name)));
-                    }
-                }
-            }
-        }
-        uses
+    pub fn used_by(&self, target: Item) -> &[(Item, String)] {
+        self.uses.get(&target).map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// The declarations whose name (or a field's, or an rpc's) contains `query`, case ignored.
+    /// The declarations whose name (or a field's, a value's) contains `query`, case ignored;
+    /// files whose name or package does.
     pub fn search(&self, query: &str) -> Vec<Item> {
         let query = query.trim().to_lowercase();
-        let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
-        let mut found = Vec::new();
-        for (fi, file) in self.files.iter().enumerate() {
-            let file_name = file.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            if matches(&file_name) || matches(&file.package) {
-                found.push(Item::File(fi));
-            }
-            for (si, service) in file.services.iter().enumerate() {
-                if matches(&service.name) {
-                    found.push(Item::Service(fi, si));
-                }
-                for (ri, rpc) in service.rpcs.iter().enumerate() {
-                    if !query.is_empty() && matches(&rpc.name) {
-                        found.push(Item::Rpc(fi, si, ri));
-                    }
-                }
-            }
-            for (mi, message) in file.messages.iter().enumerate() {
-                if matches(&message.name) || (!query.is_empty() && message.fields.iter().any(|f| matches(&f.name))) {
-                    found.push(Item::Message(fi, mi));
-                }
-            }
-            for (ei, e) in file.enums.iter().enumerate() {
-                if matches(&e.name) || (!query.is_empty() && e.values.iter().any(|v| matches(&v.name))) {
-                    found.push(Item::Enum(fi, ei));
-                }
-            }
-        }
-        found
+        self.haystacks.iter().filter(|(item, text)| if query.is_empty() { !matches!(item, Item::Rpc(..)) } else { text.contains(&query) }).map(|(item, _)| *item).collect()
+    }
+
+    /// The file an import of a file names, when it is in the folder.
+    pub fn import_target(&self, file: usize, import: usize) -> Option<usize> {
+        self.imports.get(file)?.get(import).copied().flatten()
+    }
+
+    /// The packages, sorted, with their files.
+    pub fn packages(&self) -> &[(String, Vec<usize>)] {
+        &self.packages
     }
 
     /// The name of an item and its 1-based line.
@@ -645,11 +723,19 @@ impl Workspace {
         }
     }
 
-    pub fn counts(&self) -> (usize, usize, usize, usize) {
+    /// Files, messages, enums, services and rpcs.
+    pub fn counts(&self) -> (usize, usize, usize, usize, usize) {
         let messages = self.files.iter().map(|f| f.messages.len()).sum();
         let enums = self.files.iter().map(|f| f.enums.len()).sum();
         let services = self.files.iter().map(|f| f.services.len()).sum();
-        (self.files.len(), messages, enums, services)
+        (self.files.len(), messages, enums, services, self.rpcs)
+    }
+}
+
+/// The file an item is in.
+pub fn item_file(item: Item) -> usize {
+    match item {
+        Item::File(f) | Item::Message(f, _) | Item::Enum(f, _) | Item::Service(f, _) | Item::Rpc(f, _, _) => f,
     }
 }
 
@@ -743,6 +829,30 @@ pub fn insert_comments(file: &ProtoFile, text: &str, docs: &std::collections::Ha
 
 #[cfg(test)]
 mod tests {
+    /// Timing on a real folder: NEXTIDE_PROTO_BENCH=<folder> cargo test --lib proto_bench -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn proto_bench() {
+        let Some(root) = std::env::var_os("NEXTIDE_PROTO_BENCH") else { return };
+        let started = std::time::Instant::now();
+        let paths = find_files(Path::new(&root), 100_000);
+        let ws = Workspace::load(&paths);
+        eprintln!("load: {} files in {:?}", ws.files.len(), started.elapsed());
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            std::hint::black_box(ws.resolve(5, "M5_3"));
+            std::hint::black_box(ws.resolve(5, "acme.common.Money"));
+        }
+        eprintln!("resolve: {:?} each", started.elapsed() / 40);
+        let started = std::time::Instant::now();
+        let found = ws.search("field_3");
+        eprintln!("search: {} items in {:?}", found.len(), started.elapsed());
+        let started = std::time::Instant::now();
+        let target = ws.resolve(5, "M5_3").unwrap();
+        let uses = ws.used_by(target);
+        eprintln!("used_by: {} uses in {:?}", uses.len(), started.elapsed());
+    }
+
     use super::*;
 
     const GREETER: &str = r#"// The greeting service of the samples.
@@ -830,7 +940,7 @@ enum Mood {
     fn types_resolve_across_files_and_searches_find_declarations() {
         let shared = "syntax = \"proto3\";\npackage demo.common;\nmessage Address { string city = 1; }\n";
         let user = "syntax = \"proto3\";\npackage demo.users;\nimport \"common.proto\";\nmessage User { demo.common.Address home = 1; Address work = 2; }\nservice Users { rpc Get (User) returns (User); }\n";
-        let workspace = Workspace { files: vec![parse(Path::new("common.proto"), shared), parse(Path::new("users.proto"), user)] };
+        let workspace = Workspace::new(vec![parse(Path::new("common.proto"), shared), parse(Path::new("users.proto"), user)]);
         assert_eq!(workspace.resolve(1, "demo.common.Address"), Some(Item::Message(0, 0)));
         assert_eq!(workspace.resolve(1, "Address"), Some(Item::Message(0, 0)), "by its simple name when unique");
         assert_eq!(workspace.resolve(1, "string"), None);
@@ -840,7 +950,9 @@ enum Mood {
         assert_eq!(user_uses.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["Users.Get (request, response)"]);
         assert_eq!(workspace.search("city"), [Item::Message(0, 0)]);
         assert!(workspace.search("get").contains(&Item::Rpc(1, 0, 0)));
-        assert_eq!(workspace.counts(), (2, 2, 0, 1));
+        assert_eq!(workspace.counts(), (2, 2, 0, 1, 1));
+        assert_eq!(workspace.import_target(1, 0), Some(0));
+        assert_eq!(workspace.packages().iter().map(|(p, f)| (p.as_str(), f.clone())).collect::<Vec<_>>(), [("demo.common", vec![0]), ("demo.users", vec![1])]);
     }
 
     #[test]

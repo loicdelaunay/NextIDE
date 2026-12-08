@@ -83,6 +83,33 @@ pub(super) fn symbol_icon(kind: SymbolKind) -> &'static str {
     }
 }
 
+/// `--bench-frames N`: the time of N frames, 8 s after the start (the scenario set up), printed
+/// before quitting.
+static FRAME_BENCH: std::sync::Mutex<Option<(usize, Vec<f64>)>> = std::sync::Mutex::new(None);
+
+pub fn start_frame_bench(frames: usize) {
+    *FRAME_BENCH.lock().unwrap_or_else(|p| p.into_inner()) = Some((frames.max(10), Vec::new()));
+}
+
+fn frame_bench(ctx: &egui::Context, started: std::time::Instant) {
+    let mut guard = FRAME_BENCH.lock().unwrap_or_else(|p| p.into_inner());
+    let Some((frames, times)) = guard.as_mut() else { return };
+    ctx.request_repaint();
+    if ctx.input(|i| i.time) < 8.0 {
+        return;
+    }
+    times.push(started.elapsed().as_secs_f64() * 1000.0);
+    if times.len() < *frames {
+        return;
+    }
+    times.sort_by(|a, b| a.total_cmp(b));
+    let average = times.iter().sum::<f64>() / times.len() as f64;
+    let p95 = times[times.len() * 95 / 100];
+    println!("bench-frames: {} frames, {:.2} ms avg / {:.2} ms median / {:.2} ms p95 / {:.2} ms max", times.len(), average, times[times.len() / 2], p95, times[times.len() - 1]);
+    *guard = None;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         // Ctrl+Q is a shortcut of the editor (quick documentation in Rider), never "quit".
@@ -97,7 +124,9 @@ impl eframe::App for App {
         // A bug in one frame must not close the IDE and lose the user's work: the panic is
         // written to logs/crash.log, the popups that may have caused it are closed, and the
         // next frame starts clean.
+        let started = std::time::Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui, frame)));
+        frame_bench(ui.ctx(), started);
         if result.is_err() {
             self.recover_from_panic();
         }
@@ -2164,11 +2193,13 @@ impl App {
                     Some(Dialog::Settings(SettingsTab::from_id(id.split('-').next().unwrap_or(id))))
                 }
                 "resources" => Some(Dialog::resources(&self.missing)),
-                // protobuf, protobuf:<query>: the Protobuf Explorer (its search filled).
-                other if other == "protobuf" || other.starts_with("protobuf:") => {
+                // protobuf, protobuf:<query>, protobuf@<type>: the Protobuf Explorer (its search
+                // filled, or a message or enum selected).
+                other if other.starts_with("protobuf") => {
                     let select = self.startup.files.first().filter(|p| p.extension().is_some_and(|e| e == "proto")).cloned();
                     self.open_proto_explorer(select.as_deref());
                     self.protos.query = other.strip_prefix("protobuf:").unwrap_or("").to_string();
+                    self.protos.select_type = other.strip_prefix("protobuf@").map(str::to_string);
                     None
                 }
                 "open-where" => self.startup.files.first().cloned().or_else(|| self.solution.as_ref().map(|s| s.path.clone())).map(|path| Dialog::OpenWhere { path, remember: false }),

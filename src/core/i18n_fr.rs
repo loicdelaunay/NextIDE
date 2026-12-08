@@ -1471,4 +1471,5 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("1 field", "1 champ"),
     ("1 value", "1 valeur"),
     ("The declarations of this file that have no comment", "Les déclarations de ce fichier qui n'ont pas de commentaire"),
+    ("Show more ({0} not shown)", "Afficher plus ({0} non affichés)"),
 ];
