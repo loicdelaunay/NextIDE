@@ -307,6 +307,24 @@ fn write_desktop(data: &Path, exe: Option<&Path>) -> Res<()> {
     Ok(())
 }
 
+/// Puts a file in the system's recent documents: on Windows, the "Recent" list of NextIDE's
+/// taskbar icon (right click on the pinned icon), for the file types NextIDE is registered for
+/// in "Open with". Elsewhere nothing.
+pub fn add_to_recent(path: &Path) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{SHARD_PATHW, SHAddToRecentDocs};
+        let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        // Off the interface's thread: the shell writes a shortcut on disk.
+        std::thread::spawn(move || {
+            // SAFETY: a valid, nul-terminated path for the duration of the call.
+            unsafe { SHAddToRecentDocs(SHARD_PATHW as u32, wide.as_ptr() as *const _) };
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
 /// Whether the system offers this: start at login, "Open with" (Windows and Linux; macOS needs
 /// an application bundle for "Open with").
 pub fn supports_open_with() -> bool {

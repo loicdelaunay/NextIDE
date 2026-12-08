@@ -953,6 +953,7 @@ impl App {
         };
         self.close_solution();
         self.db.touch_recent(&solution.path.to_string_lossy(), &solution.name);
+        crate::core::system::add_to_recent(&solution.path);
         self.db.set_setting(keys::LAST_SOLUTION, &solution.path.to_string_lossy());
         let options = self.explorer.options;
         self.explorer = Explorer::for_solution(&solution);
@@ -1177,6 +1178,10 @@ impl App {
                 super::debug_breakpoints::apply_marks(&self.breakpoints, &mut doc);
                 doc.bookmarks = self.bookmarks_of(path);
                 self.restore_folds(&mut doc);
+                // Windows: in the "Recent" list of the taskbar icon (pages NextIDE generates aside).
+                if !path.starts_with(&self.paths.cache) {
+                    crate::core::system::add_to_recent(path);
+                }
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
                 self.ensure_language_servers();
