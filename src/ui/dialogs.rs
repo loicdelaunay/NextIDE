@@ -58,10 +58,12 @@ pub enum SettingsTab {
     Network,
     Updates,
     Workspace,
+    /// The graphics card.
+    Advanced,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 12] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Terminal, SettingsTab::Features, SettingsTab::Inspections, SettingsTab::Keyboard, SettingsTab::Plugins, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace];
+    pub const ALL: [SettingsTab; 13] = [SettingsTab::Appearance, SettingsTab::Editor, SettingsTab::Terminal, SettingsTab::Features, SettingsTab::Inspections, SettingsTab::Keyboard, SettingsTab::Plugins, SettingsTab::Sdk, SettingsTab::Ai, SettingsTab::Network, SettingsTab::Updates, SettingsTab::Workspace, SettingsTab::Advanced];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -77,6 +79,7 @@ impl SettingsTab {
             SettingsTab::Network => "Network",
             SettingsTab::Updates => "Updates",
             SettingsTab::Workspace => "Workspace",
+            SettingsTab::Advanced => "Advanced",
         }
     }
 
@@ -94,6 +97,7 @@ impl SettingsTab {
             SettingsTab::Network => icons::PUBLIC,
             SettingsTab::Updates => icons::SYSTEM_UPDATE_ALT,
             SettingsTab::Workspace => icons::STORAGE,
+            SettingsTab::Advanced => icons::SETTINGS_SUGGEST,
         }
     }
 
@@ -1128,6 +1132,9 @@ impl App {
         if page == SettingsTab::Workspace {
                 ui.add_space(8.0);
                 self.storage_settings(ui);
+        }
+        if page == SettingsTab::Advanced {
+            self.advanced_settings(ui, th);
         }
     }
 

@@ -119,6 +119,23 @@ impl App {
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    /// Starts NextIDE again (`start` launches the new process) and quits this one, the files
+    /// saved. This instance stops taking the requests of the next launches first: the new
+    /// process must not hand itself over to this one, about to quit.
+    pub(super) fn relaunch(&mut self, start: impl FnOnce(&std::path::Path) -> Result<(), String>) {
+        self.save_all();
+        self.save_session();
+        let Ok(executable) = std::env::current_exe() else { return };
+        self.background.listener = None;
+        match start(&executable) {
+            Ok(()) => self.quit(),
+            Err(error) => {
+                self.start_background();
+                self.error(error);
+            }
+        }
+    }
+
     /// Shows the window again, in front.
     pub(super) fn show_window(&mut self) {
         self.background.hidden.store(false, Ordering::Relaxed);

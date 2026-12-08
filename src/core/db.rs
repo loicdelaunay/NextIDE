@@ -469,6 +469,8 @@ pub mod keys {
     pub const AI_LANGUAGE: &str = "ai.language";
     /// Closing the window keeps NextIDE running in the background (Windows notification area).
     pub const SYSTEM_BACKGROUND: &str = "system.background";
+    /// The graphics card the window is drawn with: auto, low-power, high-performance, adapter:<name>.
+    pub const RENDER_GPU: &str = "render.gpu";
     /// NextIDE offered in the system's "Open with" for the files it supports.
     pub const SYSTEM_OPEN_WITH: &str = "system.openWith";
     pub const AI_FIM: &str = "ai.fim";

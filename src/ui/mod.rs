@@ -20,6 +20,7 @@ pub mod debug_editor;
 pub mod debug_panel;
 pub mod debug_tools;
 pub mod devtools;
+pub mod graphics;
 pub mod hotreload;
 pub mod dialogs;
 pub mod docker;

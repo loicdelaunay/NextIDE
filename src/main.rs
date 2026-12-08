@@ -80,6 +80,9 @@ fn main() -> eframe::Result {
     // Started at login: hidden in the background where NextIDE can wait there (Windows).
     let hidden = startup.background && nextide::ui::background::supported();
 
+    // The graphics card chosen in Settings > Advanced.
+    let gpu = nextide::ui::graphics::saved_choice(&paths);
+    let recovery_paths = paths.clone();
     let renderer = match std::env::var("NEXTIDE_RENDERER").as_deref() {
         Ok("glow") | Ok("opengl") => eframe::Renderer::Glow,
         _ => eframe::Renderer::Wgpu,
@@ -98,6 +101,8 @@ fn main() -> eframe::Result {
             .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(nextide::ui::theme::LOGO_PNG).unwrap_or_default())),
         ..Default::default()
     };
+    let mut options = options;
+    nextide::ui::graphics::configure(&mut options.wgpu_options, &gpu);
 
     let result = eframe::run_native(
         "NextIDE",
@@ -105,6 +110,7 @@ fn main() -> eframe::Result {
         Box::new(move |creation| match App::new(&creation.egui_ctx, paths, startup) {
             Ok(mut app) => {
                 app.track_window(creation);
+                app.read_graphics(creation);
                 Ok(Box::new(app) as Box<dyn eframe::App>)
             }
             Err(error) => Err(error.into()),
@@ -112,6 +118,11 @@ fn main() -> eframe::Result {
     );
     // A release build has no console on Windows: say why it could not start.
     if let Err(error) = &result {
+        // The graphics card chosen could not draw the window: NextIDE starts again with the
+        // automatic choice.
+        if matches!(error, eframe::Error::Wgpu(_)) && nextide::ui::graphics::recover_failed_start(&recovery_paths, &gpu) {
+            return Ok(());
+        }
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("NextIDE could not start")

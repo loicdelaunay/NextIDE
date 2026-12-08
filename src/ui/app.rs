@@ -541,6 +541,8 @@ pub struct App {
     pub(super) media: super::mediaview::MediaCache,
     /// The Protobuf Explorer.
     pub(super) protos: super::protoexplorer::ProtoExplorer,
+    /// The graphics card in use and the cards found (Settings > Advanced).
+    pub(super) graphics: super::graphics::Graphics,
     /// Running in the background, and the requests of the next launches.
     pub(super) background: super::background::Background,
     /// Whether NextIDE starts at login, as the system says (read when Settings shows it).
@@ -710,6 +712,7 @@ impl App {
             media: Default::default(),
             background: Default::default(),
             protos: Default::default(),
+            graphics: Default::default(),
             autostart: None,
             markdown: Default::default(),
             pending_open: None,
@@ -2736,13 +2739,7 @@ impl App {
 
     /// Starts the freshly installed version and closes this one.
     pub(super) fn restart_into_update(&mut self) {
-        self.save_all();
-        self.save_session();
-        let Ok(executable) = std::env::current_exe() else { return };
-        match update::restart(&executable, &[]) {
-            Ok(()) => self.quit(),
-            Err(error) => self.error(error),
-        }
+        self.relaunch(|executable| update::restart(executable, &[]));
     }
 
     pub(super) fn add_package(&mut self, project: PathBuf, id: String, version: Option<String>) {
