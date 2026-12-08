@@ -533,7 +533,13 @@ impl Theme {
         } else {
             egui::epaint::FontColorTransferFunction::Gamma(gamma)
         };
-        ctx.set_visuals(visuals);
+        // egui keeps a style per theme and follows the system's theme by default: at startup it
+        // could switch to the other style (egui's own colours: menus and buttons of the top bar
+        // in the wrong theme until the theme was toggled). Both styles get the scheme, and the
+        // theme no longer follows the system.
+        ctx.set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
+        ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
+        ctx.set_visuals_of(egui::Theme::Light, visuals);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
             style.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -649,6 +655,24 @@ mod tests {
             if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
         };
         0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+
+    /// The system's theme known after the scheme was applied (Windows in light mode, NextIDE
+    /// in dark) must not bring egui's own colours back.
+    #[test]
+    fn scheme_survives_the_system_theme() {
+        for (dark, system) in [(true, egui::Theme::Light), (false, egui::Theme::Dark)] {
+            let ctx = egui::Context::default();
+            let theme = Theme::new(Color32::from_rgb(0x67, 0x50, 0xa4), dark);
+            theme.apply(&ctx);
+            // The window reports the system's theme with its first frame.
+            let mut output = ctx.run_ui(egui::RawInput { system_theme: Some(system), ..Default::default() }, |_| {});
+            output.textures_delta.clear();
+            let style = ctx.global_style();
+            assert_eq!(style.visuals.panel_fill, theme.c.surface);
+            assert_eq!(style.visuals.widgets.inactive.weak_bg_fill, theme.c.surface_container_high);
+            assert_eq!(style.visuals.dark_mode, dark);
+        }
     }
 
     fn contrast(a: Color32, b: Color32) -> f32 {
