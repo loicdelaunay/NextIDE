@@ -13,7 +13,7 @@ pub const KEYWORDS: &[&str] = &[
 pub const SCALARS: &[&str] = &["double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64", "fixed32", "fixed64", "sfixed32", "sfixed64", "bool", "string", "bytes"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Raw {
+pub(super) enum Raw {
     Ident,
     Number,
     Str,
@@ -22,7 +22,7 @@ enum Raw {
 }
 
 /// Words, numbers, strings, comments and punctuation, with their byte ranges.
-fn raw_tokens(text: &str) -> Vec<(Range<usize>, Raw)> {
+pub(super) fn raw_tokens(text: &str) -> Vec<(Range<usize>, Raw)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

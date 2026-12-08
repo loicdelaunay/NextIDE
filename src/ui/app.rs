@@ -539,6 +539,8 @@ pub struct App {
     pub(super) terminal: super::terminal::TerminalView,
     /// Images decoded, zoom and players of the media previews.
     pub(super) media: super::mediaview::MediaCache,
+    /// The Protobuf Explorer.
+    pub(super) protos: super::protoexplorer::ProtoExplorer,
     /// Running in the background, and the requests of the next launches.
     pub(super) background: super::background::Background,
     /// Whether NextIDE starts at login, as the system says (read when Settings shows it).
@@ -707,6 +709,7 @@ impl App {
             terminal: Default::default(),
             media: Default::default(),
             background: Default::default(),
+            protos: Default::default(),
             autostart: None,
             markdown: Default::default(),
             pending_open: None,
@@ -984,6 +987,7 @@ impl App {
         }
 
         self.reindex();
+        self.scan_protos();
         self.refresh_resources(true);
         self.prepare_language_server();
         self.ensure_language_servers();
@@ -1285,6 +1289,7 @@ impl App {
                 self.analysis_file_saved(&path);
                 self.remote_file_saved(&path);
                 self.tech_file_saved(&path);
+                self.proto_saved(&path);
             }
             Err(error) => self.error(error),
         }

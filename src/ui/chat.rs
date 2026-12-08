@@ -350,7 +350,8 @@ impl App {
         let mut items: Vec<ContextItem> = Vec::new();
         let mut missing = Vec::new();
         let references = chat::references(text);
-        let active = self.docs.get(self.active).map(|d| d.path.clone());
+        // The Protobuf Explorer's tab is an empty page: not sent.
+        let active = self.docs.get(self.active).map(|d| d.path.clone()).filter(|p| self.protos.page.as_ref() != Some(p));
         let selection = self.selection_attachment();
         let explicit_editor = references.iter().any(|r| matches!(r, Reference::Selection | Reference::Editor));
 
@@ -902,7 +903,7 @@ impl App {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                     let attach = widgets::icon_button_colored(ui, th, icons::ATTACH_FILE, "Add context", c.on_surface_variant, 26.0);
                     self.attach_menu(&attach, th, actions);
-                    if let Some(doc) = self.docs.get(self.active) {
+                    if let Some(doc) = self.docs.get(self.active).filter(|d| self.protos.page.as_ref() != Some(&d.path)) {
                         let name = doc.name.clone();
                         let label = match self.selection_attachment() {
                             Some(Attachment::Selection { first, last, .. }) if first == last => format!("{name}:{first}"),

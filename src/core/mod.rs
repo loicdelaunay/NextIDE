@@ -73,6 +73,7 @@ pub mod preview;
 pub mod process;
 pub mod profiler;
 pub mod proto;
+pub mod protoschema;
 pub mod publish;
 pub mod recent;
 pub mod replace;

@@ -740,6 +740,7 @@ impl App {
                 ("security", icons::SHIELD, "Check for vulnerabilities (CVE)", has_solution),
                 ("security-ai", icons::AUTO_AWESOME, "Security review with AI", has_solution),
                 ("reindex", icons::DATABASE, "Rebuild the code index", has_solution),
+                ("protobuf", icons::SCHEMA, "Protobuf Explorer", has_solution && self.protos.count > 0),
                 ("restart-lsp", icons::RESTART_ALT, "Restart the language server", has_solution),
                 ("update", icons::SYSTEM_UPDATE_ALT, "Check for updates…", true),
             ] {
@@ -768,6 +769,7 @@ impl App {
             Some("sdk") => self.open_settings(SettingsTab::Sdk),
             Some("plugins") => self.open_settings(SettingsTab::Plugins),
             Some("ai") => self.open_settings(SettingsTab::Ai),
+            Some("protobuf") => self.open_proto_explorer(None),
             Some("chat") => self.show_chat(),
             Some("nuget") => {
                 self.show_tool(Tool::NuGet);
@@ -1441,6 +1443,9 @@ impl App {
             return targets;
         }
         if self.tech_editor_view(ui, th, active) {
+            return targets;
+        }
+        if self.proto_explorer_view(ui, th, active) {
             return targets;
         }
         let lsp_ready = self.doc_server_usable(active);
@@ -2159,6 +2164,13 @@ impl App {
                     Some(Dialog::Settings(SettingsTab::from_id(id.split('-').next().unwrap_or(id))))
                 }
                 "resources" => Some(Dialog::resources(&self.missing)),
+                // protobuf, protobuf:<query>: the Protobuf Explorer (its search filled).
+                other if other == "protobuf" || other.starts_with("protobuf:") => {
+                    let select = self.startup.files.first().filter(|p| p.extension().is_some_and(|e| e == "proto")).cloned();
+                    self.open_proto_explorer(select.as_deref());
+                    self.protos.query = other.strip_prefix("protobuf:").unwrap_or("").to_string();
+                    None
+                }
                 "open-where" => self.startup.files.first().cloned().or_else(|| self.solution.as_ref().map(|s| s.path.clone())).map(|path| Dialog::OpenWhere { path, remember: false }),
                 _ => None,
             };

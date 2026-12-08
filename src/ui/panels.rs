@@ -262,6 +262,7 @@ impl App {
             InstallDependencies(project) => self.build_project(crate::core::build::BuildAction::Restore, project),
             Preview(path) => self.open_preview(&path),
             Documentation(path) => self.open_api_doc(&path),
+            ProtoExplorer(path) => self.open_proto_explorer(Some(&path)),
             ManageReferences(path) => {
                 // The other .NET projects of the solution, ticked when referenced.
                 let Some(solution) = self.solution.clone() else { return };

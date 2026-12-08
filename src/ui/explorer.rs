@@ -49,6 +49,8 @@ pub enum ExplorerAction {
     Tech(PathBuf, super::tech::TechAction),
     /// The documentation page of a C# file (its types and public members).
     Documentation(PathBuf),
+    /// A .proto file in the Protobuf Explorer.
+    ProtoExplorer(PathBuf),
 }
 
 /// The explorer's options, as in Rider (its ⋮ menu).
@@ -657,6 +659,9 @@ impl Explorer {
                         }
                         if super::apidoc::documentable(&row.path) && item(ui, icons::LIBRARY_BOOKS, "Documentation") {
                             actions.push(ExplorerAction::Documentation(row.path.clone()));
+                        }
+                        if row.path.extension().is_some_and(|e| e == "proto") && item(ui, icons::SCHEMA, "Show in the Protobuf Explorer") {
+                            actions.push(ExplorerAction::ProtoExplorer(row.path.clone()));
                         }
                         if item(ui, icons::LAUNCH, "Open with the default application") {
                             actions.push(ExplorerAction::OpenWith(row.path.clone(), false));

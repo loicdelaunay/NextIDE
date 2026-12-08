@@ -63,6 +63,7 @@ pub mod panels;
 pub mod plugins_ui;
 pub mod resxview;
 pub mod projectkinds;
+pub mod protoexplorer;
 pub mod profiler;
 pub mod search_replace;
 pub mod semantic_tokens;
