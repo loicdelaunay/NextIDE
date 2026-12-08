@@ -31,6 +31,7 @@ fn parse_arguments() -> Startup {
             "--review" => startup.review = true,
             "--chat" => startup.chat = Some(value()),
             "--terminal-run" => startup.terminal_run = Some(value()),
+            "--run-log" => startup.run_log = Some(PathBuf::from(value())),
             "--debug" => startup.debug = true,
             "--hover" => startup.hover = true,
             "--breakpoint" => startup.breakpoints.push(value().parse().unwrap_or(1)),

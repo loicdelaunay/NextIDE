@@ -11,7 +11,7 @@ use crate::core::i18n::{tr, trf};
 use crate::core::paths::{format_size, same_path};
 use crate::core::sdk::{self, Component, InstallProgress, KNOWN_WORKLOADS};
 use crate::core::toolchain::{self, Component as ToolComponent, ServerKind, Toolchain};
-use egui::{Align, Align2, Layout, Sense, Ui, pos2, vec2};
+use egui::{Align, Align2, Color32, Layout, Sense, Ui, pos2, vec2};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1578,8 +1578,11 @@ impl App {
         let font = widgets::mono(size);
         let row = (size * 1.5).round();
         let mut open = None;
+        let mut follow: Option<crate::core::logcolor::Link> = None;
         let mut copy_all = false;
         let mut clear = false;
+        // The program's output is coloured (levels, exceptions, links…) in the Run window.
+        let colored = log == Log::Run;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::both().id_salt(("log", log as u8)).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, row, lines.len(), |ui, range| {
             for (text, kind) in &lines[range] {
@@ -1591,12 +1594,24 @@ impl App {
                     OutputKind::Info => c.on_surface_variant,
                     OutputKind::Standard => c.on_surface,
                 };
-                let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), color);
+                let (shown, spans) = if colored && matches!(kind, OutputKind::Standard | OutputKind::Error) { crate::core::logcolor::highlight(text) } else { (crate::core::logcolor::strip(text), Vec::new()) };
+                let galley = ui.painter().layout_job(log_job(&th, &shown, &spans, font.clone(), color));
                 let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, row), Sense::click());
-                ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, color);
+                let at = pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
+                // The link under the pointer: a URL or a file location.
+                let link = response.hover_pos().filter(|p| p.x >= at.x && p.x <= at.x + galley.size().x).and_then(|p| {
+                    let index = galley.cursor_from_pos(p - at).index.0;
+                    let byte = shown.char_indices().nth(index).map_or(shown.len(), |(b, _)| b);
+                    spans.iter().find(|s| s.link.is_some() && s.range.contains(&byte)).and_then(|s| s.link.clone())
+                });
+                ui.painter().galley(at, galley, color);
+                let response = if link.is_some() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+                if response.clicked() && link.is_some() {
+                    follow = link;
+                }
                 response.context_menu(|ui| {
                     if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy line", "", true) {
-                        ui.ctx().copy_text(text.clone());
+                        ui.ctx().copy_text(shown.clone());
                     }
                     if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy all", "", true) {
                         copy_all = true;
@@ -1622,8 +1637,22 @@ impl App {
             self.db.set_setting(keys::LOG_FONT_SIZE, &format!("{size:.1}"));
         }
         if copy_all {
-            let text = self.log(log).iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n");
+            let text = self.log(log).iter().map(|l| crate::core::logcolor::strip(&l.0)).collect::<Vec<_>>().join("\n");
             self.ctx.copy_text(text);
+        }
+        match follow {
+            Some(crate::core::logcolor::Link::Url(url)) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            Some(crate::core::logcolor::Link::File { path, line, column }) => {
+                // Relative to the solution's folder when not absolute.
+                let path = std::path::PathBuf::from(&path);
+                let path = if path.is_absolute() { path } else { self.solution.as_ref().map(|s| s.root.join(&path)).filter(|p| p.exists()).unwrap_or(path) };
+                if path.exists() {
+                    self.open_at(&path, line.max(1), column.saturating_sub(1), 0);
+                } else {
+                    self.toast(trf("{0} is not found.", &[&path.display().to_string()]), None);
+                }
+            }
+            None => {}
         }
         if clear {
             self.log(log).clear();
@@ -1676,4 +1705,72 @@ impl App {
             self.open_at(&usage.path, usage.line, usage.column, usage.length);
         }
     }
+}
+
+/// A line of a console with its colours (`core::logcolor`): levels, exceptions, links…
+fn log_job(th: &Theme, text: &str, spans: &[crate::core::logcolor::Span], font: egui::FontId, base: Color32) -> egui::text::LayoutJob {
+    use crate::core::logcolor::{AnsiColor, Level, Style};
+    use crate::core::syntax::Token;
+    let c = th.c;
+    let format = |color: Color32| egui::TextFormat { font_id: font.clone(), color, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    let mut at = 0;
+    for span in spans {
+        if span.range.start > at {
+            job.append(&text[at..span.range.start], 0.0, format(base));
+        }
+        let mut f = format(base);
+        match span.style {
+            Style::Level(level) => {
+                f.color = match level {
+                    Level::Trace | Level::Debug => c.outline,
+                    Level::Info => c.success,
+                    Level::Warning => c.warning,
+                    Level::Error => c.error,
+                    Level::Critical => c.on_error,
+                };
+                if level == Level::Critical {
+                    f.background = c.error;
+                }
+            }
+            Style::Timestamp => f.color = th.syntax(Token::Comment),
+            Style::Category => f.color = th.syntax(Token::Type),
+            Style::ExceptionType => f.color = c.error,
+            Style::Method => f.color = th.syntax(Token::Function),
+            Style::Dim => f.color = c.outline,
+            Style::Url | Style::Location => {
+                f.color = c.primary;
+                f.underline = egui::Stroke::new(1.0, Theme::alpha(c.primary, 0.6));
+            }
+            Style::String => f.color = th.syntax(Token::String),
+            Style::Property => f.color = th.syntax(Token::Property),
+            Style::Number => f.color = th.syntax(Token::Number),
+            Style::Keyword => f.color = th.syntax(Token::Keyword),
+            Style::Constant => f.color = th.syntax(Token::Constant),
+            Style::Ansi(AnsiColor::Index(index)) => {
+                f.color = match index {
+                    0 | 8 => c.outline,
+                    1 | 9 => c.error,
+                    2 | 10 => c.success,
+                    3 | 11 => c.warning,
+                    4 | 12 => th.syntax(Token::Number),
+                    5 | 13 => th.syntax(Token::Keyword),
+                    6 | 14 => th.syntax(Token::Type),
+                    7 => c.on_surface_variant,
+                    15 => c.on_surface,
+                    _ => {
+                        let (r, g, b) = crate::core::logcolor::xterm_rgb(index);
+                        Color32::from_rgb(r, g, b)
+                    }
+                }
+            }
+            Style::Ansi(AnsiColor::Rgb(r, g, b)) => f.color = Color32::from_rgb(r, g, b),
+        }
+        job.append(&text[span.range.clone()], 0.0, f);
+        at = span.range.end;
+    }
+    if at < text.len() {
+        job.append(&text[at..], 0.0, format(base));
+    }
+    job
 }

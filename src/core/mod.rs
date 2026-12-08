@@ -13,6 +13,7 @@ pub mod cleanup;
 pub mod codevision;
 pub mod completion;
 pub mod coverage;
+pub mod logcolor;
 pub mod toollayout;
 pub mod codescan;
 pub mod dap;

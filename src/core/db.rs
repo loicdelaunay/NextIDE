@@ -360,6 +360,8 @@ pub mod keys {
     pub const GODOT_EXECUTABLE: &str = "engines.godot";
     pub const SIDE_WIDTH: &str = "layout.side.width";
     pub const BOTTOM_HEIGHT: &str = "layout.bottom.height";
+    /// Where the bottom splits when both of its halves are open (0..1 of its width).
+    pub const BOTTOM_SPLIT: &str = "layout.bottom.split";
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";
     pub const THEME_PRESET: &str = "ui.theme.preset";
     pub const COMPLETION_SMART: &str = "editor.completion.smart";

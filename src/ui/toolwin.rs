@@ -81,9 +81,13 @@ impl App {
         self.save_layout();
     }
 
-    pub(super) fn toggle_anchor(&mut self, anchor: Anchor) {
-        let open = self.layout.is_open(anchor);
-        self.layout.set_open(anchor, !open);
+    /// The bottom, both halves: hidden when one is shown, else shown (the halves that have
+    /// tool windows).
+    pub(super) fn toggle_bottom(&mut self) {
+        let open = self.layout.is_open(Anchor::Bottom) || self.layout.is_open(Anchor::BottomRight);
+        for anchor in [Anchor::Bottom, Anchor::BottomRight] {
+            self.layout.set_open(anchor, !open && !self.layout.docked(anchor).is_empty());
+        }
         self.save_layout();
     }
 
@@ -218,7 +222,7 @@ impl App {
             actions.push(ToolAction::Float(tool));
             ui.close();
         }
-        for (target, glyph) in [(Anchor::Left, icons::LEFT_PANEL_OPEN), (Anchor::Right, icons::RIGHT_PANEL_OPEN), (Anchor::Bottom, icons::DOCK_TO_BOTTOM)] {
+        for (target, glyph) in [(Anchor::Left, icons::LEFT_PANEL_OPEN), (Anchor::Right, icons::RIGHT_PANEL_OPEN), (Anchor::Bottom, icons::DOCK_TO_BOTTOM), (Anchor::BottomRight, icons::VERTICAL_SPLIT)] {
             let here = anchor == target && !floating;
             if widgets::menu_item(ui, th, glyph, &format!("Move to the {}", target.label().to_lowercase()), "", !here) {
                 actions.push(ToolAction::Move(tool, target));
@@ -271,11 +275,11 @@ impl App {
         });
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(10.0);
-            if !self.layout.docked(Anchor::Bottom).is_empty() {
-                let open = self.layout.is_open(Anchor::Bottom);
+            if !self.layout.docked(Anchor::Bottom).is_empty() || !self.layout.docked(Anchor::BottomRight).is_empty() {
+                let open = self.layout.is_open(Anchor::Bottom) || self.layout.is_open(Anchor::BottomRight);
                 let glyph = if open { icons::KEYBOARD_ARROW_DOWN } else { icons::DOCK_TO_BOTTOM };
                 if widgets::icon_button(ui, th, glyph, "Toggle the tool windows").clicked() {
-                    self.toggle_anchor(Anchor::Bottom);
+                    self.toggle_bottom();
                 }
             }
         });
@@ -378,14 +382,15 @@ impl App {
         widgets::divider(ui, th);
     }
 
-    /// Tabs of the tool windows docked at the bottom, with the actions of the one shown.
-    pub(super) fn bottom_tabs(&mut self, ui: &mut Ui, th: &Theme) {
+    /// Tabs of the tool windows docked on a half of the bottom, with the actions of the one
+    /// shown and the button that moves it to the other half (side by side).
+    pub(super) fn bottom_tabs(&mut self, ui: &mut Ui, th: &Theme, anchor: Anchor) {
         let mut actions = Vec::new();
-        let shown = self.layout.active(Anchor::Bottom);
-        // Room for the buttons on the right: hide, menu, and clear / copy for the logs.
+        let shown = self.layout.active(anchor);
+        // Room for the buttons on the right: split, hide, menu, and clear / copy for the logs.
         let buttons = match shown {
-            Some(Tool::Build | Tool::Run | Tool::Tools) => 4.0,
-            Some(_) => 2.0,
+            Some(Tool::Build | Tool::Run | Tool::Tools) => 5.0,
+            Some(_) => 3.0,
             None => 0.0,
         };
         ui.horizontal(|ui| {
@@ -393,10 +398,10 @@ impl App {
             ui.add_space(6.0);
             let tabs_width = (ui.available_width() - buttons * 34.0 - 16.0).max(60.0);
             ui.allocate_ui_with_layout(vec2(tabs_width, 34.0), Layout::left_to_right(Align::Center), |ui| {
-                egui::ScrollArea::horizontal().id_salt("bottom-tool-tabs").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                egui::ScrollArea::horizontal().id_salt(("bottom-tool-tabs", anchor)).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        for tool in self.layout.docked(Anchor::Bottom) {
+                        for tool in self.layout.docked(anchor) {
                             let badge = self.tool_badge(th, tool);
                             let response = widgets::tab(ui, th, Some(tool_icon(tool)), tool.title(), badge, shown == Some(tool));
                             if response.clicked() {
@@ -404,7 +409,7 @@ impl App {
                             }
                             // The tab shown is scrolled into view when it changes (many tabs overflow).
                             if shown == Some(tool) {
-                                let key = egui::Id::unique("bottom-tool-tabs-revealed");
+                                let key = egui::Id::unique(("bottom-tool-tabs-revealed", anchor));
                                 if ui.data(|d| d.get_temp::<Tool>(key)) != Some(tool) {
                                     response.scroll_to_me(None);
                                     ui.data_mut(|d| d.insert_temp(key, tool));
@@ -419,6 +424,11 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
                     self.tool_header_actions(ui, th, tool, &mut actions);
+                    // To the other half: the two shown side by side.
+                    let (target, glyph, tip) = if anchor == Anchor::Bottom { (Anchor::BottomRight, icons::VERTICAL_SPLIT, "Split: show it on the right, beside the others") } else { (Anchor::Bottom, icons::DOCK_TO_BOTTOM, "Back to the left half") };
+                    if widgets::icon_button(ui, th, glyph, tip).clicked() {
+                        actions.push(ToolAction::Move(tool, target));
+                    }
                 });
             }
         });
@@ -543,6 +553,7 @@ impl App {
                 Some(Anchor::Left) => (icons::LEFT_PANEL_OPEN, "Dock on the left"),
                 Some(Anchor::Right) => (icons::RIGHT_PANEL_OPEN, "Dock on the right"),
                 Some(Anchor::Bottom) => (icons::DOCK_TO_BOTTOM, "Dock at the bottom"),
+                Some(Anchor::BottomRight) => (icons::VERTICAL_SPLIT, "Dock at the bottom right"),
                 None => (icons::OPEN_IN_NEW, "Detach into a window"),
             };
             let color = if active { c.on_primary_container } else { c.on_surface };
@@ -578,8 +589,11 @@ fn drop_zones(content: Rect) -> Vec<(Option<Anchor>, Rect)> {
     let left = Rect::from_min_max(content.min, pos2(content.left() + side, content.bottom()));
     let right = Rect::from_min_max(pos2(content.right() - side, content.top()), content.max);
     let low = Rect::from_min_max(pos2(left.right(), content.bottom() - bottom), pos2(right.left(), content.bottom()));
+    // The bottom in two halves: left, and right (side by side with the bottom tool windows).
+    let low_left = Rect::from_min_max(low.min, pos2(low.center().x, low.bottom()));
+    let low_right = Rect::from_min_max(pos2(low.center().x, low.top()), low.max);
     let middle = Rect::from_min_max(pos2(left.right(), content.top()), pos2(right.left(), low.top())).shrink2(vec2(content.width() * 0.08, content.height() * 0.12));
-    vec![(Some(Anchor::Left), left), (Some(Anchor::Right), right), (Some(Anchor::Bottom), low), (None, middle)]
+    vec![(Some(Anchor::Left), left), (Some(Anchor::Right), right), (Some(Anchor::Bottom), low_left), (Some(Anchor::BottomRight), low_right), (None, middle)]
 }
 
 fn floating_id(tool: Tool) -> egui::ViewportId {

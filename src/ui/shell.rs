@@ -11,7 +11,7 @@ use super::icons;
 use super::keymap::Command;
 use super::theme::Theme;
 use super::widgets::{self, Btn};
-use crate::core::build::{BuildAction, Severity};
+use crate::core::build::{BuildAction, OutputKind, Severity};
 use crate::core::db::keys;
 use crate::core::i18n::{tr, trf};
 use crate::core::syntax::SymbolKind;
@@ -212,7 +212,8 @@ impl App {
             let right = full.right() - if right_open || right_stripe { 0.0 } else { 8.0 };
             let bottom = full.bottom() - GAP;
             let mut editor_rect = Rect::from_min_max(full.min, pos2(right, bottom));
-            if self.layout.is_open(Anchor::Bottom) {
+            let halves: Vec<Anchor> = [Anchor::Bottom, Anchor::BottomRight].into_iter().filter(|a| self.layout.is_open(*a)).collect();
+            if !halves.is_empty() {
                 let height = self.bottom_height.clamp(90.0, (full.height() - 140.0).max(90.0));
                 let tools = Rect::from_min_max(pos2(full.left(), bottom - height), pos2(right, bottom));
                 editor_rect.max.y = tools.top() - GAP;
@@ -223,12 +224,29 @@ impl App {
                 if released {
                     self.db.set_setting(keys::BOTTOM_HEIGHT, &self.bottom_height.to_string());
                 }
-                widgets::card_area(ui, tools, c.surface_container_low, |ui| {
-                    self.bottom_tabs(ui, &th);
-                    if let Some(tool) = self.layout.active(Anchor::Bottom) {
-                        self.tool_body(ui, tool);
+                // Both halves open: side by side, the gap between them dragged.
+                let mut cards = vec![(halves[0], tools)];
+                if halves.len() == 2 {
+                    let split = tools.left() + tools.width() * self.bottom_split.clamp(0.15, 0.85);
+                    let left = Rect::from_min_max(tools.min, pos2(split - GAP / 2.0, tools.bottom()));
+                    let right_half = Rect::from_min_max(pos2(split + GAP / 2.0, tools.top()), tools.max);
+                    cards = vec![(Anchor::Bottom, left), (Anchor::BottomRight, right_half)];
+                    let (delta, released) = widgets::sash(ui, &th, "bottom-split", Rect::from_min_max(pos2(left.right(), tools.top()), pos2(right_half.left(), tools.bottom())), true);
+                    if delta != 0.0 {
+                        self.bottom_split = (self.bottom_split + delta / tools.width().max(1.0)).clamp(0.15, 0.85);
                     }
-                });
+                    if released {
+                        self.db.set_setting(keys::BOTTOM_SPLIT, &self.bottom_split.to_string());
+                    }
+                }
+                for (anchor, rect) in cards {
+                    widgets::card_area(ui, rect, c.surface_container_low, |ui| {
+                        self.bottom_tabs(ui, &th, anchor);
+                        if let Some(tool) = self.layout.active(anchor) {
+                            ui.push_id(("bottom-half", anchor), |ui| self.tool_body(ui, tool));
+                        }
+                    });
+                }
             }
             widgets::card_area(ui, editor_rect, c.surface, |ui| {
                 if self.docs.is_empty() {
@@ -2168,6 +2186,7 @@ impl App {
                     "left" => self.layout.move_to(tool, Anchor::Left, None),
                     "right" => self.layout.move_to(tool, Anchor::Right, None),
                     "bottom" => self.layout.move_to(tool, Anchor::Bottom, None),
+                    "bottom-right" => self.layout.move_to(tool, Anchor::BottomRight, None),
                     "float" => self.layout.float(tool),
                     _ => {}
                 }
@@ -2246,6 +2265,16 @@ impl App {
                 None if !text.is_empty() => self.chat_send(text, false),
                 None => {}
             }
+        }
+        if let Some(path) = self.startup.run_log.take() {
+            for line in std::fs::read_to_string(&path).unwrap_or_default().lines() {
+                let line = line.replace("\\e", "\u{1b}");
+                match line.strip_prefix('!') {
+                    Some(error) => self.run_log.push((error.to_string(), OutputKind::Error)),
+                    None => self.run_log.push((line, OutputKind::Standard)),
+                }
+            }
+            self.show_tool(Tool::Run);
         }
         if let Some(command) = self.startup.terminal_run.take() {
             self.run_in_terminal(&command, None, true);

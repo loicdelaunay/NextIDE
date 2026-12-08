@@ -1,6 +1,7 @@
-//! Layout of the tool windows, as in Rider: each one is docked on the left, on the right or at
-//! the bottom, or floats in a window of its own. Every docked side shows one of its tool
-//! windows at a time. Saved as JSON in the settings.
+//! Layout of the tool windows, as in Rider: each one is docked on the left, on the right, at
+//! the bottom or at the bottom right (the bottom then splits in two, side by side), or floats
+//! in a window of its own. Every docked side shows one of its tool windows at a time. Saved as
+//! JSON in the settings.
 
 use serde::{Deserialize, Serialize};
 
@@ -48,16 +49,19 @@ pub enum Anchor {
     Left,
     Right,
     Bottom,
+    /// The right half of the bottom, next to the bottom tool windows.
+    BottomRight,
 }
 
 impl Anchor {
-    pub const ALL: [Anchor; 3] = [Anchor::Left, Anchor::Right, Anchor::Bottom];
+    pub const ALL: [Anchor; 4] = [Anchor::Left, Anchor::Right, Anchor::Bottom, Anchor::BottomRight];
 
     fn index(self) -> usize {
         match self {
             Anchor::Left => 0,
             Anchor::Right => 1,
             Anchor::Bottom => 2,
+            Anchor::BottomRight => 3,
         }
     }
 
@@ -66,7 +70,13 @@ impl Anchor {
             Anchor::Left => "Left",
             Anchor::Right => "Right",
             Anchor::Bottom => "Bottom",
+            Anchor::BottomRight => "Bottom right",
         }
+    }
+
+    /// One of the two halves of the bottom.
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Anchor::Bottom | Anchor::BottomRight)
     }
 }
 
@@ -151,9 +161,10 @@ pub struct ToolLayout {
     placements: Vec<(Tool, Anchor)>,
     /// Tool windows in a window of their own (they keep their side for when they are docked).
     floating: Vec<Tool>,
-    /// The tool window each side shows, and whether the side is open.
-    active: [Option<Tool>; 3],
-    open: [bool; 3],
+    /// The tool window each side shows, and whether the side is open (by `Anchor::index`;
+    /// layouts saved before the bottom right have three).
+    active: Vec<Option<Tool>>,
+    open: Vec<bool>,
     /// Last place of the floating windows.
     #[serde(default)]
     geometry: Vec<(Tool, Geometry)>,
@@ -164,8 +175,8 @@ impl Default for ToolLayout {
         Self {
             placements: Tool::ALL.iter().map(|t| (*t, t.default_anchor())).collect(),
             floating: Vec::new(),
-            active: [Some(Tool::Explorer), Some(Tool::Chat), Some(Tool::Problems)],
-            open: [true, false, false],
+            active: vec![Some(Tool::Explorer), Some(Tool::Chat), Some(Tool::Problems), None],
+            open: vec![true, false, false, false],
             geometry: Vec::new(),
         }
     }
@@ -181,6 +192,8 @@ impl ToolLayout {
             }
         }
         layout.placements.dedup_by_key(|(t, _)| *t);
+        layout.active.resize(Anchor::ALL.len(), None);
+        layout.open.resize(Anchor::ALL.len(), false);
         layout
     }
 
@@ -241,12 +254,13 @@ impl ToolLayout {
     /// The button of a tool window: shows it, or hides its side when it is the one shown.
     /// A floating tool window goes back to its side, hidden.
     pub fn toggle(&mut self, tool: Tool) {
+        let side = self.anchor(tool).index();
         if self.is_floating(tool) {
             self.floating.retain(|t| *t != tool);
-            self.active[self.anchor(tool).index()] = Some(tool);
-            self.open[self.anchor(tool).index()] = false;
+            self.active[side] = Some(tool);
+            self.open[side] = false;
         } else if self.visible(tool) {
-            self.open[self.anchor(tool).index()] = false;
+            self.open[side] = false;
         } else {
             self.show(tool);
         }
@@ -261,9 +275,10 @@ impl ToolLayout {
         let index = before.and_then(|b| self.placements.iter().position(|(t, _)| *t == b)).unwrap_or(self.placements.len());
         self.placements.insert(index, (tool, anchor));
         if from != anchor && self.active[from.index()] == Some(tool) {
-            // The side it left closes if it was showing it, and will show its first window.
+            // The side it left closes if it was showing it, and will show its first window;
+            // from one half of the bottom to the other, the half left stays open: side by side.
             self.active[from.index()] = self.docked(from).first().copied();
-            if was_visible {
+            if was_visible && !(from.is_bottom() && anchor.is_bottom()) {
                 self.open[from.index()] = false;
             }
         }
@@ -312,9 +327,10 @@ impl ToolLayout {
 
     /// Back to the default layout (sides, nothing floating), keeping what is open.
     pub fn reset(&mut self) {
-        let open = self.open;
+        let open = std::mem::take(&mut self.open);
         *self = Self::default();
         self.open = open;
+        self.open.resize(Anchor::ALL.len(), false);
     }
 }
 
@@ -357,5 +373,27 @@ mod tests {
         assert_eq!(old.anchor(Tool::Explorer), Anchor::Bottom);
         assert_eq!(old.anchor(Tool::Chat), Anchor::Right);
         assert_eq!(ToolLayout::from_json("not json"), ToolLayout::default());
+    }
+
+    #[test]
+    fn the_bottom_splits_left_and_right() {
+        let mut layout = ToolLayout::default();
+        layout.show(Tool::Problems);
+        layout.show(Tool::Run);
+        // Run to the right half: the left half keeps showing a tool window, side by side.
+        layout.move_to(Tool::Run, Anchor::BottomRight, None);
+        assert_eq!(layout.docked(Anchor::BottomRight), vec![Tool::Run]);
+        assert!(layout.visible(Tool::Run));
+        assert!(layout.is_open(Anchor::Bottom) && layout.is_open(Anchor::BottomRight));
+        assert_eq!(layout.active(Anchor::Bottom), Some(Tool::Problems));
+        // Hiding one half leaves the other.
+        layout.set_open(Anchor::BottomRight, false);
+        assert!(layout.is_open(Anchor::Bottom) && !layout.visible(Tool::Run));
+        // Back to the left half: the right one is empty, so closed.
+        layout.move_to(Tool::Run, Anchor::Bottom, None);
+        assert!(layout.visible(Tool::Run) && !layout.is_open(Anchor::BottomRight));
+        // Saved and read back.
+        layout.move_to(Tool::Terminal, Anchor::BottomRight, None);
+        assert_eq!(ToolLayout::from_json(&layout.to_json()), layout);
     }
 }

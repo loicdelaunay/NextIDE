@@ -352,6 +352,9 @@ pub struct Startup {
     pub review: bool,
     /// Run this command line in a terminal (scenario of `--terminal-run`).
     pub terminal_run: Option<String>,
+    /// Show the lines of this file in the Run window, as a program's output (`--run-log`;
+    /// a line starting with `!` is written on the error output).
+    pub run_log: Option<PathBuf>,
     /// Open the AI chat and send this request; "draft:…" only types it (scenario of `--chat`).
     pub chat: Option<String>,
     pub light: bool,
@@ -374,7 +377,7 @@ impl Startup {
     /// Scenario options (screenshots, automated runs): such a run never hands over to another
     /// NextIDE.
     pub fn automated(&self) -> bool {
-        self.screenshot.is_some() || self.dump_untranslated.is_some() || self.dialog.is_some() || self.quick.is_some() || self.search.is_some() || self.type_text.is_some() || self.chat.is_some() || self.terminal_run.is_some() || self.build || self.tests || self.review || self.debug || self.hover
+        self.screenshot.is_some() || self.dump_untranslated.is_some() || self.dialog.is_some() || self.quick.is_some() || self.search.is_some() || self.type_text.is_some() || self.chat.is_some() || self.terminal_run.is_some() || self.run_log.is_some() || self.build || self.tests || self.review || self.debug || self.hover
     }
 
     /// What this launch asks of a running NextIDE.
@@ -461,6 +464,8 @@ pub struct App {
     /// Size of the side panel and of the tool windows, dragged with the separators.
     pub(super) side_width: f32,
     pub(super) bottom_height: f32,
+    /// Where the bottom splits, left and right halves both open (0..1 of its width).
+    pub(super) bottom_split: f32,
     /// Editor tab being dragged to a new position.
     pub(super) tab_drag: Option<usize>,
     /// When updates were last looked for (every hour), and the version whose notification
@@ -663,6 +668,7 @@ impl App {
             network: Default::default(),
             side_width: db.setting_f32(keys::SIDE_WIDTH, 300.0).clamp(200.0, 700.0),
             bottom_height: db.setting_f32(keys::BOTTOM_HEIGHT, 240.0).clamp(90.0, 900.0),
+            bottom_split: db.setting_f32(keys::BOTTOM_SPLIT, 0.5).clamp(0.15, 0.85),
             tab_drag: None,
             update_checked_at: None,
             update_notice_closed: None,
@@ -891,7 +897,7 @@ impl App {
             Command::OpenFolder => self.pick_folder(),
             Command::Settings => self.open_settings(self.settings_tab),
             Command::ToggleExplorer => self.toggle_tool(Tool::Explorer),
-            Command::ToggleToolWindows => self.toggle_anchor(Anchor::Bottom),
+            Command::ToggleToolWindows => self.toggle_bottom(),
             Command::ToggleChat => self.toggle_chat(),
             Command::ToggleTerminal => self.toggle_terminal(),
             Command::GitCommit => self.git_commit_shortcut(),

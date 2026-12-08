@@ -1489,4 +1489,8 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("{0} is not found: the automatic choice is used.", "{0} est introuvable : le choix automatique est utilisé."),
     ("Takes effect when NextIDE restarts.", "Prend effet au redémarrage de NextIDE."),
     ("NextIDE could not restart: {0}", "NextIDE n'a pas pu redémarrer : {0}"),
+    ("Move to the bottom right", "Déplacer en bas à droite"),
+    ("Dock at the bottom right", "Ancrer en bas à droite"),
+    ("Split: show it on the right, beside the others", "Diviser : l'afficher à droite, à côté des autres"),
+    ("Back to the left half", "Revenir dans la moitié gauche"),
 ];
