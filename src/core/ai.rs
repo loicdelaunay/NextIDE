@@ -215,10 +215,14 @@ pub enum Thinking {
     Low,
     Medium,
     High,
+    /// `xhigh`: more than high, for the models that offer it.
+    XHigh,
+    /// `max`: as much as the model can.
+    Max,
 }
 
 impl Thinking {
-    pub const ALL: [Thinking; 5] = [Thinking::Default, Thinking::Off, Thinking::Low, Thinking::Medium, Thinking::High];
+    pub const ALL: [Thinking; 7] = [Thinking::Default, Thinking::Off, Thinking::Low, Thinking::Medium, Thinking::High, Thinking::XHigh, Thinking::Max];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -227,6 +231,8 @@ impl Thinking {
             Thinking::Low => "low",
             Thinking::Medium => "medium",
             Thinking::High => "high",
+            Thinking::XHigh => "xhigh",
+            Thinking::Max => "max",
         }
     }
 
@@ -241,6 +247,8 @@ impl Thinking {
             Thinking::Low => "Low",
             Thinking::Medium => "Medium",
             Thinking::High => "High",
+            Thinking::XHigh => "Extra high",
+            Thinking::Max => "Max",
         }
     }
 
@@ -253,6 +261,8 @@ impl Thinking {
             Thinking::Low => "low",
             Thinking::Medium => "medium",
             Thinking::High => "high",
+            Thinking::XHigh => "xhigh",
+            Thinking::Max => "max",
         };
         let switch = ("chat_template_kwargs", json!({ "enable_thinking": self != Thinking::Off }));
         match style {
@@ -276,7 +286,7 @@ impl AiConfig {
     /// The model a chat request goes to: the reasoning one when thinking is on and the provider
     /// has a separate model for it.
     pub fn chat_model(&self) -> &str {
-        let thinking = matches!(self.thinking, Thinking::Low | Thinking::Medium | Thinking::High);
+        let thinking = !matches!(self.thinking, Thinking::Default | Thinking::Off);
         if self.thinking_style == ThinkingStyle::Models && thinking && !self.thinking_model.trim().is_empty() { self.thinking_model.trim() } else { &self.model }
     }
 
@@ -1000,6 +1010,9 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
     fn thinking_styles_choose_fields_and_models() {
         let fields = |thinking: Thinking, style: ThinkingStyle, local: bool| thinking.request_fields(style, local).into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>();
         assert_eq!(fields(Thinking::High, ThinkingStyle::Effort, false), ["reasoning_effort=\"high\""]);
+        assert_eq!(fields(Thinking::XHigh, ThinkingStyle::Effort, false), ["reasoning_effort=\"xhigh\""]);
+        assert_eq!(fields(Thinking::Max, ThinkingStyle::Effort, false), ["reasoning_effort=\"max\""]);
+        assert_eq!(Thinking::from_id("xhigh"), Thinking::XHigh);
         assert_eq!(fields(Thinking::Off, ThinkingStyle::Switch, false), ["chat_template_kwargs={\"enable_thinking\":false}"]);
         assert!(fields(Thinking::High, ThinkingStyle::Models, false).is_empty());
         assert!(fields(Thinking::Default, ThinkingStyle::Effort, false).is_empty());

@@ -18,6 +18,9 @@ pub struct Background {
     pub window: Arc<AtomicIsize>,
     /// The window is hidden, NextIDE waiting in the background.
     pub hidden: Arc<AtomicBool>,
+    /// A tab has unsaved changes (read by the listening thread: a hidden NextIDE without any
+    /// quits at once when an update asks).
+    pub unsaved: Arc<AtomicBool>,
     #[cfg(windows)]
     pub tray: Option<tray::Tray>,
     /// Quitting for real (File > Exit, the icon's Quit), not hiding.
@@ -42,7 +45,15 @@ impl App {
         let ctx = self.ctx.clone();
         let window = self.background.window.clone();
         let hidden = self.background.hidden.clone();
+        let unsaved = self.background.unsaved.clone();
+        let root = self.paths.root.clone();
         self.background.listener = Listener::start(&self.paths.root, move |request| {
+            // An update asks to quit: hidden with nothing to save, at once (a hidden window gets
+            // no frame; its session was saved when it was hidden).
+            if request.quit && hidden.load(Ordering::Relaxed) && !unsaved.load(Ordering::Relaxed) {
+                crate::core::instance::forget(&root);
+                std::process::exit(0);
+            }
             // A hidden window does not draw (Windows): shown first, then the request handled.
             show_native(&window, &hidden);
             let _ = tx.send(Msg::Instance(request));
@@ -101,6 +112,7 @@ impl App {
     /// The close button: the window hides and NextIDE waits in the background, unless it is
     /// quitting or the setting is off. Returns true when the close was turned into hiding.
     pub(super) fn close_to_background(&mut self, ctx: &egui::Context) -> bool {
+        self.background.unsaved.store(self.docs.iter().any(|d| d.buffer.is_modified() && !d.read_only), Ordering::Relaxed);
         if self.background.quitting || !self.keep_in_background() || !ctx.input(|i| i.viewport().close_requested()) {
             return false;
         }
@@ -146,6 +158,13 @@ impl App {
 
     /// A launch handed its request over: the window comes back with what it asked to open.
     pub(super) fn on_instance_request(&mut self, request: Request) {
+        // An update is about to start the new version: the files saved, this one quits.
+        if request.quit {
+            self.save_all();
+            self.save_session();
+            self.quit();
+            return;
+        }
         let was_hidden = self.background.hidden.load(Ordering::Relaxed);
         self.show_window();
         if let Some(path) = request.open {

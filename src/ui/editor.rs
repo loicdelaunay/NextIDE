@@ -364,6 +364,11 @@ pub struct Doc {
     /// The first line on screen in the last frame (a Markdown preview scrolls with it).
     pub top_line: usize,
     pub request_focus: bool,
+    /// The file on disk when the tab last matched it (time and size): another program's change
+    /// is seen when they differ.
+    pub disk_stamp: Option<(std::time::SystemTime, u64)>,
+    /// The file is gone from the disk (said once).
+    pub disk_missing: bool,
 
     /// Diagnostics per source as the server reported them, and resolved against the buffer.
     pub diagnostic_sources: HashMap<String, Vec<LspDiagnostic>>,
@@ -485,6 +490,7 @@ impl Doc {
         let text = String::from_utf8_lossy(&bytes);
         let mut doc = Self::from_text(path, text.strip_prefix('\u{feff}').unwrap_or(&text));
         doc.bom = text.starts_with('\u{feff}');
+        doc.disk_stamp = disk_stamp(path);
         Ok(doc)
     }
 
@@ -530,6 +536,8 @@ impl Doc {
             reveal: false,
             top_line: 0,
             request_focus: true,
+            disk_stamp: None,
+            disk_missing: false,
             diagnostic_sources: HashMap::new(),
             diagnostics: vec![],
             diagnostics_version: 0,
@@ -627,6 +635,8 @@ impl Doc {
         }
         std::fs::write(&self.path, text).map_err(|e| trf("Could not save {0}: {1}", &[&self.name, &e.to_string()]))?;
         self.buffer.mark_saved();
+        self.disk_stamp = disk_stamp(&self.path);
+        self.disk_missing = false;
         Ok(())
     }
 
@@ -4316,4 +4326,10 @@ pub(super) fn show_code_preview(ctx: &egui::Context, th: &Theme, at: Pos2, previ
             }
         });
     });
+}
+
+/// The time and size of a file on disk.
+pub fn disk_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }

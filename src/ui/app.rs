@@ -384,7 +384,7 @@ impl Startup {
     /// What this launch asks of a running NextIDE.
     pub fn request(&self) -> crate::core::instance::Request {
         let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
-        crate::core::instance::Request { open: self.open.as_ref().map(absolute), files: self.files.iter().map(absolute).collect(), goto: self.goto }
+        crate::core::instance::Request { open: self.open.as_ref().map(absolute), files: self.files.iter().map(absolute).collect(), goto: self.goto, quit: false }
     }
 }
 
@@ -553,6 +553,8 @@ pub struct App {
     pub(super) journal: super::refactorpreview::Journal,
     /// The rename field open at a symbol.
     pub(super) inline_rename: Option<super::refactorpreview::InlineRename>,
+    /// Automatic saves and the files changed by other programs.
+    pub(super) disk: super::filewatch::DiskWatch,
     /// The graphics card in use and the cards found (Settings > Advanced).
     pub(super) graphics: super::graphics::Graphics,
     /// Running in the background, and the requests of the next launches.
@@ -728,6 +730,7 @@ impl App {
             protos: Default::default(),
             journal: Default::default(),
             inline_rename: None,
+            disk: Default::default(),
             graphics: Default::default(),
             autostart: None,
             markdown: Default::default(),
@@ -2738,6 +2741,9 @@ impl App {
 
     /// Starts the freshly installed version and closes this one.
     pub(super) fn restart_into_update(&mut self) {
+        // The other windows and the NextIDE waiting in the background save and quit first: the
+        // new version must not hand itself over to one of them, still the old one.
+        crate::core::instance::quit_others(&self.paths.root, std::time::Duration::from_secs(10));
         self.relaunch(|executable| update::restart(executable, &[]));
     }
 
@@ -3102,6 +3108,7 @@ impl App {
         self.handle_lsp_events();
         self.handle_debug_events();
         self.pump_documents(now);
+        self.pump_disk(now);
         self.pump_ai(now);
         self.pump_code_vision(now);
         self.pump_inlay_hints(now);

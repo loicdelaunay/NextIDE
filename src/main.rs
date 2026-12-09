@@ -45,6 +45,7 @@ fn parse_arguments() -> Startup {
             "--wait" => startup.wait = value().parse().unwrap_or(1.0),
             "--background" => startup.background = true,
             "--new-window" => startup.new_window = true,
+            "--quit-others" => {}
             "--bench-frames" => nextide::ui::shell::start_frame_bench(value().parse().unwrap_or(300)),
             "--bench-scroll" => nextide::ui::editor_folding::start_bench(value().parse().unwrap_or(300)),
             "--version" => {
@@ -74,6 +75,12 @@ fn parse_arguments() -> Startup {
 fn main() -> eframe::Result {
     let startup = parse_arguments();
     let paths = WorkspacePaths::for_current_process();
+    // `--quit-others`: what an update does first — every running NextIDE saves and quits.
+    if std::env::args().any(|a| a == "--quit-others") {
+        let count = nextide::core::instance::quit_others(&paths.root, std::time::Duration::from_secs(10));
+        println!("{count} NextIDE asked to quit");
+        return Ok(());
+    }
     // NextIDE already runs: it shows itself and opens what was asked, at once; this process ends.
     if !startup.new_window && !startup.automated() && nextide::core::instance::forward(&paths.root, &startup.request()) {
         return Ok(());

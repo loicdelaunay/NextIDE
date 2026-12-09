@@ -1131,7 +1131,7 @@ impl App {
         });
         // Thinking, as the provider allows it: an effort, on / off, or nothing to choose.
         let style = self.ai_thinking_style();
-        let levels = style.levels();
+        let levels = self.ai_thinking_levels();
         if levels.is_empty() {
             return;
         }
@@ -1141,7 +1141,7 @@ impl App {
         let response = widgets::chip(ui, th, Some(icons::LIGHTBULB), &text, thinking != Thinking::Default).on_hover_text(tr("How much a reasoning model thinks before answering"));
         egui::Popup::menu(&response).width(220.0).show(|ui| {
             widgets::section(ui, th, "Thinking");
-            for level in levels {
+            for level in &levels {
                 let current = level == &thinking || (level == &Thinking::High && style != crate::core::ai::ThinkingStyle::Effort && matches!(thinking, Thinking::Low | Thinking::Medium));
                 if widgets::menu_item(ui, th, if current { icons::CHECK } else { icons::LIGHTBULB }, super::ai::thinking_label(style, *level), "", true) {
                     actions.push(Action::SetThinking(*level));

@@ -333,13 +333,15 @@ pub fn segmented(ui: &mut Ui, th: &Theme, options: &[(&str, &str)], selected: us
     let font = label();
     let widths: Vec<f32> = options.iter().map(|(glyph, text)| 16.0 + if glyph.is_empty() { 0.0 } else { 24.0 } + text_width(ui, tr(text), &font) + 16.0).collect();
     let total: f32 = widths.iter().sum();
+    // Its own ids: two lists with the same first label on a page must not share them.
+    let base = ui.next_auto_id();
     let (rect, _) = ui.allocate_exact_size(vec2(total, 34.0), Sense::hover());
     let c = &th.c;
     let mut clicked = None;
     let mut x = rect.left();
     for (index, ((glyph, text), width)) in options.iter().zip(&widths).enumerate() {
         let segment = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(*width, 34.0));
-        let response = ui.interact(segment, ui.scope_id().with(("segment", *text, index)), Sense::click());
+        let response = ui.interact(segment, base.with(("segment", *text, index)), Sense::click());
         let radius = CornerRadius {
             nw: if index == 0 { 17 } else { 0 },
             sw: if index == 0 { 17 } else { 0 },

@@ -179,6 +179,33 @@ impl App {
         }
     }
 
+    /// The thinking levels offered for the chat's model: those of the provider's style; for a
+    /// reasoning effort, the ones set for this model (Settings > AI), all by default.
+    pub(super) fn ai_thinking_levels(&self) -> Vec<ai::Thinking> {
+        let style = self.ai_thinking_style();
+        let levels = style.levels().to_vec();
+        if style != ThinkingStyle::Effort {
+            return levels;
+        }
+        match self.ai_level_table().get(&self.ai_chat_model()) {
+            Some(offered) => levels.into_iter().filter(|l| *l == ai::Thinking::Default || offered.contains(l)).collect(),
+            None => levels,
+        }
+    }
+
+    fn ai_level_table(&self) -> HashMap<String, Vec<ai::Thinking>> {
+        let value: serde_json::Value = self.db.setting(keys::AI_MODEL_LEVELS).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        value.as_object().into_iter().flatten().map(|(model, ids)| (model.clone(), ids.as_array().into_iter().flatten().filter_map(|id| id.as_str()).map(ai::Thinking::from_id).collect())).collect()
+    }
+
+    /// The levels offered for the chat's model.
+    fn set_ai_thinking_levels(&mut self, levels: Vec<ai::Thinking>) {
+        let mut table = self.ai_level_table();
+        table.insert(self.ai_chat_model(), levels);
+        let value: serde_json::Map<String, serde_json::Value> = table.into_iter().map(|(model, levels)| (model, serde_json::json!(levels.iter().map(|l| l.id()).collect::<Vec<_>>()))).collect();
+        self.db.set_setting(keys::AI_MODEL_LEVELS, &serde_json::Value::Object(value).to_string());
+    }
+
     /// The chat's model back to its known (or automatic) tokens.
     fn reset_ai_model_tokens(&mut self) {
         let mut table = self.ai_token_table();
@@ -671,7 +698,8 @@ impl App {
             }
 
             let style = self.ai_thinking_style();
-            let levels = style.levels();
+            let levels = self.ai_thinking_levels();
+            let levels = levels.as_slice();
             if !levels.is_empty() {
                 let thinking = ai::Thinking::from_id(&self.db.setting_or(keys::AI_THINKING, "default"));
                 let mut chosen_thinking = thinking;
@@ -681,14 +709,50 @@ impl App {
                     _ => tr("How much a reasoning model thinks before answering (reasoning effort). Models that do not reason ignore it.").to_string(),
                 };
                 row(ui, "Thinking", &detail, &mut |ui| {
-                    let options: Vec<(&str, &str)> = levels.iter().map(|t| ("", thinking_label(style, *t))).collect();
                     let selected = levels.iter().position(|t| *t == thinking).or_else(|| (thinking != ai::Thinking::Off && thinking != ai::Thinking::Default).then(|| levels.len() - 1)).unwrap_or(0);
-                    if let Some(clicked) = widgets::segmented(ui, th, &options, selected) {
-                        chosen_thinking = levels[clicked];
+                    if levels.len() <= 4 {
+                        let options: Vec<(&str, &str)> = levels.iter().map(|t| ("", thinking_label(style, *t))).collect();
+                        if let Some(clicked) = widgets::segmented(ui, th, &options, selected) {
+                            chosen_thinking = levels[clicked];
+                        }
+                    } else {
+                        // Many levels (up to xhigh and max): a list.
+                        egui::ComboBox::from_id_salt("ai-thinking").width(180.0).selected_text(egui::RichText::new(tr(thinking_label(style, levels[selected]))).font(widgets::body())).show_ui(ui, |ui| {
+                            for level in levels {
+                                if ui.selectable_label(*level == levels[selected], tr(thinking_label(style, *level))).clicked() {
+                                    chosen_thinking = *level;
+                                }
+                            }
+                        });
                     }
                 });
                 if chosen_thinking != thinking {
                     self.db.set_setting(keys::AI_THINKING, chosen_thinking.id());
+                }
+                // The levels this model offers (an effort): xhigh and max for the models that take them.
+                if style == ThinkingStyle::Effort {
+                    let offered = levels.to_vec();
+                    let mut toggled = None;
+                    row(ui, "Levels of this model", "The thinking levels offered for this model (sent as its reasoning effort): untick those it does not accept.", &mut |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            // Laid out from the right: the levels in reverse, to read low to max.
+                            for level in ai::Thinking::ALL.into_iter().rev().filter(|l| *l != ai::Thinking::Default) {
+                                if widgets::chip(ui, th, None, level.label(), offered.contains(&level)).clicked() {
+                                    toggled = Some(level);
+                                }
+                            }
+                        });
+                    });
+                    if let Some(level) = toggled {
+                        let mut next: Vec<ai::Thinking> = offered.into_iter().filter(|l| *l != ai::Thinking::Default).collect();
+                        if let Some(at) = next.iter().position(|l| *l == level) {
+                            next.remove(at);
+                        } else {
+                            next.push(level);
+                        }
+                        next.sort_by_key(|l| ai::Thinking::ALL.iter().position(|a| a == l));
+                        self.set_ai_thinking_levels(next);
+                    }
                 }
             }
 
@@ -987,7 +1051,7 @@ impl App {
                 }
             });
             let help = match style {
-                ThinkingStyle::Effort => "reasoning_effort low / medium / high: OpenAI-style reasoning models (o-series, GPT-5, gpt-oss…).",
+                ThinkingStyle::Effort => "reasoning_effort low / medium / high / xhigh / max: OpenAI-style reasoning models (o-series, GPT-5, gpt-oss…).",
                 ThinkingStyle::Models => "One model reasons and another answers at once (like deepseek-reasoner and deepseek-chat): thinking picks the model.",
                 ThinkingStyle::Switch => "chat_template_kwargs.enable_thinking: hybrid models such as Qwen3 on vLLM, SGLang, llama.cpp or LM Studio.",
                 ThinkingStyle::None => "The model does not reason, or decides alone: no thinking setting is sent.",

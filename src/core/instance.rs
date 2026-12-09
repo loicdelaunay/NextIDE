@@ -2,6 +2,9 @@
 //! a file opened from the system's "Open with", the login) hands what it was asked to open to
 //! the running NextIDE, which shows its window at once, and quits. The running instance
 //! listens on a local port written, with a secret token, in `instance.json` of the workspace.
+//! Every NextIDE (other windows, the one waiting hidden in the background) also leaves a record
+//! in `instances/`, so that an update can ask them all to save and quit before the new version
+//! starts.
 
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -21,6 +24,9 @@ pub struct Request {
     /// 1-based line and 0-based column of the first file.
     #[serde(default)]
     pub goto: Option<(usize, usize)>,
+    /// Save and quit (an update is about to start the new version).
+    #[serde(default)]
+    pub quit: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,6 +43,8 @@ struct Message {
 }
 
 const FILE: &str = "instance.json";
+/// The records of every running NextIDE, one per process.
+const ALL: &str = "instances";
 
 fn token() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -51,25 +59,31 @@ fn token() -> String {
         .collect()
 }
 
-/// The running instance that takes the requests of the others.
+/// A running NextIDE listening for the requests of the others.
 pub struct Listener {
     file: PathBuf,
+    own: PathBuf,
+    primary: bool,
 }
 
 impl Listener {
-    /// Becomes the instance the others hand their requests to, unless a running one already is
-    /// (None then). `on_request` is called on the listening thread.
+    /// Listens for requests (a quit before an update, at least), and becomes the instance the
+    /// next launches hand their requests to unless a running one already is. `on_request` is
+    /// called on the listening thread.
     pub fn start(dir: &Path, on_request: impl Fn(Request) + Send + 'static) -> Option<Listener> {
         let file = dir.join(FILE);
-        if ping(&file) {
-            return None;
-        }
+        let primary = !ping(&file);
         let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
         let port = listener.local_addr().ok()?.port();
         let token = token();
         let record = Record { pid: std::process::id(), port, token: token.clone() };
-        std::fs::create_dir_all(dir).ok()?;
-        std::fs::write(&file, serde_json::to_string(&record).ok()?).ok()?;
+        let text = serde_json::to_string(&record).ok()?;
+        std::fs::create_dir_all(dir.join(ALL)).ok()?;
+        let own = own_record(dir);
+        std::fs::write(&own, &text).ok()?;
+        if primary {
+            std::fs::write(&file, &text).ok()?;
+        }
         std::thread::Builder::new()
             .name("nextide-instance".into())
             .spawn(move || {
@@ -89,13 +103,53 @@ impl Listener {
                 }
             })
             .ok()?;
-        Some(Listener { file })
+        Some(Listener { file, own, primary })
+    }
+
+    /// The next launches hand their requests to this one.
+    pub fn is_primary(&self) -> bool {
+        self.primary
     }
 }
 
+fn own_record(dir: &Path) -> PathBuf {
+    dir.join(ALL).join(format!("{}.json", std::process::id()))
+}
+
+/// Removes this process's records (it quits without its `Listener` being dropped).
+pub fn forget(dir: &Path) {
+    let _ = std::fs::remove_file(own_record(dir));
+    let file = dir.join(FILE);
+    if std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Record>(&t).ok()).is_some_and(|r| r.pid == std::process::id()) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// Asks every other running NextIDE of the workspace `dir` to save and quit, and waits (`wait`
+/// at most) for them to be gone. Returns how many were asked; records left by a NextIDE that
+/// no longer runs are removed.
+pub fn quit_others(dir: &Path, wait: Duration) -> usize {
+    let me = own_record(dir);
+    let records: Vec<PathBuf> = std::fs::read_dir(dir.join(ALL)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| *p != me && p.extension().is_some_and(|e| e == "json")).collect();
+    let mut asked = Vec::new();
+    for record in records {
+        if send(&record, Some(&Request { quit: true, ..Default::default() })) {
+            asked.push(record);
+        } else {
+            let _ = std::fs::remove_file(&record);
+        }
+    }
+    let deadline = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < deadline && asked.iter().any(|record| record.exists() && ping(record)) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    asked.len()
+}
+
 impl Drop for Listener {
-    /// The record goes with the instance that wrote it.
+    /// The records go with the instance that wrote them.
     fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.own);
         let ours = std::fs::read_to_string(&self.file).ok().and_then(|t| serde_json::from_str::<Record>(&t).ok()).is_some_and(|r| r.pid == std::process::id());
         if ours {
             let _ = std::fs::remove_file(&self.file);
@@ -147,7 +201,7 @@ mod tests {
         let received: Arc<Mutex<Vec<Request>>> = Arc::default();
         let sink = received.clone();
         // No instance yet: nothing takes the request.
-        let request = Request { open: None, files: vec![PathBuf::from("/src/Program.cs")], goto: Some((12, 0)) };
+        let request = Request { open: None, files: vec![PathBuf::from("/src/Program.cs")], goto: Some((12, 0)), quit: false };
         assert!(!forward(&dir, &request));
         let listener = Listener::start(&dir, move |r| sink.lock().unwrap().push(r)).expect("listening");
         // The record names this process: it does not forward to itself.
@@ -164,6 +218,27 @@ mod tests {
         assert_eq!(received.lock().unwrap().len(), 1);
         drop(listener);
         assert!(!dir.join(FILE).exists(), "the record goes with its instance");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_asks_every_other_instance_to_quit() {
+        let dir = std::env::temp_dir().join(format!("nextide-instances-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let received: Arc<Mutex<Vec<Request>>> = Arc::default();
+        let sink = received.clone();
+        let listener = Listener::start(&dir, move |r| sink.lock().unwrap().push(r)).expect("listening");
+        assert!(listener.is_primary());
+        assert!(dir.join(ALL).join(format!("{}.json", std::process::id())).exists(), "every instance has its record");
+        // Another NextIDE (its record copied with another pid), and one that no longer runs.
+        let record: Record = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        std::fs::write(dir.join(ALL).join("1.json"), serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone() }).unwrap()).unwrap();
+        std::fs::write(dir.join(ALL).join("2.json"), serde_json::to_string(&Record { pid: record.pid + 2, port: 1, token: "gone".into() }).unwrap()).unwrap();
+        assert_eq!(quit_others(&dir, Duration::from_millis(300)), 1);
+        assert_eq!(received.lock().unwrap().as_slice(), &[Request { quit: true, ..Default::default() }]);
+        assert!(!dir.join(ALL).join("2.json").exists(), "a record left by a NextIDE gone is removed");
+        drop(listener);
+        assert!(!dir.join(ALL).join(format!("{}.json", std::process::id())).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -91,6 +91,11 @@ impl Buffer {
         self.version != self.saved_version
     }
 
+    /// Shown as modified: what the tab holds is not what the file holds.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_version = u64::MAX;
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved_version = self.version;
         // A save is a natural undo boundary.

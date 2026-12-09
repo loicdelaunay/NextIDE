@@ -122,6 +122,8 @@ pub enum Dialog {
     RunConfigs(RunConfigsState),
     /// What a refactoring is going to change, before it does (Rider's refactoring preview).
     RefactorPreview(Box<super::refactorpreview::RefactorPreview>),
+    /// Open files another program changed: reload them or keep NextIDE's version.
+    ExternalChanges { files: Vec<PathBuf>, remember: bool },
 }
 
 /// A runnable project, as the run configurations dialog offers it.
@@ -397,6 +399,46 @@ impl App {
                             }
                         });
                         if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+
+                Dialog::ExternalChanges { files, remember } => {
+                    ui.set_width(540.0);
+                    let title = if files.len() == 1 { trf("{0} changed on disk", &[&files[0].file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]) } else { trf("{0} files changed on disk", &[&files.len().to_string()]) };
+                    dialog_title(ui, &th, icons::SYNC, &title);
+                    ui.add(egui::Label::new(egui::RichText::new(tr("Another program changed these files. Reload them in NextIDE, or keep NextIDE's version (saving it then writes it over the file).")).font(widgets::body()).color(c.on_surface_variant)).wrap());
+                    let root = self.solution.as_ref().map(|s| s.root.clone());
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for path in files.iter() {
+                            let unsaved = self.doc_index(path).is_some_and(|i| self.docs[i].buffer.is_modified());
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                super::fileicons::paint(ui.painter(), rect.center(), 15.0, path, false);
+                                let shown = root.as_ref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path).display().to_string();
+                                widgets::text(ui, shown, widgets::body(), c.on_surface);
+                            });
+                            if unsaved {
+                                widgets::text(ui, "     Unsaved changes here: reloading replaces them (Ctrl+Z brings them back).", widgets::small(), c.warning);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        widgets::switch(ui, &th, remember);
+                        ui.add(egui::Label::new(egui::RichText::new(tr("Remember my choice (Settings > Editor); a tab with unsaved changes is always asked about.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
+                    });
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(ui, &th, Btn::Filled, Some(icons::REFRESH), "Reload").clicked() {
+                            let (files, remember) = (files.clone(), *remember);
+                            self.answer_external_changes(&files, true, remember);
+                            keep = false;
+                        }
+                        if widgets::button(ui, &th, Btn::Text, None, "Keep NextIDE's version").clicked() {
+                            let (files, remember) = (files.clone(), *remember);
+                            self.answer_external_changes(&files, false, remember);
                             keep = false;
                         }
                     });
@@ -886,6 +928,38 @@ impl App {
         ui.add_space(4.0);
         }
         if page == SettingsTab::Editor {
+            // Saving and the files changed by other programs.
+            {
+                use super::filewatch::{AutoSave, External};
+                let mode = self.auto_save();
+                let mut picked = None;
+                setting_row(ui, "Save automatically", "After some seconds without typing, or when NextIDE loses the focus (another application, the desktop). Generated pages and previews are not saved.", &mut |ui| {
+                    let labels: Vec<(&str, &str)> = AutoSave::ALL.iter().map(|m| ("", m.title())).collect();
+                    picked = widgets::segmented(ui, th, &labels, AutoSave::ALL.iter().position(|m| *m == mode).unwrap_or(0));
+                });
+                if let Some(index) = picked {
+                    self.db.set_setting(keys::AUTO_SAVE, AutoSave::ALL[index].id());
+                }
+                if mode == AutoSave::Delay {
+                    let mut delay = self.auto_save_delay();
+                    setting_row(ui, "Delay before saving", "Seconds without typing.", &mut |ui| {
+                        ui.add(egui::DragValue::new(&mut delay).range(0.5..=600.0).speed(0.5).suffix(" s"));
+                    });
+                    if (delay - self.auto_save_delay()).abs() > f64::EPSILON {
+                        self.db.set_setting(keys::AUTO_SAVE_DELAY, &delay.to_string());
+                    }
+                }
+                let external = self.external_changes();
+                let mut picked = None;
+                setting_row(ui, "Files changed by another program", "An open file changed on disk (Git, a generator, another editor): ask, reload it, or keep NextIDE's version. A tab with unsaved changes is always asked about; a reload is undone with Ctrl+Z.", &mut |ui| {
+                    let labels: Vec<(&str, &str)> = External::ALL.iter().map(|m| ("", m.title())).collect();
+                    picked = widgets::segmented(ui, th, &labels, External::ALL.iter().position(|m| *m == external).unwrap_or(0));
+                });
+                if let Some(index) = picked {
+                    self.db.set_setting(keys::EXTERNAL_CHANGES, External::ALL[index].id());
+                }
+                ui.add_space(6.0);
+            }
             let mut size = self.th.editor_font_size;
             setting_row(ui, "Font size", "JetBrains Mono", &mut |ui| {
                 if widgets::icon_button(ui, th, icons::ADD, "Larger").clicked() {

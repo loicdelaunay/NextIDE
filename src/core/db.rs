@@ -360,6 +360,12 @@ pub mod keys {
     pub const GODOT_EXECUTABLE: &str = "engines.godot";
     pub const SIDE_WIDTH: &str = "layout.side.width";
     pub const BOTTOM_HEIGHT: &str = "layout.bottom.height";
+    /// Save automatically: off, delay (after `AUTO_SAVE_DELAY` seconds without typing), focus
+    /// (when NextIDE loses the focus).
+    pub const AUTO_SAVE: &str = "files.autoSave";
+    pub const AUTO_SAVE_DELAY: &str = "files.autoSaveDelay";
+    /// A file changed by another program: ask, reload, keep (NextIDE's version).
+    pub const EXTERNAL_CHANGES: &str = "files.externalChanges";
     /// Refactorings (renames, changes of several files) are shown before they are applied.
     pub const REFACTOR_PREVIEW: &str = "refactor.preview";
     /// Where the bottom splits when both of its halves are open (0..1 of its width).
@@ -463,6 +469,8 @@ pub mod keys {
     /// Context size of the chat (tokens, 0 automatic) and the model's thinking level.
     pub const AI_CONTEXT: &str = "ai.context";
     pub const AI_THINKING: &str = "ai.thinking";
+    /// The thinking levels offered for each model (JSON: model → ["low", "xhigh"…]).
+    pub const AI_MODEL_LEVELS: &str = "ai.modelLevels";
     /// How the OpenAI-compatible provider turns reasoning on (`ai::ThinkingStyle` id), and the
     /// model that reasons when it is a separate one.
     pub const AI_THINKING_STYLE: &str = "ai.thinkingStyle";
