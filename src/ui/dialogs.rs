@@ -121,6 +121,8 @@ pub enum Dialog {
     References { project: PathBuf, others: Vec<(PathBuf, bool, bool)> },
     /// Rider's Run/Debug Configurations.
     RunConfigs(RunConfigsState),
+    /// What a refactoring is going to change, before it does (Rider's refactoring preview).
+    RefactorPreview(Box<super::refactorpreview::RefactorPreview>),
 }
 
 /// A runnable project, as the run configurations dialog offers it.
@@ -230,7 +232,7 @@ fn resource_icon(kind: &ResourceKind) -> &'static str {
     }
 }
 
-fn dialog_title(ui: &mut Ui, th: &Theme, glyph: &str, title: &str) {
+pub(super) fn dialog_title(ui: &mut Ui, th: &Theme, glyph: &str, title: &str) {
     ui.horizontal(|ui| {
         widgets::icon(ui, glyph, 24.0, th.c.secondary);
         ui.add_space(4.0);
@@ -245,6 +247,7 @@ impl App {
         let th = self.th.clone();
         let c = th.c;
         let mut keep = true;
+        let mut apply_preview = false;
 
         let modal = egui::Modal::new(Id::unique("nextide-dialog")).frame(widgets::dialog_frame(&th)).backdrop_color(Theme::alpha(egui::Color32::BLACK, if th.dark { 0.6 } else { 0.4 })).show(ui.ctx(), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -403,6 +406,12 @@ impl App {
                         }
                     });
                 }
+
+                Dialog::RefactorPreview(preview) => match self.refactor_preview_ui(ui, &th, preview) {
+                    super::refactorpreview::Outcome::Keep => {}
+                    super::refactorpreview::Outcome::Cancel => keep = false,
+                    super::refactorpreview::Outcome::Apply => apply_preview = true,
+                },
 
                 Dialog::Rename { path, at, original, name, focus } => {
                     ui.set_width(420.0);
@@ -714,6 +723,13 @@ impl App {
         if modal.should_close() {
             keep = false;
         }
+        if apply_preview {
+            if let Dialog::RefactorPreview(preview) = dialog {
+                let preview = *preview;
+                self.apply_refactor_plan(preview.plan, preview.rename, preview.then);
+            }
+            return;
+        }
         if keep && self.dialog.is_none() {
             self.dialog = Some(dialog);
         }
@@ -1008,6 +1024,15 @@ impl App {
         if page == SettingsTab::Features {
             use crate::core::completion::Options;
             use std::sync::atomic::Ordering;
+            widgets::text(ui, "Refactoring", egui::FontId::new(14.0, super::theme::medium()), c.primary);
+            let mut preview = self.preview_refactorings();
+            setting_row(ui, "Preview refactorings", "As in Rider: before a rename, or a refactoring that changes several files, every change file by file and line by line, to untick; for a rename, the old name the language server leaves (comments, strings, other files) to tick; checked once applied.", &mut |ui| {
+                widgets::switch(ui, th, &mut preview);
+            });
+            if preview != self.preview_refactorings() {
+                self.db.set_setting_bool(keys::REFACTOR_PREVIEW, preview);
+            }
+            ui.add_space(8.0);
             widgets::text(ui, "Completion", egui::FontId::new(14.0, super::theme::medium()), c.primary);
             ui.add(egui::Label::new(egui::RichText::new(tr("What NextIDE adds after the item you accept with Enter or Tab, as in Rider. Nothing is added in the middle of a line.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
             ui.add_space(8.0);

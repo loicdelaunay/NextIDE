@@ -360,6 +360,8 @@ pub mod keys {
     pub const GODOT_EXECUTABLE: &str = "engines.godot";
     pub const SIDE_WIDTH: &str = "layout.side.width";
     pub const BOTTOM_HEIGHT: &str = "layout.bottom.height";
+    /// Refactorings (renames, changes of several files) are shown before they are applied.
+    pub const REFACTOR_PREVIEW: &str = "refactor.preview";
     /// Where the bottom splits when both of its halves are open (0..1 of its width).
     pub const BOTTOM_SPLIT: &str = "layout.bottom.split";
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";

@@ -59,6 +59,7 @@ pub mod recentfiles;
 pub mod osdrag;
 pub mod publish;
 pub mod refactor;
+pub mod refactorpreview;
 pub mod remote_ui;
 pub mod panels;
 pub mod plugins_ui;

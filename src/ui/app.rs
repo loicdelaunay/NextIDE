@@ -172,7 +172,8 @@ pub(super) enum Pending {
     /// A type hint clicked: the type, by name when the server does not know it.
     TypeDefinition { name: String },
     References,
-    Rename,
+    /// A rename: the old and the new name (for the preview and the check).
+    Rename { old: String, new: String },
     Format { path: PathBuf, version: u64, save: bool },
     CodeActions { path: PathBuf, version: u64, at: usize },
     ResolveCodeAction { kind: ServerKind, title: String },
@@ -1791,8 +1792,9 @@ impl App {
         self.sync_doc(index);
         let Some(kind) = self.server_kind(index) else { return };
         let (Some(lsp), Some(doc)) = (self.client(kind), self.docs.get(index)) else { return };
+        let old = doc.buffer.slice(doc.buffer.word_range(at));
         let id = lsp.rename(path, Self::lsp_position(doc, at), new_name);
-        self.pending.insert((kind, id), Pending::Rename);
+        self.pending.insert((kind, id), Pending::Rename { old, new: new_name.to_string() });
     }
 
     /// Inlay hints of the files on screen (the active tab of each group), once typing pauses.
@@ -1975,7 +1977,7 @@ impl App {
                     let value = match result {
                         Ok(value) => value,
                         Err(error) => {
-                            if matches!(pending, Pending::Rename | Pending::Format { .. }) {
+                            if matches!(pending, Pending::Rename { .. } | Pending::Format { .. }) {
                                 self.error(error.clone());
                             }
                             // Overloads not described: the list shows the first one.
@@ -2115,14 +2117,7 @@ impl App {
                     }
                 }
             }
-            Pending::Rename => {
-                let (count, files) = self.apply_workspace_edit(&value);
-                if count == 0 {
-                    self.toast("Nothing was renamed.", None);
-                    return;
-                }
-                self.toast(trf("Renamed {0} occurrence(s) in {1} file(s).", &[&count.to_string(), &files.to_string()]), None);
-            }
+            Pending::Rename { old, new } => self.rename_answered(&value, old, new),
             Pending::CodeActions { path, version, at } => {
                 if let Some(index) = self.doc_index(&path) {
                     let own = self.own_code_actions(index, at);
@@ -2295,11 +2290,15 @@ impl App {
 
     pub(super) fn run_code_action(&mut self, kind: ServerKind, action: &serde_json::Value, title: &str) {
         let mut applied = 0;
-        if let Some(edit) = action.get("edit") {
-            applied = self.apply_workspace_edit(edit).0;
-        }
         // A bare Command, or a CodeAction with a command: the server applies the change itself.
         let command = if action.get("command").is_some_and(|c| c.is_string()) { Some(action.clone()) } else { action.get("command").cloned() };
+        if let Some(edit) = action.get("edit") {
+            // Several files changed: shown first (the command runs once it is applied).
+            if self.preview_code_action_edit(kind, title, edit, command.clone()) {
+                return;
+            }
+            applied = self.apply_workspace_edit(edit).0;
+        }
         if let Some(command) = command {
             if let Some(client) = self.client(kind) {
                 let id = client.execute_command(&command);
