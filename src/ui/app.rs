@@ -2512,13 +2512,18 @@ impl App {
         let configuration = self.configuration.clone();
         let launch = config.resolve();
         self.run_log.push((format!("Run configuration: {}", config.name), OutputKind::Info));
+        let packaged = crate::core::winapp::packaged_framework(&project, launch.framework.as_deref());
         self.spawn(move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
             let output = move |line, kind| {
                 let _ = line_tx.send(Msg::Output(Log::Run, line, kind));
                 line_ctx.request_repaint();
             };
-            let result = if project.is_dotnet() {
+            let result = if let Some(framework) = packaged {
+                // MAUI / WinUI 3 packaged as MSIX: registered and started by its id, as Visual
+                // Studio does (its .exe alone stops at once with 0xC000027B).
+                build::run_packaged_windows(&env, &project, &configuration, &framework, launch.build, &cancel, output, |_| {})
+            } else if project.is_dotnet() {
                 build::run_project(&env, &project, &configuration, &launch, &cancel, output)
             } else {
                 build::run_native_project(&paths, &project, &configuration, &launch, &cancel, output)

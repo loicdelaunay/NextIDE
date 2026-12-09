@@ -100,6 +100,7 @@ pub mod toolchain;
 pub mod unittest;
 pub mod visual_rows;
 pub mod update;
+pub mod winapp;
 pub mod xaml;
 pub mod usersecrets;
 

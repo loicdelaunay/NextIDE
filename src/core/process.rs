@@ -77,6 +77,53 @@ impl CancelToken {
     fn attach(&self, pid: Option<u32>) {
         *self.child.lock().unwrap_or_else(|p| p.into_inner()) = pid;
     }
+
+    /// A process that is not a child (an app Windows started): stopping kills it.
+    pub fn watch(&self, pid: Option<u32>) {
+        self.attach(pid);
+        if let Some(pid) = pid.filter(|_| self.is_cancelled()) {
+            kill_tree(pid);
+        }
+    }
+}
+
+/// Waits for a process that is not a child to exit. Returns its exit code (when the system
+/// gives it), or `None` when the wait was cancelled.
+pub fn wait_pid(pid: u32, cancel: &CancelToken) -> Option<Option<i32>> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: a handle opened here, waited on and closed here.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return Some(None);
+            }
+            while WaitForSingleObject(handle, 200) == WAIT_TIMEOUT {
+                if cancel.is_cancelled() {
+                    CloseHandle(handle);
+                    return None;
+                }
+            }
+            let mut code = 0u32;
+            let known = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            Some(known.then_some(code as i32))
+        }
+    }
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else { return Some(None) };
+        // SAFETY: signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Some(None)
+    }
 }
 
 /// Kills a process and everything it spawned (`dotnet run` → the app, MSBuild nodes…).

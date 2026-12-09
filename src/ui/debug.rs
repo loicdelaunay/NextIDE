@@ -239,6 +239,10 @@ impl App {
         let configuration = self.configuration.clone();
         let launch = config.resolve();
         self.run_log.push((format!("Run configuration: {}", config.name), OutputKind::Info));
+        if let Some(framework) = crate::core::winapp::packaged_framework(&project, launch.framework.as_deref()) {
+            self.debug_packaged_app(project, framework, launch);
+            return;
+        }
         if !launch.build {
             // Not built first: the output of the last build is launched.
             self.spawn(move |tx, _| {
@@ -264,6 +268,33 @@ impl App {
                 let target = build::resolve_target_path(&env, &project, &configuration, launch.framework.as_deref()).map(|dll| (dll, launch));
                 let _ = tx.send(Msg::DebugReady(target));
             }
+        });
+    }
+
+    /// Debug of a packaged Windows app (MAUI or WinUI 3, MSIX): it is built, registered and
+    /// started by its id in the Run window, then the debugger attaches to its process.
+    fn debug_packaged_app(&mut self, project: crate::core::project::Project, framework: String, launch: crate::core::runconfig::Launch) {
+        self.show_tool(Tool::Run);
+        self.run_log.push((tr("Packaged Windows app: it is started by Windows, then the debugger attaches to it (code that runs before the attach does not stop at breakpoints).").to_string(), OutputKind::Info));
+        let cancel = CancelToken::new();
+        self.run_cancel = Some(cancel.clone());
+        let env = self.env.clone();
+        let configuration = self.configuration.clone();
+        let name = project.name.clone();
+        self.spawn(move |tx, ctx| {
+            let (line_tx, line_ctx, attach_tx) = (tx.clone(), ctx.clone(), tx.clone());
+            let output = move |line, kind| {
+                let _ = line_tx.send(Msg::Output(Log::Run, line, kind));
+                line_ctx.request_repaint();
+            };
+            let started = move |pid: u32| {
+                super::tech::send(&attach_tx, move |app| {
+                    let process = crate::core::processes::ProcessInfo { pid, name, command: String::new(), dotnet: true };
+                    app.attach_debugger(process, false);
+                });
+            };
+            let result = build::run_packaged_windows(&env, &project, &configuration, &framework, launch.build, &cancel, output, started);
+            let _ = tx.send(Msg::RunFinished(result));
         });
     }
 

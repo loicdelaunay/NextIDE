@@ -2,6 +2,7 @@
 //! npm and CMake. Compiler output is turned into structured diagnostics.
 
 use super::paths::WorkspacePaths;
+use super::i18n::{tr, trf};
 use super::process::{self, CancelToken, ProcessSpec};
 use super::project::Project;
 use super::runconfig::Launch;
@@ -264,6 +265,98 @@ pub fn run_project(
         Some(code) => output(format!("Process finished with exit code {code}."), OutputKind::Error),
     }
     Ok(code)
+}
+
+/// Builds a packaged Windows app (MAUI or WinUI 3, MSIX), registers its layout with Windows,
+/// starts it by its application id and follows its process until it exits or is stopped:
+/// started from its .exe, such an app stops at once (0xC000027B). `started` receives the
+/// process id (the debugger attaches to it).
+#[allow(clippy::too_many_arguments)]
+pub fn run_packaged_windows(
+    env: &DotnetEnv,
+    project: &Project,
+    configuration: &str,
+    framework: &str,
+    build: bool,
+    cancel: &CancelToken,
+    output: impl Fn(String, OutputKind) + Send + Sync + 'static,
+    started: impl FnOnce(u32),
+) -> Res<Option<i32>> {
+    use super::winapp;
+    let output = Arc::new(output);
+    if build {
+        let path = project.path.to_string_lossy().to_string();
+        let args = ["build", path.as_str(), "-c", configuration, "-f", framework, "-nologo", "-tl:off", "-clp:NoSummary", "-p:GenerateFullPaths=true"];
+        let spec = env.dotnet(&args, Some(project.dir()))?;
+        output(spec.display(), OutputKind::Command);
+        let line_output = output.clone();
+        let code = process::run(&spec, cancel, move |line, _| {
+            let kind = match parse_msbuild_line(line) {
+                Some(d) if d.severity == Severity::Error => OutputKind::Error,
+                Some(_) => OutputKind::Warning,
+                None => OutputKind::Standard,
+            };
+            line_output(line.to_string(), kind)
+        })?;
+        match code {
+            None => {
+                output("Build cancelled.".into(), OutputKind::Info);
+                return Ok(None);
+            }
+            Some(0) => {}
+            Some(code) => return Err(trf("Build failed (exit code {0}): the app was not started.", &[&code.to_string()])),
+        }
+    }
+    let manifest = winapp::find_manifest(project.dir(), configuration, framework)
+        .ok_or_else(|| trf("No AppxManifest.xml under bin\\{0}\\{1}: the build did not produce the app's package layout.", &[configuration, framework]))?;
+    let identity = std::fs::read_to_string(&manifest).ok().as_deref().and_then(winapp::manifest_identity).ok_or_else(|| trf("Could not read the package identity in {0}.", &[&manifest.to_string_lossy()]))?;
+    output(trf("Registering the package {0} (MSIX layout of {1}) and starting the app…", &[&identity.name, &manifest.parent().unwrap_or(&manifest).to_string_lossy()]), OutputKind::Info);
+    let spec = ProcessSpec { program: PathBuf::from("powershell"), args: winapp::powershell_args(&winapp::launch_script(&manifest, &identity)), cwd: Some(project.dir().to_path_buf()), env: Default::default() };
+    let printed: Arc<Mutex<String>> = Default::default();
+    let sink = printed.clone();
+    let line_output = output.clone();
+    let code = process::run(&spec, cancel, move |line, is_error| {
+        let mut all = sink.lock().unwrap_or_else(|p| p.into_inner());
+        all.push_str(line);
+        all.push('\n');
+        if !line.trim_start().starts_with("PID=") && !line.trim().is_empty() {
+            line_output(line.to_string(), if is_error { OutputKind::Error } else { OutputKind::Standard });
+        }
+    })?;
+    let printed = std::mem::take(&mut *printed.lock().unwrap_or_else(|p| p.into_inner()));
+    if code.is_none() {
+        output("Process stopped.".into(), OutputKind::Info);
+        return Ok(None);
+    }
+    let Some(pid) = winapp::parse_pid(&printed).filter(|_| code == Some(0)) else {
+        if winapp::needs_developer_mode(&printed) {
+            return Err(tr("Windows refused to register the app: turn on the developer mode (Settings > System > For developers), or make the app unpackaged with <WindowsPackageType>None</WindowsPackageType> in the project.").to_string());
+        }
+        return Err(tr("The packaged app could not be started (see the Run window).").to_string());
+    };
+    output(trf("App started (process {0}). Its console output is not captured: a packaged app has no console.", &[&pid.to_string()]), OutputKind::Info);
+    cancel.watch(Some(pid));
+    started(pid);
+    let exit = process::wait_pid(pid, cancel);
+    cancel.watch(None);
+    match exit {
+        None => {
+            output("Process stopped.".into(), OutputKind::Info);
+            Ok(None)
+        }
+        Some(None) => {
+            output("Process finished.".into(), OutputKind::Info);
+            Ok(Some(0))
+        }
+        Some(Some(0)) => {
+            output("Process finished with exit code 0.".into(), OutputKind::Success);
+            Ok(Some(0))
+        }
+        Some(Some(code)) => {
+            output(format!("Process finished with exit code {code}."), OutputKind::Error);
+            Ok(Some(code))
+        }
+    }
 }
 
 /// Asks MSBuild where the build output of a project is (the .dll the debugger launches).

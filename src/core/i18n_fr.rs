@@ -1549,4 +1549,12 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("     Unsaved changes here: reloading replaces them (Ctrl+Z brings them back).", "     Modifications non enregistrées ici : recharger les remplace (Ctrl+Z les rétablit)."),
     ("Remember my choice (Settings > Editor); a tab with unsaved changes is always asked about.", "Mémoriser mon choix (Paramètres > Éditeur) ; un onglet avec des modifications non enregistrées est toujours demandé."),
     ("{0} was deleted from the disk: saving it writes it again.", "{0} a été supprimé du disque : l'enregistrer le réécrit."),
+    ("Build failed (exit code {0}): the app was not started.", "Échec de la génération (code de sortie {0}) : l'application n'a pas été lancée."),
+    ("No AppxManifest.xml under bin\\{0}\\{1}: the build did not produce the app's package layout.", "Aucun AppxManifest.xml dans bin\\{0}\\{1} : la génération n'a pas produit la disposition du package de l'application."),
+    ("Could not read the package identity in {0}.", "Impossible de lire l'identité du package dans {0}."),
+    ("Registering the package {0} (MSIX layout of {1}) and starting the app…", "Inscription du package {0} (disposition MSIX de {1}) et lancement de l'application…"),
+    ("Windows refused to register the app: turn on the developer mode (Settings > System > For developers), or make the app unpackaged with <WindowsPackageType>None</WindowsPackageType> in the project.", "Windows a refusé d'inscrire l'application : activez le mode développeur (Paramètres > Système > Espace développeurs), ou rendez l'application non empaquetée avec <WindowsPackageType>None</WindowsPackageType> dans le projet."),
+    ("The packaged app could not be started (see the Run window).", "L'application empaquetée n'a pas pu être lancée (voir la fenêtre Exécuter)."),
+    ("App started (process {0}). Its console output is not captured: a packaged app has no console.", "Application lancée (processus {0}). Sa sortie console n'est pas capturée : une application empaquetée n'a pas de console."),
+    ("Packaged Windows app: it is started by Windows, then the debugger attaches to it (code that runs before the attach does not stop at breakpoints).", "Application Windows empaquetée : Windows la lance, puis le débogueur s'y attache (le code exécuté avant l'attachement ne s'arrête pas aux points d'arrêt)."),
 ];

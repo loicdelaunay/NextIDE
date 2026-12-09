@@ -321,13 +321,21 @@ impl App {
 
     /// Attaches the right adapter to a local process.
     pub(super) fn attach_to_process(&mut self, process: ProcessInfo) {
+        self.attach_debugger(process, true);
+    }
+
+    /// Attaches the debugger to a process; `clear_log` empties the Run window first (not when
+    /// the process is an app NextIDE just started there).
+    pub(super) fn attach_debugger(&mut self, process: ProcessInfo, clear_log: bool) {
         let kind = adapter_for_process(&process);
         if kind == AdapterKind::NetCoreDbg && !self.ensure_netcoredbg() {
             return;
         }
         let paths = self.paths.clone();
         let dir = self.solution.as_ref().map(|s| s.root.clone()).unwrap_or_else(std::env::temp_dir);
-        self.run_log.clear();
+        if clear_log {
+            self.run_log.clear();
+        }
         self.debugger.missing = None;
         self.spawn(move |tx, _| {
             let msg = match debugadapter::locate(&paths, kind, &dir) {
