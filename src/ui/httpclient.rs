@@ -619,13 +619,11 @@ impl App {
                 doc.insert(&format!("{separator}{block}"), false);
             }
             None => {
-                let existing = std::fs::read_to_string(target).unwrap_or_default();
+                let existing = self.text_of(target).unwrap_or_default().replace("\r\n", "\n");
                 let separator = if existing.is_empty() || existing.ends_with("\n\n") { "" } else if existing.ends_with('\n') { "\n" } else { "\n\n" };
-                if let Some(parent) = target.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if let Err(error) = std::fs::write(target, format!("{existing}{separator}{block}")) {
-                    self.error(trf("{0} could not be written: {1}", &[&target.display().to_string(), &error.to_string()]));
+                // One step Ctrl+Z undoes (the file is created when there was none).
+                if let Err(error) = self.change_file(target, &format!("{existing}{separator}{block}"), &tr("New request")) {
+                    self.error(error);
                     return false;
                 }
                 self.explorer.refresh();

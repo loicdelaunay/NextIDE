@@ -268,6 +268,7 @@ impl App {
         self.git_dialog_ui(ui);
         self.http_dialog_ui(ui);
         self.usages_popup_ui(ui, &th);
+        self.inline_rename_ui(ui, &th);
         self.analysis_ui(ui, &th);
         self.tech_ui(ui, &th);
         self.debug_overlays(ui, &th);

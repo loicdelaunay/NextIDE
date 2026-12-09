@@ -172,8 +172,8 @@ pub(super) enum Pending {
     /// A type hint clicked: the type, by name when the server does not know it.
     TypeDefinition { name: String },
     References,
-    /// A rename: the old and the new name (for the preview and the check).
-    Rename { old: String, new: String },
+    /// A rename: the old and the new name (for the preview and the check); `force`: preview it.
+    Rename { old: String, new: String, force: bool },
     Format { path: PathBuf, version: u64, save: bool },
     CodeActions { path: PathBuf, version: u64, at: usize },
     ResolveCodeAction { kind: ServerKind, title: String },
@@ -416,6 +416,8 @@ pub struct App {
     pub(super) build_log: Vec<(String, OutputKind)>,
     /// Font size of the Build, Run and Tools logs (Ctrl + mouse wheel over them).
     pub(super) log_font_size: f32,
+    /// Text selected in a console.
+    pub(super) log_selection: Option<super::panels::LogSelection>,
     pub(super) run_log: Vec<(String, OutputKind)>,
     pub(super) tools_log: Vec<(String, OutputKind)>,
     pub(super) build_diagnostics: Vec<Diagnostic>,
@@ -547,6 +549,10 @@ pub struct App {
     pub(super) media: super::mediaview::MediaCache,
     /// The Protobuf Explorer.
     pub(super) protos: super::protoexplorer::ProtoExplorer,
+    /// The refactorings applied lately, to undo in every file at once.
+    pub(super) journal: super::refactorpreview::Journal,
+    /// The rename field open at a symbol.
+    pub(super) inline_rename: Option<super::refactorpreview::InlineRename>,
     /// The graphics card in use and the cards found (Settings > Advanced).
     pub(super) graphics: super::graphics::Graphics,
     /// Running in the background, and the requests of the next launches.
@@ -635,6 +641,7 @@ impl App {
             layout_saved_at: None,
             build_log: vec![],
             log_font_size: db.setting_f32(keys::LOG_FONT_SIZE, 12.0).clamp(8.0, 32.0),
+            log_selection: None,
             run_log: vec![],
             tools_log: vec![],
             build_diagnostics: vec![],
@@ -719,6 +726,8 @@ impl App {
             media: Default::default(),
             background: Default::default(),
             protos: Default::default(),
+            journal: Default::default(),
+            inline_rename: None,
             graphics: Default::default(),
             autostart: None,
             markdown: Default::default(),
@@ -903,6 +912,9 @@ impl App {
             Command::ToggleTerminal => self.toggle_terminal(),
             Command::GitCommit => self.git_commit_shortcut(),
             Command::ShowTodo | Command::CodeCleanup | Command::RefactorThis | Command::Generate | Command::TypeHierarchy | Command::CallHierarchy => self.analysis_command(command),
+            // The step of a refactoring: undone (redone) in every file it changed.
+            Command::Undo if self.undo_refactoring(false) => {}
+            Command::Redo if self.undo_refactoring(true) => {}
             editor_command => {
                 let action = self.docs.get_mut(self.active).and_then(|doc| doc.command(editor_command));
                 if let Some(action) = action {
@@ -1548,7 +1560,8 @@ impl App {
                         let word = doc.buffer.word_range(at);
                         let kind = ServerKind::for_file(doc.language, &doc.path);
                         if !word.is_empty() && kind.map(|k| self.server_ready(k)).unwrap_or(false) {
-                            self.dialog = Some(Dialog::rename(doc.path.clone(), word.start, doc.buffer.slice(word)));
+                            // A field at the symbol, as in Rider and VS Code.
+                            self.start_inline_rename(index, word);
                         } else if let Some(kind) = kind {
                             self.toast(trf("Rename needs the {0} language server (still loading or not installed).", &[kind.language_label()]), None);
                         }
@@ -1786,7 +1799,7 @@ impl App {
         self.pending.insert((kind, id), Pending::Format { path: doc.path.clone(), version: doc.buffer.version, save });
     }
 
-    pub(super) fn rename_symbol(&mut self, path: &Path, at: usize, new_name: &str) {
+    pub(super) fn rename_symbol(&mut self, path: &Path, at: usize, new_name: &str, preview: bool) {
         self.analysis_symbol_renamed(path, at, new_name);
         let Some(index) = self.docs.iter().position(|d| crate::core::paths::same_path(&d.path, path)) else { return };
         self.sync_doc(index);
@@ -1794,7 +1807,7 @@ impl App {
         let (Some(lsp), Some(doc)) = (self.client(kind), self.docs.get(index)) else { return };
         let old = doc.buffer.slice(doc.buffer.word_range(at));
         let id = lsp.rename(path, Self::lsp_position(doc, at), new_name);
-        self.pending.insert((kind, id), Pending::Rename { old, new: new_name.to_string() });
+        self.pending.insert((kind, id), Pending::Rename { old, new: new_name.to_string(), force: preview });
     }
 
     /// Inlay hints of the files on screen (the active tab of each group), once typing pauses.
@@ -1932,7 +1945,7 @@ impl App {
                     }
                 }
                 LspEvent::ApplyEdit(edit) => {
-                    self.apply_workspace_edit(&edit);
+                    self.apply_workspace_edit(&edit, tr("Refactoring"));
                 }
                 LspEvent::RefreshInlayHints => {
                     for doc in self.docs.iter_mut().filter(|d| ServerKind::for_file(d.language, &d.path) == Some(kind)) {
@@ -2117,7 +2130,7 @@ impl App {
                     }
                 }
             }
-            Pending::Rename { old, new } => self.rename_answered(&value, old, new),
+            Pending::Rename { old, new, force } => self.rename_answered(&value, old, new, force),
             Pending::CodeActions { path, version, at } => {
                 if let Some(index) = self.doc_index(&path) {
                     let own = self.own_code_actions(index, at);
@@ -2176,34 +2189,15 @@ impl App {
         }
     }
 
-    /// Applies a `WorkspaceEdit` to the open documents (undoable) and to the files that are
-    /// not open. Returns (edits, files).
-    pub(super) fn apply_workspace_edit(&mut self, value: &serde_json::Value) -> (usize, usize) {
-        let files = lsp::parse_workspace_edit(value);
-        let mut changed = Vec::new();
-        let mut count = 0;
-        for (path, edits) in &files {
-            count += edits.len();
-            if let Some(index) = self.doc_index(path) {
-                let doc = &mut self.docs[index];
-                let before = doc.sel;
-                doc.buffer.begin(before);
-                lsp::apply_text_edits(&mut doc.buffer, edits);
-                let caret = before.head.min(doc.buffer.len_chars());
-                doc.buffer.commit(crate::core::buffer::Selection::caret(caret), false);
-                doc.sel = crate::core::buffer::Selection::caret(caret);
-            } else if let Ok(text) = std::fs::read_to_string(path) {
-                let mut buffer = crate::core::buffer::Buffer::from_text(&text);
-                lsp::apply_text_edits(&mut buffer, edits);
-                if std::fs::write(path, buffer.text_for_save()).is_ok() {
-                    changed.push(path.clone());
-                }
-            }
+    /// Applies a `WorkspaceEdit` to the open documents and to the files that are not open, as
+    /// one refactoring: Ctrl+Z undoes it in every file. Returns (edits, files).
+    pub(super) fn apply_workspace_edit(&mut self, value: &serde_json::Value, title: &str) -> (usize, usize) {
+        let plan = crate::core::refactorplan::Plan::from_edits(lsp::parse_workspace_edit(value), &|p| self.text_of(p));
+        let written = self.write_plan(&plan, title);
+        for problem in written.problems {
+            self.tools_log.push((problem, OutputKind::Warning));
         }
-        if !changed.is_empty() {
-            self.files_changed(&changed);
-        }
-        (count, files.len())
+        (written.count, written.files)
     }
 
     /// A fix hovered in the context menu: its edit (resolved first when the server sends it
@@ -2297,7 +2291,7 @@ impl App {
             if self.preview_code_action_edit(kind, title, edit, command.clone()) {
                 return;
             }
-            applied = self.apply_workspace_edit(edit).0;
+            applied = self.apply_workspace_edit(edit, title).0;
         }
         if let Some(command) = command {
             if let Some(client) = self.client(kind) {

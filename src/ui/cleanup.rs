@@ -310,23 +310,33 @@ impl App {
                     }
                 }
             }
-            let changed = cleanup::changed_files(&before);
+            let changed: Vec<(PathBuf, String)> = cleanup::changed_files(&before).into_iter().filter_map(|p| before.iter().find(|(b, _)| *b == p).cloned()).collect();
             let _ = tx.send(Msg::Analysis(Box::new(move |app: &mut App| app.cleanup_finished(title, changed, failed))));
         });
     }
 
-    fn cleanup_finished(&mut self, title: String, changed: Vec<PathBuf>, failed: Option<String>) {
+    fn cleanup_finished(&mut self, title: String, before: Vec<(PathBuf, String)>, failed: Option<String>) {
         self.analysis.cleanup_running = false;
-        for path in &changed {
-            let Some(index) = self.doc_index(path) else { continue };
-            if self.docs[index].buffer.is_modified() {
-                continue;
+        let changed: Vec<PathBuf> = before.iter().map(|(p, _)| p.clone()).collect();
+        // One refactoring Ctrl+Z undoes: the open tabs reloaded as a step, the others on disk.
+        let (mut tabs, mut disk) = (Vec::new(), Vec::new());
+        for (path, old) in &before {
+            let Ok(raw) = std::fs::read_to_string(path) else { continue };
+            match self.doc_index(path) {
+                Some(index) if !self.docs[index].buffer.is_modified() => {
+                    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw).replace("\r\n", "\n");
+                    let previous = self.docs[index].buffer.text();
+                    self.replace_doc_text(index, &text);
+                    self.docs[index].buffer.mark_saved();
+                    tabs.push((path.clone(), previous));
+                    // Undone in the tab, the file on disk follows it.
+                    disk.push((path.clone(), Some(old.clone()), Some(raw)));
+                }
+                Some(_) => {}
+                None => disk.push((path.clone(), Some(old.clone()), Some(raw))),
             }
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
-            let text = text.strip_prefix('\u{feff}').unwrap_or(&text).replace("\r\n", "\n");
-            self.replace_doc_text(index, &text);
-            self.docs[index].buffer.mark_saved();
         }
+        self.journal_changes(&title, tabs, disk);
         if !changed.is_empty() {
             self.files_changed(&changed);
         }

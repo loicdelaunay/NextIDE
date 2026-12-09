@@ -43,6 +43,8 @@ struct EditGroup {
     /// Single-character typing merges into one undo step.
     typing: bool,
     time: Instant,
+    /// The refactoring this step belongs to (0: none): undoing it undoes the others too.
+    tag: u64,
 }
 
 pub struct Buffer {
@@ -217,7 +219,7 @@ impl Buffer {
     /// Starts an undo step made with several carets (`extra`: the carets other than `before`).
     pub fn begin_multi(&mut self, before: Selection, extra: &[Selection]) {
         if self.open_group.is_none() {
-            self.open_group = Some(EditGroup { edits: vec![], before, after: before, extra_before: extra.to_vec(), extra_after: vec![], typing: false, time: Instant::now() });
+            self.open_group = Some(EditGroup { edits: vec![], before, after: before, extra_before: extra.to_vec(), extra_after: vec![], typing: false, time: Instant::now(), tag: 0 });
         }
     }
 
@@ -288,6 +290,23 @@ impl Buffer {
 
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
+    }
+
+    /// Marks the last undo step as part of the refactoring `tag`.
+    pub fn tag_last(&mut self, tag: u64) {
+        if let Some(group) = self.undo.last_mut() {
+            group.tag = tag;
+        }
+    }
+
+    /// The refactoring of the step Undo would undo (0: none).
+    pub fn undo_tag(&self) -> u64 {
+        self.undo.last().map_or(0, |g| g.tag)
+    }
+
+    /// The refactoring of the step Redo would redo (0: none).
+    pub fn redo_tag(&self) -> u64 {
+        self.redo.last().map_or(0, |g| g.tag)
     }
 
     pub fn can_redo(&self) -> bool {

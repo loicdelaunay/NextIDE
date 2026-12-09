@@ -140,7 +140,7 @@ impl App {
             return false;
         }
         if let Some(edit) = action.raw.get("edit") {
-            self.apply_workspace_edit(&edit.clone());
+            self.apply_workspace_edit(&edit.clone(), &action.title);
             return true;
         }
         let Some(own) = action.raw.get("nextide") else { return true };
@@ -198,17 +198,13 @@ impl App {
 
     /// Writes the chosen severity of a diagnostic to its .editorconfig.
     fn write_severity(&mut self, editorconfig: &Path, code: &str, severity: &str) {
-        let text = std::fs::read_to_string(editorconfig).unwrap_or_default();
+        let text = self.text_of(editorconfig).unwrap_or_default().replace("\r\n", "\n");
         let updated = inspections::set_severity(&text, code, severity);
-        if let Err(error) = std::fs::write(editorconfig, &updated) {
-            self.error(trf("Could not write {0}: {1}", &[&editorconfig.display().to_string(), &error.to_string()]));
+        // One step Ctrl+Z undoes, in the tab if it is open.
+        if let Err(error) = self.change_file(editorconfig, &updated, &trf("Severity of {0}", &[code])) {
+            self.error(error);
             return;
         }
-        if let Some(index) = self.doc_index(editorconfig) {
-            self.replace_doc_text(index, &updated);
-            self.docs[index].buffer.mark_saved();
-        }
-        self.files_changed(&[editorconfig.to_path_buf()]);
         self.workspace_outdated = true;
         for doc in &mut self.docs {
             doc.diagnostics_pulled_version = None;

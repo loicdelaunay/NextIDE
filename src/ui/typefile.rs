@@ -134,7 +134,7 @@ impl App {
                 let Some(top) = refactor::main_type(&doc.buffer.text(), &old).filter(|t| t.name == old) else { return };
                 let at = doc.buffer.rope.byte_to_char(top.name_range.start);
                 match self.server_kind(index).filter(|k| self.server_ready(*k)) {
-                    Some(_) => self.rename_symbol(&file, at, &new),
+                    Some(_) => self.rename_symbol(&file, at, &new, false),
                     None => self.toast(trf("Renaming {0} needs the C# language server (still loading or not installed): the type keeps its name.", &[&old]), None),
                 }
             }

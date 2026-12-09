@@ -1580,12 +1580,18 @@ impl App {
         let mut open = None;
         let mut follow: Option<crate::core::logcolor::Link> = None;
         let mut copy_all = false;
+        let mut copy_selection = false;
+        let mut select_all = false;
         let mut clear = false;
+        // The text selected with the mouse (line, char → line, char), as in a terminal.
+        let mut selection = self.log_selection.filter(|s| s.log == log && s.anchor.0 < lines.len() && s.head.0 < lines.len());
+        let selected = |s: &Option<LogSelection>| s.is_some_and(|s| s.anchor != s.head);
         // The program's output is coloured (levels, exceptions, links…) in the Run window.
         let colored = log == Log::Run;
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both().id_salt(("log", log as u8)).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, row, lines.len(), |ui, range| {
-            for (text, kind) in &lines[range] {
+        let area = egui::ScrollArea::both().id_salt(("log", log as u8)).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, row, lines.len(), |ui, range| {
+            for (offset, (text, kind)) in lines[range.clone()].iter().enumerate() {
+                let i = range.start + offset;
                 let color = match kind {
                     OutputKind::Command => c.primary,
                     OutputKind::Error => c.error,
@@ -1596,8 +1602,46 @@ impl App {
                 };
                 let (shown, spans) = if colored && matches!(kind, OutputKind::Standard | OutputKind::Error) { crate::core::logcolor::highlight(text) } else { (crate::core::logcolor::strip(text), Vec::new()) };
                 let galley = ui.painter().layout_job(log_job(&th, &shown, &spans, font.clone(), color));
-                let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, row), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, row), Sense::click_and_drag());
                 let at = pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
+                let char_at = |p: egui::Pos2| galley.cursor_from_pos(p - at).index.0;
+                // Selecting: a drag from this line (Shift extends), a double click takes the line.
+                if response.drag_started() {
+                    // Where the button went down, not where the drag was recognised.
+                    if let Some(p) = ui.input(|input| input.pointer.press_origin()).or(response.interact_pointer_pos()) {
+                        let point = (i, char_at(p));
+                        let shift = ui.input(|input| input.modifiers.shift);
+                        selection = Some(match selection {
+                            Some(s) if shift => LogSelection { head: point, dragging: true, ..s },
+                            _ => LogSelection { log, anchor: point, head: point, dragging: true },
+                        });
+                    }
+                }
+                if let Some(s) = selection.as_mut().filter(|s| s.dragging) {
+                    if let Some(p) = ui.input(|input| input.pointer.latest_pos()).filter(|p| p.y >= rect.top() && p.y < rect.bottom()) {
+                        s.head = (i, char_at(p));
+                    }
+                }
+                if response.double_clicked() {
+                    selection = Some(LogSelection { log, anchor: (i, 0), head: (i, shown.chars().count()), dragging: false });
+                } else if response.clicked() {
+                    match selection.as_mut() {
+                        Some(s) if ui.input(|input| input.modifiers.shift) => s.head = (i, response.interact_pointer_pos().map_or(0, char_at)),
+                        _ => selection = None,
+                    }
+                }
+                // The part of this line selected.
+                if let Some(s) = selection.filter(|s| s.anchor != s.head) {
+                    let (start, end) = if s.anchor <= s.head { (s.anchor, s.head) } else { (s.head, s.anchor) };
+                    if (start.0..=end.0).contains(&i) {
+                        let length = shown.chars().count();
+                        let from = if i == start.0 { start.1.min(length) } else { 0 };
+                        let to = if i == end.0 { end.1.min(length) } else { length };
+                        let x0 = at.x + galley.pos_from_cursor(egui::text::CCursor::new(from)).min.x;
+                        let x1 = at.x + galley.pos_from_cursor(egui::text::CCursor::new(to)).min.x + if i < end.0 { 6.0 } else { 0.0 };
+                        ui.painter().rect_filled(egui::Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom())), 0.0, Theme::alpha(c.primary, 0.32));
+                    }
+                }
                 // The link under the pointer: a URL or a file location.
                 let link = response.hover_pos().filter(|p| p.x >= at.x && p.x <= at.x + galley.size().x).and_then(|p| {
                     let index = galley.cursor_from_pos(p - at).index.0;
@@ -1610,8 +1654,14 @@ impl App {
                     follow = link;
                 }
                 response.context_menu(|ui| {
+                    if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy selection", "Ctrl+C", selected(&selection)) {
+                        copy_selection = true;
+                    }
                     if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy line", "", true) {
                         ui.ctx().copy_text(shown.clone());
+                    }
+                    if widgets::menu_item(ui, &th, icons::SELECT_ALL, "Select all", "Ctrl+A", true) {
+                        select_all = true;
                     }
                     if widgets::menu_item(ui, &th, icons::CONTENT_COPY, "Copy all", "", true) {
                         copy_all = true;
@@ -1632,6 +1682,39 @@ impl App {
                 }
             }
         });
+        // The keys, the pointer over the window: Ctrl+C copies the selection, Ctrl+A selects all;
+        // the drag ends with the button.
+        let hovered = ui.rect_contains_pointer(area.inner_rect);
+        let (copy, all, released) = ui.input(|i| (i.events.iter().any(|e| matches!(e, egui::Event::Copy)), i.modifiers.command && i.key_pressed(egui::Key::A), i.pointer.any_released()));
+        if hovered && copy && selected(&selection) {
+            copy_selection = true;
+        }
+        if (hovered && all) || select_all {
+            let last = lines.len().saturating_sub(1);
+            selection = Some(LogSelection { log, anchor: (0, 0), head: (last, lines.last().map_or(0, |l| crate::core::logcolor::strip(&l.0).chars().count())), dragging: false });
+        }
+        if released {
+            if let Some(s) = selection.as_mut() {
+                s.dragging = false;
+            }
+        }
+        if copy_selection {
+            if let Some(s) = selection {
+                let (start, end) = if s.anchor <= s.head { (s.anchor, s.head) } else { (s.head, s.anchor) };
+                let mut text = String::new();
+                for i in start.0..=end.0.min(lines.len().saturating_sub(1)) {
+                    let line: Vec<char> = crate::core::logcolor::strip(&lines[i].0).chars().collect();
+                    let from = if i == start.0 { start.1.min(line.len()) } else { 0 };
+                    let to = if i == end.0 { end.1.min(line.len()) } else { line.len() };
+                    text.extend(&line[from..to.max(from)]);
+                    if i < end.0 {
+                        text.push('\n');
+                    }
+                }
+                self.ctx.copy_text(text);
+            }
+        }
+        self.log_selection = selection;
         if (size - self.log_font_size).abs() > 0.01 {
             self.log_font_size = size;
             self.db.set_setting(keys::LOG_FONT_SIZE, &format!("{size:.1}"));
@@ -1656,6 +1739,7 @@ impl App {
         }
         if clear {
             self.log(log).clear();
+            self.log_selection = None;
         }
         if let Some((path, line, column)) = open {
             self.open_at(&path, line, column, 0);
@@ -1773,4 +1857,13 @@ fn log_job(th: &Theme, text: &str, spans: &[crate::core::logcolor::Span], font: 
         job.append(&text[at..], 0.0, format(base));
     }
     job
+}
+
+/// Text selected with the mouse in a console (Build, Run, Tools): (line, char) to (line, char).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogSelection {
+    pub log: Log,
+    pub anchor: (usize, usize),
+    pub head: (usize, usize),
+    pub dragging: bool,
 }

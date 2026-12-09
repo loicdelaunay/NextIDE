@@ -8,6 +8,18 @@ Ne jamais lancer de sous-agents (outil Agent, workflows, sessions parallèles), 
 travail parallélisable, sauf si l'utilisateur le demande explicitement. Faire le travail
 soi-même dans la session.
 
+## Annuler / rétablir
+
+Ctrl+Z / Ctrl+Y (Annuler / Rétablir) doivent marcher pour toutes les fonctions qui modifient du
+code ou des fichiers de l'utilisateur : frappe, complétion, formatage, actions rapides, refactorings
+(renommage compris, dans tous les fichiers touchés, ouverts ou non), génération, IA, nettoyage…
+Une modification d'un onglet ouvert passe par une étape d'annulation du buffer (`begin` /
+`replace` / `commit`, ou `replace_doc_text`), jamais par une réécriture qui vide l'historique.
+Plusieurs fichiers modifiés d'un coup (dont des fichiers non ouverts) passent par
+`App::write_plan` (journal des refactorings, `src/ui/refactorpreview.rs`) : Ctrl+Z sur l'un
+annule tout. Toute nouvelle fonction qui écrit du code doit suivre ces règles, et son test doit
+vérifier l'annulation.
+
 ## Vérifier un changement
 
 ```bash

@@ -57,6 +57,8 @@ pub struct FilePlan {
     pub text: String,
     /// The file's lines end with `\r\n` on disk.
     pub crlf: bool,
+    /// The file starts with a byte order mark on disk.
+    pub bom: bool,
     pub changes: Vec<Change>,
 }
 
@@ -67,8 +69,7 @@ impl FilePlan {
 
     /// The text with the changes ticked, with the file's line endings.
     pub fn text_to_write(&self) -> String {
-        let text = self.changed_text();
-        if self.crlf { text.replace('\n', "\r\n") } else { text }
+        to_disk(&self.changed_text(), self.crlf, self.bom)
     }
 
     /// The text with the changes ticked.
@@ -106,8 +107,8 @@ impl Plan {
                         plan.problems.push(trf("{0}: the file cannot be read, {1} change(s) left out.", &[&path.display().to_string(), &edits.len().to_string()]));
                         continue;
                     };
-                    let (text, crlf) = normalize(text);
-                    plan.files.push(FilePlan { path: path.clone(), text, crlf, changes: Vec::new() });
+                    let (text, crlf, bom) = normalize(text);
+                    plan.files.push(FilePlan { path: path.clone(), text, crlf, bom, changes: Vec::new() });
                     plan.files.len() - 1
                 }
             };
@@ -139,7 +140,7 @@ impl Plan {
     /// not ticked.
     pub fn add_text_occurrences(&mut self, old: &str, new: &str, texts: Vec<(PathBuf, String)>) {
         for (path, text) in texts {
-            let (text, crlf) = normalize(text);
+            let (text, crlf, bom) = normalize(text);
             let found = whole_words(&text, old);
             if found.is_empty() {
                 continue;
@@ -147,7 +148,7 @@ impl Plan {
             let index = match self.files.iter().position(|f| f.path == path) {
                 Some(index) => index,
                 None => {
-                    self.files.push(FilePlan { path: path.clone(), text: text.clone(), crlf, changes: Vec::new() });
+                    self.files.push(FilePlan { path: path.clone(), text: text.clone(), crlf, bom, changes: Vec::new() });
                     self.files.len() - 1
                 }
             };
@@ -193,9 +194,20 @@ impl Plan {
     }
 }
 
-/// The text with `\n` line endings, and whether it had `\r\n` ones.
-pub fn normalize(text: String) -> (String, bool) {
-    if text.contains("\r\n") { (text.replace("\r\n", "\n"), true) } else { (text, false) }
+/// The text as the editor holds it: `\n` line endings, no byte order mark; and whether it had
+/// `\r\n` endings and a mark.
+pub fn normalize(text: String) -> (String, bool, bool) {
+    let (text, bom) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => (rest.to_string(), true),
+        None => (text, false),
+    };
+    if text.contains("\r\n") { (text.replace("\r\n", "\n"), true, bom) } else { (text, false, bom) }
+}
+
+/// The text as it is written to disk again, with its line endings and mark.
+pub fn to_disk(text: &str, crlf: bool, bom: bool) -> String {
+    let text = if crlf { text.replace('\n', "\r\n") } else { text.to_string() };
+    if bom { format!("\u{feff}{text}") } else { text }
 }
 
 /// A change and the line it is on.
@@ -236,7 +248,7 @@ pub fn verify(old: &str, plan: &Plan, texts_after: &dyn Fn(&Path) -> Option<Stri
     let mut wrong = Vec::new();
     for file in plan.files.iter().filter(|f| f.selected() > 0) {
         let Some(text) = texts_after(&file.path) else { continue };
-        let (text, _) = normalize(text);
+        let (text, _, _) = normalize(text);
         let expected = whole_words(&file.changed_text(), old).len();
         let found = whole_words(&text, old).len();
         if found > expected {
@@ -463,6 +475,14 @@ mod tests {
         assert!(file.crlf);
         assert_eq!(file.changes.len(), 2, "the occurrences found by text are those of the server");
         assert_eq!(file.text_to_write(), "class B\r\n{\r\n    B a;\r\n}\r\n");
+    }
+
+    #[test]
+    fn byte_order_marks_are_kept() {
+        let read = |_: &Path| Some("\u{feff}class A {}\r\n".to_string());
+        let plan = Plan::from_edits(vec![(PathBuf::from("/a.cs"), vec![edit(0, 6, 7, "B")])], &read);
+        assert!(plan.files[0].bom && plan.files[0].crlf);
+        assert_eq!(plan.files[0].text_to_write(), "\u{feff}class B {}\r\n");
     }
 
     #[test]

@@ -447,12 +447,16 @@ impl App {
         }
         let bom = if doc.bom { "\u{feff}" } else { "" };
         let new_file = if doc.buffer.text_for_save().contains("\r\n") { moved.new_file.replace('\n', "\r\n") } else { moved.new_file.clone() };
-        if let Err(error) = std::fs::write(&target, format!("{bom}{new_file}")) {
+        let content = format!("{bom}{new_file}");
+        if let Err(error) = std::fs::write(&target, &content) {
             self.error(trf("Could not write {0}: {1}", &[&target.display().to_string(), &error.to_string()]));
             return;
         }
+        // One step for both files: Ctrl+Z puts the type back and removes the new file.
+        let path = doc.path.clone();
         self.replace_doc_text(index, &moved.remaining);
-        self.save_doc(index);
+        self.write_doc(index);
+        self.journal_changes(&trf("Move {0} to {1}.cs", &[&moved.name, &moved.name]), vec![(path, text)], vec![(target.clone(), None, Some(content))]);
         self.files_changed(&[target.clone()]);
         self.toast(trf("{0} moved to {1}.cs.", &[&moved.name, &moved.name]), None);
     }

@@ -109,7 +109,6 @@ impl SettingsTab {
 pub enum Dialog {
     Resources { items: Vec<(MissingResource, bool)>, dont_ask: bool },
     NewProject(NewProjectState),
-    Rename { path: PathBuf, at: usize, original: String, name: String, focus: bool },
     Input { title: String, hint: String, value: String, kind: InputKind, focus: bool },
     Confirm { title: String, message: String, confirm: String, action: ConfirmAction },
     Settings(SettingsTab),
@@ -167,10 +166,6 @@ impl Dialog {
 
     pub fn resources(missing: &[MissingResource]) -> Self {
         Self::Resources { items: missing.iter().cloned().map(|m| (m, true)).collect(), dont_ask: false }
-    }
-
-    pub fn rename(path: PathBuf, at: usize, original: String) -> Self {
-        Self::Rename { path, at, name: original.clone(), original, focus: true }
     }
 
     pub fn confirm_close(index: usize, name: &str) -> Self {
@@ -412,30 +407,6 @@ impl App {
                     super::refactorpreview::Outcome::Cancel => keep = false,
                     super::refactorpreview::Outcome::Apply => apply_preview = true,
                 },
-
-                Dialog::Rename { path, at, original, name, focus } => {
-                    ui.set_width(420.0);
-                    dialog_title(ui, &th, icons::EDIT, &trf("Rename '{0}'", &[original]));
-                    widgets::text(ui, "Every usage in the solution is updated.", widgets::body(), c.on_surface_variant);
-                    let response = widgets::text_field(ui, &th, name, "New name", None, 0.0, false);
-                    if *focus {
-                        response.request_focus();
-                        *focus = false;
-                    }
-                    let valid = !name.trim().is_empty() && name != original && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '@') && !name.chars().next().map(|ch| ch.is_ascii_digit()).unwrap_or(true);
-                    let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    ui.add_space(8.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let clicked = ui.add_enabled_ui(valid, |ui| widgets::button(ui, &th, Btn::Filled, None, "Rename").clicked()).inner;
-                        if (clicked || enter) && valid {
-                            self.rename_symbol(path, *at, name.trim());
-                            keep = false;
-                        }
-                        if widgets::button(ui, &th, Btn::Text, None, "Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                }
 
                 Dialog::Input { title, hint, value, kind, focus } => {
                     ui.set_width(420.0);
@@ -1025,12 +996,15 @@ impl App {
             use crate::core::completion::Options;
             use std::sync::atomic::Ordering;
             widgets::text(ui, "Refactoring", egui::FontId::new(14.0, super::theme::medium()), c.primary);
-            let mut preview = self.preview_refactorings();
-            setting_row(ui, "Preview refactorings", "As in Rider: before a rename, or a refactoring that changes several files, every change file by file and line by line, to untick; for a rename, the old name the language server leaves (comments, strings, other files) to tick; checked once applied.", &mut |ui| {
-                widgets::switch(ui, th, &mut preview);
+            use super::refactorpreview::PreviewMode;
+            let mode = self.preview_mode();
+            let mut picked = None;
+            setting_row(ui, "Preview refactorings", "As in Rider: every change file by file and line by line, to untick, and for a rename the old name the language server leaves (comments, strings, other files) to tick. When needed: only when there is such a choice to make; Always: also before refactorings that change several files. Checked once applied either way.", &mut |ui| {
+                let labels: Vec<(&str, &str)> = PreviewMode::ALL.iter().map(|m| ("", m.title())).collect();
+                picked = widgets::segmented(ui, th, &labels, PreviewMode::ALL.iter().position(|m| *m == mode).unwrap_or(0));
             });
-            if preview != self.preview_refactorings() {
-                self.db.set_setting_bool(keys::REFACTOR_PREVIEW, preview);
+            if let Some(index) = picked {
+                self.set_preview_mode(PreviewMode::ALL[index]);
             }
             ui.add_space(8.0);
             widgets::text(ui, "Completion", egui::FontId::new(14.0, super::theme::medium()), c.primary);
