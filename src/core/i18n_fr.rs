@@ -1558,4 +1558,13 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("App started (process {0}). Its console output is not captured: a packaged app has no console.", "Application lancée (processus {0}). Sa sortie console n'est pas capturée : une application empaquetée n'a pas de console."),
     ("Packaged Windows app: it is started by Windows, then the debugger attaches to it (code that runs before the attach does not stop at breakpoints).", "Application Windows empaquetée : Windows la lance, puis le débogueur s'y attache (le code exécuté avant l'attachement ne s'arrête pas aux points d'arrêt)."),
     ("Drag to resize · double-click: default size", "Glisser pour redimensionner · double clic : taille par défaut"),
+    ("FRAME RATE", "IMAGES PAR SECONDE"),
+    ("Images per second", "Images par seconde"),
+    ("VSync: the refresh rate of the screen", "VSync : fréquence de l'écran"),
+    ("No VSync: as many as possible", "Sans VSync : le plus possible"),
+    ("At most {0} images per second", "{0} images par seconde au plus"),
+    ("VSync draws one image per refresh of the screen NextIDE is on (60, 120, 144 Hz…), without tearing. Without it, as many as the computer can, for more power. A limit saves a laptop's battery.", "La VSync dessine une image par rafraîchissement de l'écran où se trouve NextIDE (60, 120, 144 Hz…), sans déchirement. Sans elle, autant que l'ordinateur le peut, au prix de plus d'énergie. Une limite économise la batterie d'un portable."),
+    ("Screen: {0} Hz", "Écran : {0} Hz"),
+    ("measured: {0} images per second", "mesuré : {0} images par seconde"),
+    ("{0} ms of processor per image", "{0} ms de processeur par image"),
 ];

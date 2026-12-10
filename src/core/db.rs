@@ -485,6 +485,9 @@ pub mod keys {
     pub const SYSTEM_BACKGROUND: &str = "system.background";
     /// The graphics card the window is drawn with: auto, low-power, high-performance, adapter:<name>.
     pub const RENDER_GPU: &str = "render.gpu";
+    /// How often the window is drawn: vsync (the screen's refresh rate), unlimited, or at most
+    /// N images per second.
+    pub const RENDER_FRAMES: &str = "render.frames";
     /// NextIDE offered in the system's "Open with" for the files it supports.
     pub const SYSTEM_OPEN_WITH: &str = "system.openWith";
     pub const AI_FIM: &str = "ai.fim";

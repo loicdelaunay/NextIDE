@@ -2,6 +2,8 @@
 //! dedicated card when there are two, as before), power saving (the integrated card), high
 //! performance, or one of the cards found. Read before the window is created: a change takes
 //! effect at the next start. A start that fails with the card chosen goes back to automatic.
+//! Also how often the window is drawn: VSync (one image per refresh of the screen it is on, the
+//! default), no VSync, or a limit of images per second; with the measured rate.
 
 use super::app::App;
 use super::theme::Theme;
@@ -11,7 +13,9 @@ use crate::core::i18n::{tr, trf};
 use crate::core::paths::WorkspacePaths;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::wgpu;
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Set in the environment of the start that follows a failed one: it does not try again.
 const FALLBACK_ENV: &str = "NEXTIDE_GPU_FALLBACK";
@@ -87,8 +91,55 @@ impl Card {
     }
 }
 
+/// How often the window is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameRate {
+    /// Each image waits for the screen: as many as its refresh rate, without tearing.
+    #[default]
+    Vsync,
+    /// As many as the computer can draw.
+    Unlimited,
+    /// At most this many a second (with VSync).
+    Cap(u32),
+}
+
+impl FrameRate {
+    pub const CAPS: [u32; 6] = [30, 60, 90, 120, 144, 240];
+
+    pub fn id(self) -> String {
+        match self {
+            FrameRate::Vsync => "vsync".into(),
+            FrameRate::Unlimited => "unlimited".into(),
+            FrameRate::Cap(n) => n.to_string(),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "unlimited" => FrameRate::Unlimited,
+            other => other.parse::<u32>().ok().filter(|n| (10..=1000).contains(n)).map(FrameRate::Cap).unwrap_or_default(),
+        }
+    }
+
+    fn title(self) -> String {
+        match self {
+            FrameRate::Vsync => tr("VSync: the refresh rate of the screen").to_string(),
+            FrameRate::Unlimited => tr("No VSync: as many as possible").to_string(),
+            FrameRate::Cap(n) => trf("At most {0} images per second", &[&n.to_string()]),
+        }
+    }
+
+    /// What the graphics card is asked for (fixed when the window is created).
+    pub fn present_mode(self) -> wgpu::PresentMode {
+        match self {
+            FrameRate::Unlimited => wgpu::PresentMode::AutoNoVsync,
+            _ => wgpu::PresentMode::AutoVsync,
+        }
+    }
+}
+
 /// What the settings show: the choice NextIDE started with, the card it draws with, the cards
-/// found.
+/// found, and the rate the window is drawn at.
 #[derive(Default)]
 pub struct Graphics {
     pub at_start: GpuChoice,
@@ -96,6 +147,57 @@ pub struct Graphics {
     pub cards: Vec<Card>,
     /// The window is drawn with OpenGL (`NEXTIDE_RENDERER=glow`): the system picks the card.
     pub opengl: bool,
+    /// The rate NextIDE started with (VSync or not is fixed at the start).
+    pub frames_at_start: FrameRate,
+    /// The rate chosen now (a limit applies at once).
+    pub frames: FrameRate,
+    /// When the last frames started (the last second): the measured rate.
+    frame_times: VecDeque<f64>,
+    /// When the previous frame ended (the limit of images per second).
+    last_frame: Option<Instant>,
+    /// Processor time of a frame, smoothed (milliseconds).
+    cpu_ms: f32,
+    /// How long the previous frame waited for the limit (seconds): not processor time.
+    slept: f32,
+}
+
+/// The rate saved in the settings, read before the window exists.
+pub fn saved_frame_rate(paths: &WorkspacePaths) -> FrameRate {
+    if !paths.database.exists() {
+        return FrameRate::Vsync;
+    }
+    Database::open(&paths.database).ok().and_then(|db| db.setting(keys::RENDER_FRAMES)).map(|id| FrameRate::from_id(&id)).unwrap_or_default()
+}
+
+/// The refresh rate of the screen a window is on (Windows), in hertz.
+pub fn screen_refresh(window: isize) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow};
+        if window == 0 {
+            return None;
+        }
+        // SAFETY: plain structures filled by the system for a valid window handle.
+        unsafe {
+            let monitor = MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFOEXW = std::mem::zeroed();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut _) == 0 {
+                return None;
+            }
+            let mut mode: DEVMODEW = std::mem::zeroed();
+            mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
+                return None;
+            }
+            (mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
 }
 
 /// The choice saved in the settings, read before the window exists.
@@ -106,8 +208,9 @@ pub fn saved_choice(paths: &WorkspacePaths) -> GpuChoice {
     Database::open(&paths.database).ok().and_then(|db| db.setting(keys::RENDER_GPU)).map(|id| GpuChoice::from_id(&id)).unwrap_or_default()
 }
 
-/// The wgpu configuration for a choice; automatic leaves eframe's.
-pub fn configure(config: &mut WgpuConfiguration, choice: &GpuChoice) {
+/// The wgpu configuration for a choice of card (automatic leaves eframe's) and of rate.
+pub fn configure(config: &mut WgpuConfiguration, choice: &GpuChoice, frames: FrameRate) {
+    config.surface.present_mode = frames.present_mode();
     let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else { return };
     match choice {
         GpuChoice::Auto => {}
@@ -161,7 +264,8 @@ impl App {
     /// The card the window is drawn with and the cards found, from the window's creation.
     pub fn read_graphics(&mut self, creation: &eframe::CreationContext<'_>) {
         let at_start = GpuChoice::from_id(&self.db.setting_or(keys::RENDER_GPU, "auto"));
-        let mut graphics = Graphics { at_start, opengl: creation.wgpu_render_state.is_none(), ..Default::default() };
+        let frames = FrameRate::from_id(&self.db.setting_or(keys::RENDER_FRAMES, "vsync"));
+        let mut graphics = Graphics { at_start, opengl: creation.wgpu_render_state.is_none(), frames_at_start: frames, frames, ..Default::default() };
         if let Some(state) = &creation.wgpu_render_state {
             graphics.current = Some(Card::from_info(&state.adapter.get_info()));
             for adapter in &state.available_adapters {
@@ -172,6 +276,31 @@ impl App {
             }
         }
         self.graphics = graphics;
+    }
+
+    /// Once a frame: the measured rate, and the limit of images per second (the frame waits
+    /// when it comes sooner).
+    pub(super) fn note_frame(&mut self, frame: &eframe::Frame) {
+        let now = self.ctx.input(|i| i.time);
+        let graphics = &mut self.graphics;
+        graphics.frame_times.push_back(now);
+        while graphics.frame_times.front().is_some_and(|t| now - t > 1.0) {
+            graphics.frame_times.pop_front();
+        }
+        // The time eframe gives is the previous frame's, its wait for the limit included.
+        if let Some(cpu) = frame.info().cpu_usage {
+            let ms = (cpu - graphics.slept).max(0.0) * 1000.0;
+            graphics.cpu_ms = if graphics.cpu_ms == 0.0 { ms } else { graphics.cpu_ms * 0.9 + ms * 0.1 };
+        }
+        graphics.slept = 0.0;
+        if let FrameRate::Cap(n) = graphics.frames {
+            let interval = Duration::from_secs_f64(1.0 / n as f64);
+            if let Some(elapsed) = graphics.last_frame.map(|last| last.elapsed()).filter(|e| *e < interval) {
+                std::thread::sleep(interval - elapsed);
+                graphics.slept = (interval - elapsed).as_secs_f32();
+            }
+        }
+        graphics.last_frame = Some(Instant::now());
     }
 
     /// Settings > Advanced.
@@ -234,7 +363,54 @@ impl App {
         for line in lines {
             ui.add(egui::Label::new(egui::RichText::new(line).font(widgets::small()).color(c.outline)).wrap());
         }
-        if chosen != self.graphics.at_start && !self.graphics.opengl {
+        // How often the window is drawn.
+        ui.add_space(16.0);
+        widgets::text(ui, "FRAME RATE", widgets::label_small(), c.primary);
+        let mut frames = self.graphics.frames;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(270.0);
+                widgets::text(ui, "Images per second", widgets::label(), c.on_surface);
+                ui.add(egui::Label::new(egui::RichText::new(tr("VSync draws one image per refresh of the screen NextIDE is on (60, 120, 144 Hz…), without tearing. Without it, as many as the computer can, for more power. A limit saves a laptop's battery.")).font(widgets::small()).color(c.on_surface_variant)).wrap());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("frame-rate").width(300.0).selected_text(egui::RichText::new(frames.title()).font(widgets::body())).show_ui(ui, |ui| {
+                    for option in [FrameRate::Vsync, FrameRate::Unlimited] {
+                        if ui.selectable_label(frames == option, option.title()).clicked() {
+                            frames = option;
+                        }
+                    }
+                    ui.separator();
+                    for n in FrameRate::CAPS {
+                        let option = FrameRate::Cap(n);
+                        if ui.selectable_label(frames == option, option.title()).clicked() {
+                            frames = option;
+                        }
+                    }
+                });
+            });
+        });
+        if frames != self.graphics.frames {
+            self.graphics.frames = frames;
+            self.db.set_setting(keys::RENDER_FRAMES, &frames.id());
+        }
+        // Measured while this page is open: it is drawn continuously.
+        ui.ctx().request_repaint();
+        let mut parts = Vec::new();
+        if let Some(hz) = screen_refresh(self.background.window.load(std::sync::atomic::Ordering::Relaxed)) {
+            parts.push(trf("Screen: {0} Hz", &[&hz.to_string()]));
+        }
+        if self.graphics.frame_times.len() > 5 {
+            parts.push(trf("measured: {0} images per second", &[&self.graphics.frame_times.len().to_string()]));
+        }
+        if self.graphics.cpu_ms > 0.0 {
+            parts.push(trf("{0} ms of processor per image", &[&format!("{:.1}", self.graphics.cpu_ms)]));
+        }
+        if !parts.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(parts.join(" · ")).font(widgets::small()).color(c.outline)).wrap());
+        }
+        let restart = (chosen != self.graphics.at_start || frames.present_mode() != self.graphics.frames_at_start.present_mode()) && !self.graphics.opengl;
+        if restart {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(icons::INFO).font(widgets::icon_font(16.0)).color(c.primary));
@@ -253,6 +429,17 @@ mod tests {
 
     fn info(name: &str, device_type: wgpu::DeviceType, backend: wgpu::Backend) -> wgpu::AdapterInfo {
         wgpu::AdapterInfo { name: name.into(), ..wgpu::AdapterInfo::new(device_type, backend) }
+    }
+
+    #[test]
+    fn the_frame_rate_is_saved_by_id() {
+        for rate in [FrameRate::Vsync, FrameRate::Unlimited, FrameRate::Cap(60), FrameRate::Cap(144)] {
+            assert_eq!(FrameRate::from_id(&rate.id()), rate);
+        }
+        assert_eq!(FrameRate::from_id(""), FrameRate::Vsync, "VSync by default");
+        assert_eq!(FrameRate::from_id("3"), FrameRate::Vsync, "a limit too low is not taken");
+        assert_eq!(FrameRate::Cap(60).present_mode(), wgpu::PresentMode::AutoVsync, "a limit keeps VSync");
+        assert_eq!(FrameRate::Unlimited.present_mode(), wgpu::PresentMode::AutoNoVsync);
     }
 
     #[test]

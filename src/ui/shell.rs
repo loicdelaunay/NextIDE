@@ -127,6 +127,7 @@ impl eframe::App for App {
         let started = std::time::Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui, frame)));
         frame_bench(ui.ctx(), started);
+        self.note_frame(frame);
         if result.is_err() {
             self.recover_from_panic();
         }

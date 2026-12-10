@@ -90,6 +90,7 @@ fn main() -> eframe::Result {
 
     // The graphics card chosen in Settings > Advanced.
     let gpu = nextide::ui::graphics::saved_choice(&paths);
+    let frames = nextide::ui::graphics::saved_frame_rate(&paths);
     let recovery_paths = paths.clone();
     let renderer = match std::env::var("NEXTIDE_RENDERER").as_deref() {
         Ok("glow") | Ok("opengl") => eframe::Renderer::Glow,
@@ -110,7 +111,9 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let mut options = options;
-    nextide::ui::graphics::configure(&mut options.wgpu_options, &gpu);
+    // VSync, unless turned off in Settings > Advanced (OpenGL here; wgpu: its present mode).
+    options.glow_options.vsync = frames != nextide::ui::graphics::FrameRate::Unlimited;
+    nextide::ui::graphics::configure(&mut options.wgpu_options, &gpu, frames);
 
     let result = eframe::run_native(
         "NextIDE",
