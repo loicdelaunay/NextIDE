@@ -19,6 +19,20 @@ use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use std::ops::Range;
 use std::path::PathBuf;
 
+/// Height of the value popup's list before it scrolls, when no size was chosen.
+const HOVER_HEIGHT: f32 = 480.0;
+/// Widest the value popup grows to fit its values, when no size was chosen.
+const HOVER_WIDTH: f32 = 560.0;
+/// Smallest size of the value popup's list.
+const HOVER_MIN: egui::Vec2 = egui::Vec2::new(240.0, 100.0);
+
+/// A size saved as "width,height".
+fn parse_size(text: &str) -> Option<egui::Vec2> {
+    let (w, h) = text.split_once(',')?;
+    let (w, h) = (w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?);
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then(|| vec2(w, h))
+}
+
 /// The value popup of the editor while paused.
 #[derive(Debug, Clone)]
 pub struct HoverValue {
@@ -235,13 +249,33 @@ impl App {
             }
         }
         children(session, value.reference, 1, &mut lines);
+        // The size chosen with the grip (bottom right), else the values decide the width.
+        let screen = ctx.content_rect();
+        let largest = vec2((screen.width() - 40.0).max(HOVER_MIN.x), (screen.height() - 80.0).max(HOVER_MIN.y));
+        let size = self.debugger.hover_resize.or_else(|| self.db.setting(crate::core::db::keys::DEBUG_HOVER_SIZE).as_deref().and_then(parse_size)).map(|s| s.clamp(HOVER_MIN, largest));
+        let grip_id = egui::Id::unique("debug-hover-value-grip");
+        let mut grip_dragged: Option<egui::Vec2> = None;
+        let (mut grip_dragging, mut grip_reset, mut grip_active) = (false, false, false);
         let area = egui::Area::new(egui::Id::unique("debug-hover-value")).order(egui::Order::Tooltip).fixed_pos(anchor.left_bottom() + vec2(-6.0, 4.0)).show(ctx, |ui| {
-            widgets::popup_frame(th).show(ui, |ui| {
-                ui.set_max_width(560.0);
+            let frame = widgets::popup_frame(th).show(ui, |ui| {
+                match size {
+                    Some(size) => {
+                        ui.set_min_width(size.x);
+                        ui.set_max_width(size.x);
+                    }
+                    None => ui.set_max_width(HOVER_WIDTH),
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                // At least this height once the values need it: an area only offers the room of
+                // its last frame, so without it the list stayed as small as when it opened.
+                let height = size.map_or(HOVER_HEIGHT, |s| s.y);
+                let viewport = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
+                    let name_room = size.map_or(200.0, |s| (s.x * 0.4).max(200.0));
                     for (index, line) in lines.iter().enumerate() {
-                        let width = (widgets::text_width(ui, &format!("{} = {}  {}", line.name, line.value, line.type_name), &widgets::mono(12.0)) + 40.0 + line.depth as f32 * 14.0).clamp(200.0, 560.0);
+                        let width = match size {
+                            Some(_) => ui.available_width(),
+                            None => (widgets::text_width(ui, &format!("{} = {}  {}", line.name, line.value, line.type_name), &widgets::mono(12.0)) + 40.0 + line.depth as f32 * 14.0).clamp(200.0, HOVER_WIDTH),
+                        };
                         let (rect, response) = ui.allocate_exact_size(vec2(width, widgets::dense(22.0)), Sense::click());
                         if response.hovered() {
                             ui.painter().rect_filled(rect, 4.0, th.hover());
@@ -253,7 +287,7 @@ impl App {
                         }
                         x += 18.0;
                         let name_color = if index == 0 { c.on_surface } else { th.syntax(crate::core::syntax::Token::Property) };
-                        let name_width = widgets::paint_text_clipped(ui, pos2(x, rect.center().y), 200.0, &line.name, widgets::mono(12.0), name_color);
+                        let name_width = widgets::paint_text_clipped(ui, pos2(x, rect.center().y), name_room, &line.name, widgets::mono(12.0), name_color);
                         let text = format!(" = {}", line.value);
                         let value_width = widgets::paint_text_clipped(ui, pos2(x + name_width, rect.center().y), rect.right() - x - name_width - 8.0, &text, widgets::mono(12.0), c.on_surface);
                         if !line.type_name.is_empty() {
@@ -271,13 +305,47 @@ impl App {
                             }
                         });
                     }
-                });
+                })
+                .inner_rect
+                .size();
+                ui.add_space(8.0); // room for the grip under the last value
+                viewport
             });
+            // The grip in the bottom right corner: drag to resize, double-click for the default.
+            let corner = frame.response.rect.right_bottom();
+            let grip_rect = Rect::from_min_max(corner - vec2(16.0, 16.0), corner);
+            let grip = ui.interact(grip_rect, grip_id, Sense::click_and_drag()).on_hover_text(crate::core::i18n::tr("Drag to resize · double-click: default size"));
+            grip_active = grip.hovered() || grip.dragged();
+            if grip_active {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            }
+            let color = if grip_active { c.primary } else { c.outline };
+            for step in [4.0, 8.0, 12.0] {
+                ui.painter().line_segment([corner - vec2(step + 2.0, 3.0), corner - vec2(3.0, step + 2.0)], egui::Stroke::new(1.2, color));
+            }
+            if grip.dragged() {
+                grip_dragged = Some(size.unwrap_or(frame.inner) + grip.drag_delta());
+            }
+            grip_dragging = grip.dragged();
+            grip_reset = grip.double_clicked();
         });
+        if let Some(new_size) = grip_dragged {
+            self.debugger.hover_resize = Some(new_size.clamp(HOVER_MIN, largest));
+        }
+        // Released (or the popup went away during the drag): the size is kept for next time.
+        if !grip_dragging {
+            if let Some(chosen) = self.debugger.hover_resize.take() {
+                self.db.set_setting(crate::core::db::keys::DEBUG_HOVER_SIZE, &format!("{:.0},{:.0}", chosen.x, chosen.y));
+            }
+        }
+        if grip_reset {
+            self.debugger.hover_resize = None;
+            self.db.set_setting(crate::core::db::keys::DEBUG_HOVER_SIZE, "");
+        }
         // Closes when the pointer has left both the word and the popup for a moment.
         let now = ctx.input(|i| i.time);
         let pointer = ctx.pointer_hover_pos();
-        let inside = pointer.is_some_and(|p| anchor.expand(2.0).contains(p) || area.response.rect.expand(6.0).contains(p)) || area.response.context_menu_opened();
+        let inside = pointer.is_some_and(|p| anchor.expand(2.0).contains(p) || area.response.rect.expand(6.0).contains(p)) || area.response.context_menu_opened() || grip_active || self.debugger.hover_resize.is_some();
         let caret = self.docs.iter().find(|d| crate::core::paths::same_path(&d.path, &hover.path)).map(|d| d.sel.head);
         if let Some(head) = hover.pinned {
             // Asked from the keyboard: stays while the caret does.
@@ -521,6 +589,18 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::parse_size;
+
+    #[test]
+    fn the_value_popup_size_is_read_back() {
+        assert_eq!(parse_size("640,480"), Some(egui::vec2(640.0, 480.0)));
+        assert_eq!(parse_size(" 700 , 300 "), Some(egui::vec2(700.0, 300.0)));
+        assert_eq!(parse_size(""), None, "default size");
+        assert_eq!(parse_size("640"), None);
+        assert_eq!(parse_size("-5,10"), None);
+        assert_eq!(parse_size("NaN,10"), None);
+    }
+
     use super::*;
 
     #[test]

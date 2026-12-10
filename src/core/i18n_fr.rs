@@ -1557,4 +1557,5 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("The packaged app could not be started (see the Run window).", "L'application empaquetée n'a pas pu être lancée (voir la fenêtre Exécuter)."),
     ("App started (process {0}). Its console output is not captured: a packaged app has no console.", "Application lancée (processus {0}). Sa sortie console n'est pas capturée : une application empaquetée n'a pas de console."),
     ("Packaged Windows app: it is started by Windows, then the debugger attaches to it (code that runs before the attach does not stop at breakpoints).", "Application Windows empaquetée : Windows la lance, puis le débogueur s'y attache (le code exécuté avant l'attachement ne s'arrête pas aux points d'arrêt)."),
+    ("Drag to resize · double-click: default size", "Glisser pour redimensionner · double clic : taille par défaut"),
 ];

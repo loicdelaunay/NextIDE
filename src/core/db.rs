@@ -370,6 +370,8 @@ pub mod keys {
     pub const REFACTOR_PREVIEW: &str = "refactor.preview";
     /// Where the bottom splits when both of its halves are open (0..1 of its width).
     pub const BOTTOM_SPLIT: &str = "layout.bottom.split";
+    /// Size of the debugger's value popup chosen with its grip ("width,height"; empty: default).
+    pub const DEBUG_HOVER_SIZE: &str = "debug.hoverSize";
     pub const DISMISSED_RESOURCES: &str = "resources.dismissed";
     pub const THEME_PRESET: &str = "ui.theme.preset";
     pub const COMPLETION_SMART: &str = "editor.completion.smart";

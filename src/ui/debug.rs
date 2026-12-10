@@ -162,6 +162,8 @@ pub struct Debugger {
     pub test_host_wanted: bool,
     /// The "Run with hot reload" run (dotnet watch).
     pub hot_reload: Option<super::hotreload::HotReload>,
+    /// The size of the value popup while its grip is dragged (saved when it is released).
+    pub hover_resize: Option<egui::Vec2>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
