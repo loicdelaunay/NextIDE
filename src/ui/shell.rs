@@ -1645,9 +1645,11 @@ impl App {
         });
         if let Some(path) = forget {
             self.db.remove_recent(&path);
+            self.refresh_jump_list();
         }
         if let Some((path, pinned)) = pin {
             self.db.set_recent_pinned(&path, pinned);
+            self.refresh_jump_list();
         }
         if let Some(path) = open {
             self.request_open_solution(&path);

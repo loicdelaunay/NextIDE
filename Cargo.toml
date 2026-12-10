@@ -80,6 +80,8 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-opens
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+# COM interfaces of the shell (the taskbar icon's list of recent projects); already built by wgpu.
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Storage_EnhancedStorage"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Media", "Win32_Media_Multimedia", "Win32_Security_Credentials", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Globalization", "Win32_System_Registry", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 drag = "2"
 

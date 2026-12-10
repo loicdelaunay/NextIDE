@@ -3,9 +3,7 @@
 //! a `.desktop` entry on Linux). Nothing here needs administrator rights.
 
 use super::Res;
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The file types NextIDE opens (without the dot), offered in "Open with".
 pub const EXTENSIONS: &[&str] = &[
@@ -307,22 +305,118 @@ fn write_desktop(data: &Path, exe: Option<&Path>) -> Res<()> {
     Ok(())
 }
 
-/// Puts a file in the system's recent documents: on Windows, the "Recent" list of NextIDE's
-/// taskbar icon (right click on the pinned icon), for the file types NextIDE is registered for
-/// in "Open with". Elsewhere nothing.
-pub fn add_to_recent(path: &Path) {
+/// The projects of the list of NextIDE's taskbar icon: the recent ones that still exist, once
+/// each, without those the user removed from the list (Windows refuses them), `max` at most.
+pub fn jump_list_projects(recent: &[(PathBuf, String)], removed: &[PathBuf], max: usize) -> Vec<(PathBuf, String)> {
+    let mut chosen: Vec<(PathBuf, String)> = Vec::new();
+    for (path, name) in recent {
+        if chosen.len() >= max {
+            break;
+        }
+        let gone = removed.iter().any(|r| super::paths::same_path(r, path));
+        let twice = chosen.iter().any(|(p, _)| super::paths::same_path(p, path));
+        if !gone && !twice && path.exists() {
+            chosen.push((path.clone(), name.clone()));
+        }
+    }
+    chosen
+}
+
+/// What a project of the list passes to NextIDE: its path, quoted.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn jump_argument(path: &Path) -> String {
+    format!("\"{}\"", path.display())
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_of_argument(argument: &str) -> PathBuf {
+    PathBuf::from(argument.trim().trim_matches('"'))
+}
+
+/// The list of NextIDE's taskbar icon (right click on the pinned icon, Windows): its recent
+/// projects only, under `category` ("Recent projects"), instead of Windows' recent files. Each
+/// opens its project in NextIDE (the running one takes it). Elsewhere nothing.
+pub fn set_jump_list(category: &str, recent: Vec<(PathBuf, String)>) {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Shell::{SHARD_PATHW, SHAddToRecentDocs};
-        let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
-        // Off the interface's thread: the shell writes a shortcut on disk.
+        let category = category.to_string();
+        // Off the interface's thread: COM, and the shell writes the list on disk.
         std::thread::spawn(move || {
-            // SAFETY: a valid, nul-terminated path for the duration of the call.
-            unsafe { SHAddToRecentDocs(SHARD_PATHW as u32, wide.as_ptr() as *const _) };
+            // Not worth an error: the list stays as it was.
+            let _ = jump_list::commit(&category, &recent);
         });
     }
     #[cfg(not(windows))]
-    let _ = path;
+    let _ = (category, recent);
+}
+
+#[cfg(windows)]
+mod jump_list {
+    use std::path::PathBuf;
+    use windows::Win32::Foundation::E_FAIL;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
+    use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface, PWSTR, Result};
+
+    /// Replaces the list: the projects in their category, and no "Recent" (Windows' recent
+    /// files) since it is not appended.
+    pub fn commit(category: &str, recent: &[(PathBuf, String)]) -> Result<()> {
+        // SAFETY: COM calls on this thread, initialized here; the buffers outlive the calls.
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let result = (|| -> Result<()> {
+                let list: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+                let mut slots = 0u32;
+                let removed: IObjectArray = list.BeginList(&mut slots)?;
+                let mut gone = Vec::new();
+                for index in 0..removed.GetCount()? {
+                    if let Ok(link) = removed.GetAt::<IShellLinkW>(index) {
+                        let mut buffer = [0u16; 2048];
+                        if link.GetArguments(&mut buffer).is_ok() {
+                            let len = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+                            gone.push(super::path_of_argument(&String::from_utf16_lossy(&buffer[..len])));
+                        }
+                    }
+                }
+                let projects = super::jump_list_projects(recent, &gone, (slots as usize).clamp(1, 10));
+                let exe = std::env::current_exe().map_err(|_| windows::core::Error::from(E_FAIL))?;
+                let exe = HSTRING::from(exe.as_os_str());
+                if !projects.is_empty() {
+                    let collection: IObjectCollection = CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+                    for (path, name) in &projects {
+                        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                        link.SetPath(&exe)?;
+                        link.SetArguments(&HSTRING::from(super::jump_argument(path)))?;
+                        link.SetDescription(&HSTRING::from(path.as_os_str()))?;
+                        link.SetIconLocation(&exe, 0)?;
+                        // The name shown in the list.
+                        let mut title: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                        let value = PROPVARIANT {
+                            Anonymous: PROPVARIANT_0 {
+                                Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 { vt: VT_LPWSTR, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: PROPVARIANT_0_0_0 { pwszVal: PWSTR(title.as_mut_ptr()) } }),
+                            },
+                        };
+                        let store: IPropertyStore = link.cast()?;
+                        store.SetValue(&PKEY_Title, &value)?;
+                        store.Commit()?;
+                        collection.AddObject(&link)?;
+                    }
+                    let array: IObjectArray = collection.cast()?;
+                    list.AppendCategory(&HSTRING::from(category), &array)?;
+                }
+                list.CommitList()
+            })();
+            if initialized {
+                CoUninitialize();
+            }
+            result
+        }
+    }
 }
 
 /// Whether the system offers this: start at login, "Open with" (Windows and Linux; macOS needs
@@ -334,6 +428,25 @@ pub fn supports_open_with() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_taskbar_list_has_the_recent_projects_only() {
+        let dir = std::env::temp_dir().join(format!("nextide-jump-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Shop.sln", "Billing.slnx", "Api.csproj"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let recent: Vec<(PathBuf, String)> = ["Shop.sln", "Moved.sln", "Billing.slnx", "Shop.sln", "Api.csproj"].iter().map(|n| (dir.join(n), n.split('.').next().unwrap().to_string())).collect();
+        let names = |list: Vec<(PathBuf, String)>| list.into_iter().map(|(_, n)| n).collect::<Vec<_>>();
+        assert_eq!(names(jump_list_projects(&recent, &[], 10)), ["Shop", "Billing", "Api"], "existing ones, once each, in order");
+        assert_eq!(names(jump_list_projects(&recent, &[dir.join("Billing.slnx")], 10)), ["Shop", "Api"], "removed from the list by the user");
+        assert_eq!(names(jump_list_projects(&recent, &[], 2)), ["Shop", "Billing"]);
+        let argument = jump_argument(&dir.join("Shop.sln"));
+        assert!(argument.starts_with('"') && argument.ends_with('"'));
+        assert_eq!(path_of_argument(&argument), dir.join("Shop.sln"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn commands_and_desktop_entries() {

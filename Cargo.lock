@@ -2371,6 +2371,7 @@ dependencies = [
  "vt100",
  "webpki-root-certs",
  "webpki-roots",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winresource",
  "zip",

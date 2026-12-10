@@ -25,6 +25,8 @@ pub struct Background {
     pub tray: Option<tray::Tray>,
     /// Quitting for real (File > Exit, the icon's Quit), not hiding.
     pub quitting: bool,
+    /// The solution name last written in this NextIDE's record (the icon's menu lists it).
+    pub title: Option<String>,
 }
 
 /// Whether NextIDE can wait hidden in the background on this system (it needs the
@@ -65,29 +67,74 @@ impl App {
         }
     }
 
+    /// The icon of the notification area: one for all the NextIDE windows of the workspace
+    /// (this NextIDE shows it once the one that does quits).
     #[cfg(windows)]
     pub(super) fn start_tray(&mut self) {
         if self.background.tray.is_some() {
             return;
         }
-        let (open_tx, quit_tx) = (self.tx.clone(), self.tx.clone());
-        let (open_ctx, quit_ctx) = (self.ctx.clone(), self.ctx.clone());
-        let (open_window, quit_window) = (self.background.window.clone(), self.background.window.clone());
-        let (open_hidden, quit_hidden) = (self.background.hidden.clone(), self.background.hidden.clone());
-        self.background.tray = tray::Tray::start(
-            crate::core::i18n::tr("Open NextIDE").to_string(),
-            crate::core::i18n::tr("Quit NextIDE").to_string(),
+        let (tx, ctx, window, hidden, root) = (self.tx.clone(), self.ctx.clone(), self.background.window.clone(), self.background.hidden.clone(), self.paths.root.clone());
+        let open: tray::Action = {
+            let (tx, ctx, window, hidden) = (tx.clone(), ctx.clone(), window.clone(), hidden.clone());
             Arc::new(move || {
-                show_native(&open_window, &open_hidden);
-                let _ = open_tx.send(Msg::Instance(Request::default()));
-                open_ctx.request_repaint();
-            }),
+                show_native(&window, &hidden);
+                let _ = tx.send(Msg::Instance(Request::default()));
+                ctx.request_repaint();
+            })
+        };
+        let windows: tray::Windows = {
+            let (root, open) = (root.clone(), open.clone());
             Arc::new(move || {
-                show_native(&quit_window, &quit_hidden);
-                let _ = quit_tx.send(Msg::Quit);
-                quit_ctx.request_repaint();
-            }),
-        );
+                crate::core::instance::windows(&root)
+                    .into_iter()
+                    .map(|w| {
+                        let title = if w.title.is_empty() { "NextIDE".to_string() } else { format!("{} — NextIDE", w.title) };
+                        let show: tray::Action = if w.own { open.clone() } else { Arc::new(move || {
+                            let _ = crate::core::instance::show(&w);
+                        }) };
+                        (title, show)
+                    })
+                    .collect()
+            })
+        };
+        // The icon stands for every window: they all quit, then this one.
+        let quit: tray::Action = {
+            let root = root.clone();
+            Arc::new(move || {
+                let (tx, ctx, window, hidden, root) = (tx.clone(), ctx.clone(), window.clone(), hidden.clone(), root.clone());
+                std::thread::spawn(move || {
+                    crate::core::instance::quit_others(&root, std::time::Duration::from_secs(10));
+                    show_native(&window, &hidden);
+                    let _ = tx.send(Msg::Quit);
+                    ctx.request_repaint();
+                });
+            })
+        };
+        self.background.tray = tray::Tray::start(&root, crate::core::i18n::tr("Open NextIDE").to_string(), crate::core::i18n::tr("Quit NextIDE").to_string(), open, windows, quit);
+    }
+
+    /// The icon's menu names each NextIDE window by its solution: this one's is kept in its
+    /// record, written when it changes.
+    pub(super) fn sync_instance_title(&mut self) {
+        if self.background.listener.is_none() {
+            return;
+        }
+        let title = self.solution.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        if self.background.title.as_deref() != Some(title.as_str()) {
+            crate::core::instance::set_title(&self.paths.root, &title);
+            self.background.title = Some(title);
+        }
+    }
+
+    /// The list of the pinned taskbar icon (Windows): the recent projects, as on the welcome
+    /// screen (pinned first), and nothing else.
+    pub(super) fn refresh_jump_list(&self) {
+        if self.startup.automated() {
+            return;
+        }
+        let recent = self.db.recent_solutions(20).into_iter().map(|r| (std::path::PathBuf::from(r.path), r.name)).collect();
+        crate::core::system::set_jump_list(crate::core::i18n::tr("Recent projects"), recent);
     }
 
     /// Remembers the main window's native handle (at creation: a window started hidden draws
@@ -209,31 +256,41 @@ fn show_native(window: &AtomicIsize, hidden: &AtomicBool) {
     let _ = window;
 }
 
-/// The icon of the notification area (Windows): a click shows NextIDE, its menu opens or
-/// quits it.
+/// The icon of the notification area (Windows): one for all the NextIDE windows of the
+/// workspace. Every NextIDE waits for a system mutex named after the workspace; the one that
+/// holds it shows the icon, and when it quits another one takes it over. A click shows
+/// NextIDE (the choice of the window when there are several), the menu lists the windows by
+/// their solution and quits them all.
 #[cfg(windows)]
 pub mod tray {
-    use std::sync::Mutex;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WAIT_ABANDONED_0, WAIT_OBJECT_0, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, INFINITE, ReleaseMutex, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HWND_MESSAGE, IDI_APPLICATION, LoadIconW, MF_SEPARATOR,
-        MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-        WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        MF_STRING, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
     };
 
     const CALLBACK: u32 = WM_APP + 1;
     const OPEN: usize = 1;
     const QUIT: usize = 2;
+    /// Menu ids of the windows: this one, then one per window.
+    const FIRST_WINDOW: usize = 100;
 
-    type Action = std::sync::Arc<dyn Fn() + Send + Sync>;
+    pub type Action = Arc<dyn Fn() + Send + Sync>;
+    /// The NextIDE windows when the menu opens: their title and what shows each.
+    pub type Windows = Arc<dyn Fn() -> Vec<(String, Action)> + Send + Sync>;
 
     #[derive(Clone)]
     struct Handlers {
         open_label: Vec<u16>,
         quit_label: Vec<u16>,
         open: Action,
+        windows: Windows,
         quit: Action,
         taskbar_created: u32,
     }
@@ -244,19 +301,51 @@ pub mod tray {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// The mutex of the workspace `root` (case does not matter in a Windows path).
+    fn mutex_name(root: &std::path::Path) -> Vec<u16> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in root.to_string_lossy().to_lowercase().bytes() {
+            hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        wide(&format!("Local\\NextIDE-tray-{hash:016x}"))
+    }
+
     pub struct Tray {
-        window: isize,
+        /// Set when this NextIDE quits: it stops waiting for the icon.
+        stop: isize,
+        /// The icon's window, once this NextIDE shows the icon.
+        window: Arc<AtomicIsize>,
     }
 
     impl Tray {
-        /// Adds the icon; its window and messages live on a thread of their own.
-        pub fn start(open_label: String, quit_label: String, open: Action, quit: Action) -> Option<Tray> {
-            let (tx, rx) = std::sync::mpsc::channel::<isize>();
+        /// Waits, on a thread of its own, for the icon of the workspace `root` to be free, then
+        /// shows it until this NextIDE quits.
+        pub fn start(root: &std::path::Path, open_label: String, quit_label: String, open: Action, windows: Windows, quit: Action) -> Option<Tray> {
+            // SAFETY: a manual-reset event, owned by the `Tray`.
+            let stop = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if stop.is_null() {
+                return None;
+            }
+            let (stop_raw, window) = (stop as isize, Arc::new(AtomicIsize::new(0)));
+            let shown = window.clone();
+            let name = mutex_name(root);
             std::thread::Builder::new()
                 .name("nextide-tray".into())
                 .spawn(move || {
-                    // SAFETY: Win32 calls with valid, owned buffers; the window lives on this thread.
+                    // SAFETY: Win32 calls with valid, owned buffers; the window and the mutex
+                    // live on this thread.
                     unsafe {
+                        let mutex = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+                        if mutex.is_null() {
+                            return;
+                        }
+                        // Another NextIDE shows the icon: wait for it to quit (or this one to).
+                        let handles: [HANDLE; 2] = [stop_raw as HANDLE, mutex];
+                        let waited = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
+                        if waited != WAIT_OBJECT_0 + 1 && waited != WAIT_ABANDONED_0 + 1 {
+                            CloseHandle(mutex);
+                            return;
+                        }
                         let instance = GetModuleHandleW(std::ptr::null());
                         let class = wide("NextIDETrayWindow");
                         let mut wc: WNDCLASSW = std::mem::zeroed();
@@ -265,31 +354,42 @@ pub mod tray {
                         wc.lpszClassName = class.as_ptr();
                         RegisterClassW(&wc);
                         let window = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), instance, std::ptr::null());
-                        if window.is_null() {
-                            let _ = tx.send(0);
-                            return;
+                        if !window.is_null() {
+                            *HANDLERS.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some(Handlers { open_label: wide(&open_label), quit_label: wide(&quit_label), open, windows, quit, taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
+                            add_icon(window);
+                            shown.store(window as isize, Ordering::Relaxed);
+                            if WaitForSingleObject(stop_raw as HANDLE, 0) == WAIT_OBJECT_0 {
+                                remove_icon(window);
+                                DestroyWindow(window);
+                            } else {
+                                let mut message: MSG = std::mem::zeroed();
+                                while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                                    TranslateMessage(&message);
+                                    DispatchMessageW(&message);
+                                }
+                            }
                         }
-                        *HANDLERS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Handlers { open_label: wide(&open_label), quit_label: wide(&quit_label), open, quit, taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
-                        add_icon(window);
-                        let _ = tx.send(window as isize);
-                        let mut message: MSG = std::mem::zeroed();
-                        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
-                            TranslateMessage(&message);
-                            DispatchMessageW(&message);
-                        }
+                        // The next NextIDE waiting takes the icon over.
+                        ReleaseMutex(mutex);
+                        CloseHandle(mutex);
                     }
                 })
                 .ok()?;
-            let window = rx.recv().ok().filter(|w| *w != 0)?;
-            Some(Tray { window })
+            Some(Tray { stop: stop_raw, window })
         }
     }
 
     impl Drop for Tray {
         fn drop(&mut self) {
-            // SAFETY: asks the tray thread to remove the icon and end.
+            // SAFETY: the event is this tray's; the window, when shown, is removed before
+            // NextIDE goes (sent, not posted: the icon would stay until hovered).
             unsafe {
-                PostMessageW(self.window as HWND, WM_CLOSE, 0, 0);
+                SetEvent(self.stop as HANDLE);
+                let window = self.window.load(Ordering::Relaxed);
+                if window != 0 {
+                    SendMessageTimeoutW(window as HWND, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 2000, std::ptr::null_mut());
+                }
             }
         }
     }
@@ -324,6 +424,48 @@ pub mod tray {
         }
     }
 
+    unsafe fn remove_icon(window: HWND) {
+        // SAFETY: the structure is filled for this window.
+        unsafe {
+            let data = icon_data(window);
+            Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+    }
+
+    /// The menu: the windows (when there are several), then Quit.
+    unsafe fn menu(window: HWND, h: &Handlers, windows: &[(String, Action)]) {
+        // SAFETY: a menu created, shown and destroyed here; the labels outlive the calls.
+        unsafe {
+            let menu = CreatePopupMenu();
+            if windows.len() > 1 {
+                for (index, (title, _)) in windows.iter().enumerate() {
+                    let label = wide(title);
+                    AppendMenuW(menu, MF_STRING, FIRST_WINDOW + index, label.as_ptr());
+                }
+            } else {
+                AppendMenuW(menu, MF_STRING, OPEN, h.open_label.as_ptr());
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            AppendMenuW(menu, MF_STRING, QUIT, h.quit_label.as_ptr());
+            let mut point: POINT = std::mem::zeroed();
+            GetCursorPos(&mut point);
+            // The menu closes when it loses the focus only if its window is in front.
+            SetForegroundWindow(window);
+            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, point.x, point.y, 0, window, std::ptr::null()) as usize;
+            DestroyMenu(menu);
+            match chosen {
+                OPEN => (h.open)(),
+                QUIT => (h.quit)(),
+                id if id >= FIRST_WINDOW => {
+                    if let Some((_, show)) = windows.get(id - FIRST_WINDOW) {
+                        show();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         // SAFETY: called by the system on the tray thread with its own window.
         unsafe {
@@ -336,37 +478,27 @@ pub mod tray {
             match message {
                 CALLBACK => {
                     let event = (lparam & 0xffff) as u32;
+                    let Some(h) = handlers.as_ref() else { return 0 };
                     match event {
-                        WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                            if let Some(h) = handlers.as_ref() {
+                        // A click: NextIDE, or the choice of its window when there are several.
+                        WM_LBUTTONUP => {
+                            let windows = (h.windows)();
+                            if windows.len() > 1 {
+                                menu(window, h, &windows);
+                            } else {
                                 (h.open)();
                             }
                         }
                         WM_RBUTTONUP | WM_CONTEXTMENU => {
-                            let Some(h) = handlers.as_ref() else { return 0 };
-                            let menu = CreatePopupMenu();
-                            AppendMenuW(menu, MF_STRING, OPEN, h.open_label.as_ptr());
-                            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-                            AppendMenuW(menu, MF_STRING, QUIT, h.quit_label.as_ptr());
-                            let mut point: POINT = std::mem::zeroed();
-                            GetCursorPos(&mut point);
-                            // The menu closes when it loses the focus only if its window is in front.
-                            SetForegroundWindow(window);
-                            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, point.x, point.y, 0, window, std::ptr::null()) as usize;
-                            DestroyMenu(menu);
-                            match chosen {
-                                OPEN => (h.open)(),
-                                QUIT => (h.quit)(),
-                                _ => {}
-                            }
+                            let windows = (h.windows)();
+                            menu(window, h, &windows);
                         }
                         _ => {}
                     }
                     0
                 }
                 WM_CLOSE => {
-                    let data = icon_data(window);
-                    Shell_NotifyIconW(NIM_DELETE, &data);
+                    remove_icon(window);
                     DestroyWindow(window);
                     0
                 }

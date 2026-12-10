@@ -34,6 +34,57 @@ struct Record {
     pid: u32,
     port: u16,
     token: String,
+    /// What the window shows (its solution), for the notification-area icon's menu.
+    #[serde(default)]
+    title: String,
+}
+
+/// A running NextIDE of the workspace, as the notification-area icon lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    record: PathBuf,
+    /// Its solution's name (empty: none open).
+    pub title: String,
+    /// This process.
+    pub own: bool,
+}
+
+fn read(file: &Path) -> Option<Record> {
+    std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Record>(&t).ok())
+}
+
+/// Writes what this NextIDE's window shows in its records.
+pub fn set_title(dir: &Path, title: &str) {
+    for file in [own_record(dir), dir.join(FILE)] {
+        let Some(mut record) = read(&file).filter(|r| r.pid == std::process::id() && r.title != title) else { continue };
+        record.title = title.to_string();
+        if let Ok(text) = serde_json::to_string(&record) {
+            let _ = std::fs::write(&file, text);
+        }
+    }
+}
+
+/// Every running NextIDE of the workspace, this one first. Records left by a NextIDE that no
+/// longer runs are removed.
+pub fn windows(dir: &Path) -> Vec<Window> {
+    let me = own_record(dir);
+    let mut list: Vec<Window> = read(&me).map(|r| Window { record: me.clone(), title: r.title, own: true }).into_iter().collect();
+    let mut others: Vec<PathBuf> = std::fs::read_dir(dir.join(ALL)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| *p != me && p.extension().is_some_and(|e| e == "json")).collect();
+    others.sort();
+    for path in others {
+        match read(&path) {
+            Some(record) if record.pid != std::process::id() && ping(&path) => list.push(Window { record: path, title: record.title, own: false }),
+            _ => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    list
+}
+
+/// Brings the window of another NextIDE to the front (out of the background too).
+pub fn show(window: &Window) -> bool {
+    !window.own && send(&window.record, Some(&Request::default()))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,7 +127,7 @@ impl Listener {
         let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
         let port = listener.local_addr().ok()?.port();
         let token = token();
-        let record = Record { pid: std::process::id(), port, token: token.clone() };
+        let record = Record { pid: std::process::id(), port, token: token.clone(), title: String::new() };
         let text = serde_json::to_string(&record).ok()?;
         std::fs::create_dir_all(dir.join(ALL)).ok()?;
         let own = own_record(dir);
@@ -209,11 +260,11 @@ mod tests {
         // As another process would: the same record with another pid.
         let record: Record = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         let other = dir.join("other.json");
-        std::fs::write(&other, serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone() }).unwrap()).unwrap();
+        std::fs::write(&other, serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone(), title: String::new() }).unwrap()).unwrap();
         assert!(send(&other, Some(&request)));
         assert_eq!(received.lock().unwrap().as_slice(), &[request.clone()]);
         // A wrong token is not obeyed.
-        std::fs::write(&other, serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: "nope".into() }).unwrap()).unwrap();
+        std::fs::write(&other, serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: "nope".into(), title: String::new() }).unwrap()).unwrap();
         assert!(!send(&other, Some(&request)));
         assert_eq!(received.lock().unwrap().len(), 1);
         drop(listener);
@@ -232,13 +283,36 @@ mod tests {
         assert!(dir.join(ALL).join(format!("{}.json", std::process::id())).exists(), "every instance has its record");
         // Another NextIDE (its record copied with another pid), and one that no longer runs.
         let record: Record = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
-        std::fs::write(dir.join(ALL).join("1.json"), serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone() }).unwrap()).unwrap();
-        std::fs::write(dir.join(ALL).join("2.json"), serde_json::to_string(&Record { pid: record.pid + 2, port: 1, token: "gone".into() }).unwrap()).unwrap();
+        std::fs::write(dir.join(ALL).join("1.json"), serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone(), title: String::new() }).unwrap()).unwrap();
+        std::fs::write(dir.join(ALL).join("2.json"), serde_json::to_string(&Record { pid: record.pid + 2, port: 1, token: "gone".into(), title: String::new() }).unwrap()).unwrap();
         assert_eq!(quit_others(&dir, Duration::from_millis(300)), 1);
         assert_eq!(received.lock().unwrap().as_slice(), &[Request { quit: true, ..Default::default() }]);
         assert!(!dir.join(ALL).join("2.json").exists(), "a record left by a NextIDE gone is removed");
         drop(listener);
         assert!(!dir.join(ALL).join(format!("{}.json", std::process::id())).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_icon_lists_every_window_with_its_solution() {
+        let dir = std::env::temp_dir().join(format!("nextide-windows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let received: Arc<Mutex<Vec<Request>>> = Arc::default();
+        let sink = received.clone();
+        let listener = Listener::start(&dir, move |r| sink.lock().unwrap().push(r)).expect("listening");
+        set_title(&dir, "Shop");
+        let record: Record = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(record.title, "Shop", "the shared record follows");
+        // Another window (its record copied with another pid) and one that no longer runs.
+        std::fs::write(dir.join(ALL).join("1.json"), serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone(), title: "Billing".into() }).unwrap()).unwrap();
+        std::fs::write(dir.join(ALL).join("2.json"), serde_json::to_string(&Record { pid: record.pid + 2, port: 1, token: "gone".into(), title: "Old".into() }).unwrap()).unwrap();
+        let list = windows(&dir);
+        assert_eq!(list.iter().map(|w| (w.title.as_str(), w.own)).collect::<Vec<_>>(), [("Shop", true), ("Billing", false)]);
+        assert!(!dir.join(ALL).join("2.json").exists(), "a NextIDE gone is forgotten");
+        assert!(!show(&list[0]), "this window is shown directly, not through its port");
+        assert!(show(&list[1]));
+        assert_eq!(received.lock().unwrap().as_slice(), &[Request::default()]);
+        drop(listener);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -768,6 +768,7 @@ impl App {
         app.start_background();
         app.background.hidden.store(startup.background && super::background::supported(), std::sync::atomic::Ordering::Relaxed);
         app.sync_open_with();
+        app.refresh_jump_list();
         Ok(app)
     }
 
@@ -981,7 +982,7 @@ impl App {
         };
         self.close_solution();
         self.db.touch_recent(&solution.path.to_string_lossy(), &solution.name);
-        crate::core::system::add_to_recent(&solution.path);
+        self.refresh_jump_list();
         self.db.set_setting(keys::LAST_SOLUTION, &solution.path.to_string_lossy());
         let options = self.explorer.options;
         self.explorer = Explorer::for_solution(&solution);
@@ -1207,10 +1208,6 @@ impl App {
                 super::debug_breakpoints::apply_marks(&self.breakpoints, &mut doc);
                 doc.bookmarks = self.bookmarks_of(path);
                 self.restore_folds(&mut doc);
-                // Windows: in the "Recent" list of the taskbar icon (pages NextIDE generates aside).
-                if !path.starts_with(&self.paths.cache) {
-                    crate::core::system::add_to_recent(path);
-                }
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
                 self.ensure_language_servers();
@@ -3114,6 +3111,7 @@ impl App {
         self.handle_debug_events();
         self.pump_documents(now);
         self.pump_disk(now);
+        self.sync_instance_title();
         self.pump_ai(now);
         self.pump_code_vision(now);
         self.pump_inlay_hints(now);
