@@ -73,8 +73,14 @@ fn parse_arguments() -> Startup {
 }
 
 fn main() -> eframe::Result {
-    let startup = parse_arguments();
     let paths = WorkspacePaths::for_current_process();
+    // The watchdog of a NextIDE: it waits for it to end, and reports a crash.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--watchdog") {
+        let pid = args.get(2).and_then(|p| p.parse().ok()).unwrap_or(0);
+        return nextide::ui::crashreport::run_watchdog(paths, pid);
+    }
+    let startup = parse_arguments();
     // `--quit-others`: what an update does first — every running NextIDE saves and quits.
     if std::env::args().any(|a| a == "--quit-others") {
         let count = nextide::core::instance::quit_others(&paths.root, std::time::Duration::from_secs(10));
@@ -87,6 +93,14 @@ fn main() -> eframe::Result {
     }
     // Started at login: hidden in the background where NextIDE can wait there (Windows).
     let hidden = startup.background && nextide::ui::background::supported();
+    // A crash is reported by a watchdog: this run leaves a record it removes when it quits.
+    let watched = !startup.automated();
+    if watched {
+        nextide::core::crash::forget_stale(&paths.root);
+        nextide::core::crash::begin(&paths.root);
+        nextide::ui::crashreport::spawn_watchdog();
+    }
+    let run_root = paths.root.clone();
 
     // The graphics card chosen in Settings > Advanced.
     let gpu = nextide::ui::graphics::saved_choice(&paths);
@@ -127,6 +141,10 @@ fn main() -> eframe::Result {
             Err(error) => Err(error.into()),
         }),
     );
+    // Quitting normally (or failing to start, said below): not a crash.
+    if watched {
+        nextide::core::crash::end(&run_root);
+    }
     // A release build has no console on Windows: say why it could not start.
     if let Err(error) = &result {
         // The graphics card chosen could not draw the window: NextIDE starts again with the

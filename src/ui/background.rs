@@ -54,6 +54,7 @@ impl App {
             // no frame; its session was saved when it was hidden).
             if request.quit && hidden.load(Ordering::Relaxed) && !unsaved.load(Ordering::Relaxed) {
                 crate::core::instance::forget(&root);
+                crate::core::crash::end(&root);
                 std::process::exit(0);
             }
             // A hidden window does not draw (Windows): shown first, then the request handled.

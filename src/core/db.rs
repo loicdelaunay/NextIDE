@@ -515,6 +515,8 @@ pub mod keys {
     pub const REMOTE_COMMAND: &str = "remote.command";
     pub const UPDATE_AUTO_CHECK: &str = "update.autoCheck";
     pub const UPDATE_LAST_CHECK: &str = "update.lastCheck";
+    /// The version the user went back from: not offered again by the updates (a later one is).
+    pub const UPDATE_SKIP: &str = "update.skip";
     pub const UPDATE_SKIPPED: &str = "update.skippedVersion";
     pub const NET_CERTS: &str = "network.certificates";
     pub const NET_CERT_FILE: &str = "network.certificateFile";

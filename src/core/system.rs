@@ -360,8 +360,8 @@ mod jump_list {
     use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-    use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink};
-    use windows::core::{HSTRING, Interface, PWSTR, Result};
+    use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, SHStrDupW, ShellLink};
+    use windows::core::{HSTRING, Interface, Result};
 
     /// Replaces the list: the projects in their category, and no "Recent" (Windows' recent
     /// files) since it is not appended.
@@ -394,11 +394,13 @@ mod jump_list {
                         link.SetArguments(&HSTRING::from(super::jump_argument(path)))?;
                         link.SetDescription(&HSTRING::from(path.as_os_str()))?;
                         link.SetIconLocation(&exe, 0)?;
-                        // The name shown in the list.
-                        let mut title: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                        // The name shown in the list. The value frees its text with
+                        // CoTaskMemFree when dropped: the text is allocated by COM (a buffer of
+                        // Rust's freed that way corrupted the heap and crashed NextIDE at start).
+                        let title = SHStrDupW(&HSTRING::from(name.as_str()))?;
                         let value = PROPVARIANT {
                             Anonymous: PROPVARIANT_0 {
-                                Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 { vt: VT_LPWSTR, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: PROPVARIANT_0_0_0 { pwszVal: PWSTR(title.as_mut_ptr()) } }),
+                                Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 { vt: VT_LPWSTR, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: PROPVARIANT_0_0_0 { pwszVal: title } }),
                             },
                         };
                         let store: IPropertyStore = link.cast()?;

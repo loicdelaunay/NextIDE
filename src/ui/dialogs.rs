@@ -1167,6 +1167,56 @@ impl App {
         if check_now {
             self.check_for_updates(true);
         }
+        // Another version, an earlier one included (when this one misbehaves).
+        let busy = matches!(self.update, UpdateState::Downloading(..));
+        let mut show_versions = false;
+        setting_row(ui, "Other versions", "Install another published version, an earlier one included. The version left is no longer offered by the updates; a later one will be.", &mut |ui| {
+            if widgets::button(ui, th, Btn::Text, None, "Show the versions").clicked() {
+                show_versions = true;
+            }
+        });
+        if show_versions {
+            self.versions = Some(None);
+            self.spawn(|tx, _| {
+                let result = crate::core::update::releases();
+                super::tech::send(&tx, move |app| app.versions = Some(Some(result)));
+            });
+        }
+        let mut install: Option<crate::core::update::Release> = None;
+        match &self.versions {
+            None => {}
+            Some(None) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    widgets::text(ui, "Asking GitHub for the versions…", widgets::small(), th.c.on_surface_variant);
+                });
+            }
+            Some(Some(Err(error))) => {
+                ui.add(egui::Label::new(egui::RichText::new(error).font(widgets::small()).color(th.c.error)).wrap());
+            }
+            Some(Some(Ok(list))) => {
+                for release in list.iter().take(15) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(&release.version).font(widgets::mono(13.0)).color(th.c.on_surface));
+                        ui.label(egui::RichText::new(&release.published).font(widgets::small()).color(th.c.outline));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if release.version == crate::core::update::CURRENT_VERSION {
+                                widgets::text(ui, "This version", widgets::small(), th.c.outline);
+                            } else {
+                                let label = if crate::core::update::is_newer(&release.version, crate::core::update::CURRENT_VERSION) { "Install" } else { "Go back to it" };
+                                if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, th, Btn::Text, None, label)).inner.clicked() {
+                                    install = Some(release.clone());
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        if let Some(release) = install {
+            self.install_update(release);
+        }
 
         ui.add_space(4.0);
         }

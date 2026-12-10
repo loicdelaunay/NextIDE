@@ -25,6 +25,8 @@ pub struct Release {
     pub asset_url: String,
     pub asset_size: u64,
     pub sha256: Option<String>,
+    /// The day it was published (YYYY-MM-DD).
+    pub published: String,
 }
 
 /// Name of the release asset for this platform.
@@ -68,15 +70,43 @@ pub fn parse_release(release: &Value, asset: &str) -> Option<Release> {
         asset_url: text(found, "browser_download_url"),
         asset_size: found.get("size").and_then(Value::as_u64).unwrap_or(0),
         sha256: found.get("digest").and_then(Value::as_str).and_then(|d| d.strip_prefix("sha256:")).map(str::to_string),
+        published: text(release, "published_at").chars().take(10).collect(),
     })
 }
 
-/// Asks GitHub for the latest release; `Ok(None)` when already up to date.
-pub fn check() -> Res<Option<Release>> {
+/// Whether the latest release is offered: newer than this version, and than the version the
+/// user went back from (`skipped`: it is not offered again, a later one is).
+pub fn worth_offering(version: &str, skipped: Option<&str>) -> bool {
+    is_newer(version, CURRENT_VERSION) && skipped.is_none_or(|skipped| is_newer(version, skipped))
+}
+
+/// Asks GitHub for the latest release; `Ok(None)` when already up to date (or when it is the
+/// version the user went back from, `skipped`).
+pub fn check(skipped: Option<&str>) -> Res<Option<Release>> {
     let Some(asset) = asset_name() else { return Ok(None) };
     let url = std::env::var(ENDPOINT_OVERRIDE).unwrap_or_else(|_| format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"));
     let json = http_get_json(&url)?;
-    Ok(parse_release(&json, asset).filter(|release| is_newer(&release.version, CURRENT_VERSION)))
+    Ok(parse_release(&json, asset).filter(|release| worth_offering(&release.version, skipped)))
+}
+
+/// The published versions that have an executable for this system, newest first (to go back
+/// to an earlier one).
+pub fn releases() -> Res<Vec<Release>> {
+    let Some(asset) = asset_name() else { return Ok(vec![]) };
+    let json = http_get_json(&format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=40"))?;
+    Ok(parse_releases(&json, asset))
+}
+
+fn parse_releases(json: &Value, asset: &str) -> Vec<Release> {
+    let mut list: Vec<Release> = json.as_array().into_iter().flatten().filter_map(|release| parse_release(release, asset)).collect();
+    list.sort_by(|a, b| parse_version(&b.version).cmp(&parse_version(&a.version)));
+    list
+}
+
+/// Going from version `from` to `to`: when it is back to an earlier one, `from` is not offered
+/// again by the update check (only a later one); going forward forgets it.
+pub fn skipped_after_switch(from: &str, to: &str) -> Option<String> {
+    is_newer(from, to).then(|| from.to_string())
 }
 
 /// Downloads the release next to `executable`, verifies it and swaps it in. The previous
@@ -146,6 +176,24 @@ mod tests {
     use crate::core::db::tests::TempDir;
     use sha2::Digest;
     use std::io::{Read, Write};
+
+    #[test]
+    fn going_back_skips_the_version_left() {
+        assert_eq!(skipped_after_switch("0.19.5", "0.19.4"), Some("0.19.5".to_string()));
+        assert_eq!(skipped_after_switch("0.19.4", "0.19.5"), None, "going forward offers every version again");
+        let next = format!("{}.{}.{}", 99, 0, 0);
+        assert!(worth_offering(&next, None));
+        assert!(!worth_offering(&next, Some(&next)), "the version gone back from is not offered");
+        assert!(worth_offering(&next, Some("98.0.0")), "a later one is");
+        assert!(!worth_offering(CURRENT_VERSION, None));
+        let list = serde_json::json!([
+            release_json("0.19.4", "https://x/a", 2_000_000, "sha256:aa"),
+            release_json("0.19.5", "https://x/b", 2_000_000, "sha256:bb"),
+            release_json("0.18.0", "https://x/c", 2_000_000, "sha256:cc"),
+        ]);
+        let versions: Vec<String> = parse_releases(&list, "NextIDE-linux-x64").into_iter().map(|r| r.version).collect();
+        assert_eq!(versions, ["0.19.5", "0.19.4", "0.18.0"], "newest first");
+    }
 
     #[test]
     fn versions_are_compared_numerically() {

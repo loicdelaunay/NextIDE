@@ -505,6 +505,8 @@ pub struct App {
     pub(super) debug: Option<DebugSession>,
     pub(super) debugger: super::debug::Debugger,
     pub(super) update: UpdateState,
+    /// Settings > Updates > Other versions: asked to GitHub (`None` until shown).
+    pub(super) versions: Option<Option<Result<Vec<Release>, String>>>,
 
     pub(super) startup: Startup,
     pub(super) started_at: Option<f64>,
@@ -703,6 +705,7 @@ impl App {
             debug: None,
             debugger: Default::default(),
             update: UpdateState::Idle,
+            versions: None,
             started_at: None,
             screenshot_requested: false,
             screenshot_done: Arc::new(AtomicBool::new(false)),
@@ -2720,8 +2723,9 @@ impl App {
         }
         self.db.set_setting(keys::UPDATE_LAST_CHECK, &now.to_string());
         self.update = UpdateState::Checking;
+        let skipped = self.db.setting(keys::UPDATE_SKIP).filter(|v| !v.is_empty());
         self.spawn(move |tx, _| {
-            let _ = tx.send(Msg::UpdateChecked { result: update::check(), manual });
+            let _ = tx.send(Msg::UpdateChecked { result: update::check(skipped.as_deref()), manual });
         });
     }
 
@@ -2730,6 +2734,8 @@ impl App {
             self.error("Cannot locate the running executable.");
             return;
         };
+        // Back to an earlier version: the one left is not offered again (a later one is).
+        self.db.set_setting(keys::UPDATE_SKIP, &update::skipped_after_switch(update::CURRENT_VERSION, &release.version).unwrap_or_default());
         self.update = UpdateState::Downloading(release.clone(), 0.0);
         self.spawn(move |tx, ctx| {
             let (progress_tx, progress_ctx) = (tx.clone(), ctx.clone());
