@@ -184,7 +184,7 @@ impl App {
     pub(super) fn text_of(&self, path: &Path) -> Option<String> {
         match self.doc_index(path) {
             Some(index) => Some(self.docs[index].buffer.text()),
-            None => std::fs::read_to_string(path).ok().map(|t| t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t)),
+            None => crate::core::textenc::read_string(path).ok().map(|t| t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t)),
         }
     }
 
@@ -253,7 +253,7 @@ impl App {
             let texts: Vec<(PathBuf, String)> = paths
                 .into_iter()
                 .filter_map(|path| {
-                    let text = open.get(&path).cloned().or_else(|| std::fs::read_to_string(&path).ok())?;
+                    let text = open.get(&path).cloned().or_else(|| crate::core::textenc::read_string(&path).ok())?;
                     text.contains(old.as_str()).then_some((path, text))
                 })
                 .collect();
@@ -359,13 +359,13 @@ impl App {
                     record.docs.push((file.path.clone(), file.text.clone(), doc.buffer.text()));
                 }
                 None => {
-                    let raw = std::fs::read_to_string(&file.path).unwrap_or_default();
+                    let raw = crate::core::textenc::read_string(&file.path).unwrap_or_default();
                     if refactorplan::normalize(raw.clone()).0 != file.text {
                         problems.push(trf("{0} changed since the preview: left as it is.", &[&name]));
                         continue;
                     }
                     let after = file.text_to_write();
-                    if let Err(error) = std::fs::write(&file.path, &after) {
+                    if let Err(error) = crate::core::textenc::write_string(&file.path, &after) {
                         problems.push(trf("{0} cannot be written: {1}", &[&name, &error.to_string()]));
                         continue;
                     }
@@ -421,7 +421,7 @@ impl App {
                         doc.undo();
                     }
                     // Back to what the file holds: not shown as modified.
-                    let on_disk = std::fs::read_to_string(path).ok().map(|t| refactorplan::normalize(t).0);
+                    let on_disk = crate::core::textenc::read_string(path).ok().map(|t| refactorplan::normalize(t).0);
                     if on_disk.as_deref() == Some(doc.buffer.text().as_str()) {
                         doc.buffer.mark_saved();
                     }
@@ -429,9 +429,9 @@ impl App {
                 }
                 // The tab was closed since: its file on disk, when it holds what the refactoring left.
                 None => {
-                    let raw = std::fs::read_to_string(path).unwrap_or_default();
+                    let raw = crate::core::textenc::read_string(path).unwrap_or_default();
                     let (text, crlf, bom) = refactorplan::normalize(raw);
-                    if text != *from || std::fs::write(path, refactorplan::to_disk(to, crlf, bom)).is_err() {
+                    if text != *from || crate::core::textenc::write_string(path, refactorplan::to_disk(to, crlf, bom)).is_err() {
                         problems.push(trf("{0} was edited since: its part was left.", &[&name(path)]));
                         continue;
                     }
@@ -442,7 +442,7 @@ impl App {
         }
         for (path, before, after) in &record.disk {
             let (from, to) = if redo { (before, after) } else { (after, before) };
-            let current = std::fs::read_to_string(path).ok();
+            let current = crate::core::textenc::read_string(path).ok();
             let done = current == *from
                 && match to {
                     Some(text) => self.write_file(path, text).is_ok(),
@@ -506,13 +506,13 @@ impl App {
                 self.journal_changes(title, vec![(path.to_path_buf(), before)], Vec::new());
             }
             None => {
-                let raw = std::fs::read_to_string(path).ok();
+                let raw = crate::core::textenc::read_string(path).ok();
                 let (_, crlf, bom) = refactorplan::normalize(raw.clone().unwrap_or_default());
                 let after = refactorplan::to_disk(text, crlf, bom);
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                std::fs::write(path, &after).map_err(|e| trf("{0} could not be written: {1}", &[&path.display().to_string(), &e.to_string()]))?;
+                crate::core::textenc::write_string(path, &after).map_err(|e| trf("{0} could not be written: {1}", &[&path.display().to_string(), &e.to_string()]))?;
                 self.journal_changes(title, Vec::new(), vec![(path.to_path_buf(), raw, Some(after))]);
                 self.files_changed(&[path.to_path_buf()]);
             }
@@ -522,7 +522,7 @@ impl App {
 
     /// Writes a file NextIDE changes itself (its tab, if open and not edited, follows).
     pub(super) fn write_file(&mut self, path: &Path, raw: &str) -> std::io::Result<()> {
-        std::fs::write(path, raw)?;
+        crate::core::textenc::write_string(path, raw)?;
         if let Some(index) = self.doc_index(path).filter(|i| !self.docs[*i].buffer.is_modified()) {
             let (text, _, _) = refactorplan::normalize(raw.to_string());
             self.replace_doc_text(index, &text);

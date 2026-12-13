@@ -241,7 +241,6 @@ impl App {
 
 /// A file's text as a tab holds it: no byte order mark, `\n` line endings.
 fn read_text(path: &std::path::Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    Some(text.strip_prefix('\u{feff}').unwrap_or(&text).replace("\r\n", "\n"))
+    let decoded = crate::core::textenc::decode(&std::fs::read(path).ok()?)?;
+    Some(decoded.text.replace("\r\n", "\n"))
 }

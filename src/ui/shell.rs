@@ -962,7 +962,7 @@ impl App {
                     let (line, column) = doc.caret_line_col();
                     widgets::text(ui, doc.language.label(), widgets::small(), c.on_surface_variant);
                     widgets::text(ui, match doc.buffer.line_ending { "\r\n" => "CRLF", "\r" => "CR", _ => "LF" }, widgets::small(), c.on_surface_variant);
-                    widgets::text(ui, if doc.bom { "UTF-8 BOM" } else { "UTF-8" }, widgets::small(), c.on_surface_variant);
+                    widgets::text(ui, doc.encoding.label(doc.bom), widgets::small(), c.on_surface_variant);
                     // Indentation, and where it comes from (.editorconfig or the default).
                     let indent = if doc.indent == "\t" { trf("Tab {0}", &[&doc.config.tab_width().to_string()]) } else { trf("Spaces {0}", &[&doc.indent.len().to_string()]) };
                     let source = if doc.config.files.is_empty() {

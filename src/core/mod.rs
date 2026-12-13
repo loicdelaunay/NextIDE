@@ -16,6 +16,7 @@ pub mod coverage;
 pub mod crash;
 pub mod logcolor;
 pub mod refactorplan;
+pub mod textenc;
 pub mod toollayout;
 pub mod codescan;
 pub mod dap;

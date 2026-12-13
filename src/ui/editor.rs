@@ -318,8 +318,10 @@ pub struct Doc {
     /// `.editorconfig` settings of the file, and the indentation step they give.
     pub config: crate::core::editorconfig::EditorConfig,
     pub indent: String,
-    /// The file starts with a UTF-8 byte order mark (kept on save).
+    /// The file starts with a byte order mark (kept on save).
     pub bom: bool,
+    /// UTF-8 or UTF-16: the file is saved in the encoding it was read in.
+    pub encoding: crate::core::textenc::Encoding,
     /// An image, sound or video shown in a preview instead of the text editor.
     pub media: Option<crate::core::media::MediaKind>,
     pub buffer: Buffer,
@@ -484,12 +486,11 @@ impl Doc {
             return Ok(binary(path));
         }
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if bytes.iter().take(8000).any(|b| *b == 0) {
-            return Ok(binary(path));
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let mut doc = Self::from_text(path, text.strip_prefix('\u{feff}').unwrap_or(&text));
-        doc.bom = text.starts_with('\u{feff}');
+        // UTF-8, or UTF-16 (a log written by PowerShell, Notepad's "Unicode"): text.
+        let Some(decoded) = crate::core::textenc::decode(&bytes) else { return Ok(binary(path)) };
+        let mut doc = Self::from_text(path, &decoded.text);
+        doc.bom = decoded.bom;
+        doc.encoding = decoded.encoding;
         doc.disk_stamp = disk_stamp(path);
         Ok(doc)
     }
@@ -506,7 +507,12 @@ impl Doc {
         Self {
             indent: config.indent_unit(),
             media: None,
-            bom: config.charset.as_deref() == Some("utf-8-bom"),
+            bom: matches!(config.charset.as_deref(), Some("utf-8-bom" | "utf-16le" | "utf-16be")),
+            encoding: match config.charset.as_deref() {
+                Some("utf-16le") => crate::core::textenc::Encoding::Utf16Le,
+                Some("utf-16be") => crate::core::textenc::Encoding::Utf16Be,
+                _ => crate::core::textenc::Encoding::Utf8,
+            },
             config,
             path: path.to_path_buf(),
             name: path.file_name().and_then(|n| n.to_str()).unwrap_or("untitled").to_string(),
@@ -629,11 +635,9 @@ impl Doc {
             return Ok(()); // a preview: the file is never written
         }
         self.apply_save_rules();
-        let mut text = self.buffer.text_for_save();
-        if self.bom {
-            text.insert(0, '\u{feff}');
-        }
-        std::fs::write(&self.path, text).map_err(|e| trf("Could not save {0}: {1}", &[&self.name, &e.to_string()]))?;
+        let text = self.buffer.text_for_save();
+        let bytes = crate::core::textenc::encode(&text, self.encoding, self.bom);
+        std::fs::write(&self.path, bytes).map_err(|e| trf("Could not save {0}: {1}", &[&self.name, &e.to_string()]))?;
         self.buffer.mark_saved();
         self.disk_stamp = disk_stamp(&self.path);
         self.disk_missing = false;
@@ -3979,6 +3983,26 @@ mod tests {
 
     fn doc(text: &str) -> Doc {
         Doc::from_text(Path::new("/tmp/Test.cs"), text)
+    }
+
+    #[test]
+    fn a_utf16_file_opens_as_text_and_is_saved_in_utf16() {
+        use crate::core::textenc::{Encoding, encode};
+        let path = std::env::temp_dir().join(format!("nextide-utf16-{}.txt", std::process::id()));
+        std::fs::write(&path, encode("--------- beginning of crash\r\nFATAL EXCEPTION: main\r\n", Encoding::Utf16Le, true)).unwrap();
+        let mut d = Doc::open(&path).unwrap();
+        assert!(d.media.is_none(), "text, not the byte view");
+        assert_eq!(d.buffer.text(), "--------- beginning of crash\nFATAL EXCEPTION: main\n");
+        assert_eq!((d.encoding, d.bom), (Encoding::Utf16Le, true));
+        d.buffer.begin(d.sel);
+        d.buffer.replace(0..9, "#");
+        d.buffer.commit(Selection::caret(1), false);
+        d.save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), encode("# beginning of crash\r\nFATAL EXCEPTION: main\r\n", Encoding::Utf16Le, true), "UTF-16 and CRLF kept");
+        // Undo after saving still works on the text.
+        d.buffer.undo();
+        assert!(d.buffer.text().starts_with("---------"));
+        let _ = std::fs::remove_file(&path);
     }
 
     fn caret(doc: &mut Doc, at: usize) {
