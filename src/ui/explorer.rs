@@ -67,18 +67,21 @@ pub struct ExplorerOptions {
     pub folders_first: bool,
     /// The structure of the current file under the tree.
     pub structure: bool,
+    /// The folders and files on disk (as the system's file explorer) instead of the solution
+    /// and its projects.
+    pub folder_view: bool,
 }
 
 impl ExplorerOptions {
-    pub const DEFAULT: ExplorerOptions = ExplorerOptions { always_select_opened: false, single_click: true, show_members: false, show_all_files: false, folders_first: true, structure: true };
+    pub const DEFAULT: ExplorerOptions = ExplorerOptions { always_select_opened: false, single_click: true, show_members: false, show_all_files: false, folders_first: true, structure: true, folder_view: false };
 
     pub fn to_bits(self) -> u8 {
-        [self.always_select_opened, self.single_click, self.show_members, self.show_all_files, self.folders_first, self.structure].iter().enumerate().map(|(i, on)| u8::from(*on) << i).sum()
+        [self.always_select_opened, self.single_click, self.show_members, self.show_all_files, self.folders_first, self.structure, self.folder_view].iter().enumerate().map(|(i, on)| u8::from(*on) << i).sum()
     }
 
     pub fn from_bits(bits: u8) -> Self {
         let on = |i: u8| bits & (1 << i) != 0;
-        ExplorerOptions { always_select_opened: on(0), single_click: on(1), show_members: on(2), show_all_files: on(3), folders_first: on(4), structure: on(5) }
+        ExplorerOptions { always_select_opened: on(0), single_click: on(1), show_members: on(2), show_all_files: on(3), folders_first: on(4), structure: on(5), folder_view: on(6) }
     }
 }
 
@@ -87,6 +90,9 @@ impl Default for ExplorerOptions {
         Self::DEFAULT
     }
 }
+
+/// The key of the solution's folder at the top of the folder view.
+const FOLDER_ROOT: &str = "folder-root";
 
 #[derive(Clone)]
 struct Entry {
@@ -156,6 +162,7 @@ impl Explorer {
     pub fn for_solution(solution: &Arc<Solution>) -> Self {
         let mut explorer = Self { solution: Some(solution.clone()), ..Default::default() };
         explorer.expanded.insert("sln".into());
+        explorer.expanded.insert(FOLDER_ROOT.into());
         for project in &solution.projects {
             if !project.solution_folder.is_empty() {
                 let mut prefix = String::new();
@@ -191,7 +198,7 @@ impl Explorer {
 
     /// Folds everything but the solution itself (Rider's "Collapse All").
     pub fn collapse_all(&mut self) {
-        self.expanded.retain(|key| key == "sln");
+        self.expanded.retain(|key| key == "sln" || key == FOLDER_ROOT);
     }
 
     /// Types and members of a code file (read again when the file changed).
@@ -211,7 +218,15 @@ impl Explorer {
     /// Expands the tree down to `path` and selects it. False while no solution is shown.
     pub fn reveal(&mut self, path: &Path) -> bool {
         let Some(solution) = &self.solution else { return false };
-        if let Some(project) = solution.project_for_file(path) {
+        if self.options.folder_view {
+            // The folders from the solution's down to the file.
+            self.expanded.insert(FOLDER_ROOT.into());
+            let mut dir = path.parent();
+            while let Some(current) = dir.filter(|d| d.starts_with(&solution.root) && *d != solution.root) {
+                self.expanded.insert(format!("dir:{}", current.display()));
+                dir = current.parent();
+            }
+        } else if let Some(project) = solution.project_for_file(path) {
             self.expanded.insert(format!("proj:{}", project.path.display()));
             let mut dir = path.parent();
             while let Some(current) = dir {
@@ -294,6 +309,17 @@ impl Explorer {
     fn rows(&mut self) -> Vec<Row> {
         let Some(solution) = self.solution.clone() else { return vec![] };
         let mut rows = Vec::new();
+
+        // The folder view: the solution's folder as on disk.
+        if self.options.folder_view {
+            let open = self.expanded.contains(FOLDER_ROOT);
+            let label = solution.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| solution.root.display().to_string());
+            rows.push(Row { key: FOLDER_ROOT.into(), depth: 0, kind: RowKind::Dir, label, detail: String::new(), path: solution.root.clone(), expandable: true, expanded: open });
+            if open {
+                self.push_dir(&mut rows, &solution.root.clone(), 1, None);
+            }
+            return rows;
+        }
 
         if solution.projects.is_empty() {
             self.push_dir(&mut rows, &solution.root.clone(), 0, None);
@@ -638,6 +664,9 @@ impl Explorer {
                                 ui.ctx().copy_text(row.label.clone());
                             }
                         }
+                        // The solution's own folder (top of the folder view) is not renamed or
+                        // deleted from here.
+                        RowKind::Dir if row.key == FOLDER_ROOT => {}
                         RowKind::Dir | RowKind::File => {
                             ui.separator();
                             if item(ui, icons::EDIT, "Rename…") {
@@ -741,6 +770,22 @@ mod tests {
         assert!(labels(&mut explorer).contains(&"        Clock.cs".to_string()));
 
         assert_eq!(class_template(Some(&solution), &dir.0.join("src/App/Services"), "Clock"), "namespace App.Services;\n\npublic class Clock\n{\n}\n");
+
+        // The folder view: the folders and files on disk, the solution file and the project
+        // files among them, without the build output.
+        explorer.options.folder_view = true;
+        explorer.collapse_all();
+        let root = dir.0.file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(labels(&mut explorer), [root.clone(), "  src".into(), "  Demo.slnx".into()]);
+        explorer.reveal(&dir.0.join("src/App/Services/Greeter.cs"));
+        assert_eq!(
+            labels(&mut explorer),
+            [root.as_str(), "  src", "    App", "      Services", "        Clock.cs", "        Greeter.cs", "      App.csproj", "      Program.cs", "  Demo.slnx"]
+        );
+        let roots = explorer.rows().into_iter().filter(|r| r.key == FOLDER_ROOT).count();
+        assert_eq!(roots, 1);
+        assert!(ExplorerOptions::from_bits(ExplorerOptions { folder_view: true, ..ExplorerOptions::DEFAULT }.to_bits()).folder_view, "the view is remembered");
+        assert!(!ExplorerOptions::from_bits(ExplorerOptions::DEFAULT.to_bits()).folder_view, "projects by default");
     }
 
     #[test]

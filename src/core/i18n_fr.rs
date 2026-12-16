@@ -1586,4 +1586,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Install another published version, an earlier one included. The version left is no longer offered by the updates; a later one will be.", "Installer une autre version publiée, y compris une plus ancienne. La version quittée n'est plus proposée par les mises à jour ; une version plus récente le sera."),
     ("Go back to it", "Y revenir"),
     ("This version", "Cette version"),
+    ("Folders", "Dossiers"),
+    ("The solution and its projects", "La solution et ses projets"),
+    ("The folders and files on disk", "Les dossiers et fichiers sur le disque"),
 ];

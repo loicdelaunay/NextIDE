@@ -154,6 +154,24 @@ impl App {
             }
             locate = widgets::icon_button(ui, &th, icons::FILTER_CENTER_FOCUS, "Select opened file").clicked();
         });
+        // The solution and its projects, or the folders on disk (as the system's file explorer).
+        if self.solution.as_ref().is_some_and(|s| !s.projects.is_empty()) {
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if widgets::chip(ui, &th, Some(icons::ACCOUNT_TREE), "Projects", !options.folder_view).on_hover_text(tr("The solution and its projects")).clicked() {
+                    options.folder_view = false;
+                }
+                if widgets::chip(ui, &th, Some(icons::FOLDER), "Folders", options.folder_view).on_hover_text(tr("The folders and files on disk")).clicked() {
+                    options.folder_view = true;
+                }
+            });
+            ui.add_space(4.0);
+        }
+        // Another view: the file shown in the editor is selected in it.
+        if options.folder_view != self.explorer.options.folder_view {
+            locate = true;
+        }
         if refresh {
             self.reload_solution();
             self.explorer.refresh();
