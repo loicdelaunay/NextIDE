@@ -249,7 +249,7 @@ impl App {
         self.show_tool(Tool::Run);
         let cancel = crate::core::process::CancelToken::new();
         self.run_cancel = Some(cancel.clone());
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| super::app::Msg::RunFinished(Err(e)), move |tx, ctx| {
             let _ = tx.send(super::app::Msg::Output(super::app::Log::Run, spec.display(), crate::core::build::OutputKind::Command));
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
             let result = crate::core::process::run(&spec, &cancel, move |line, is_error| {

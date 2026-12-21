@@ -17,13 +17,30 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked
+
+  # Apart from the tests: a new version of Clippy must not hold a release back. Only what can
+  # be a bug or cost time, not the style.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings -A clippy::all -D clippy::correctness -D clippy::suspicious -D clippy::perf -A clippy::single_range_in_vec_init -A clippy::result_large_err
 
   build:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
@@ -34,7 +51,9 @@ jobs:
           - os: windows-latest
             binary: target/release/NextIDE.exe
             asset: NextIDE-windows-x64.exe
-          - os: ubuntu-latest
+          # The oldest Ubuntu available: the executable needs the C library of the system it is
+          # built on, or a later one.
+          - os: ubuntu-22.04
             binary: target/release/NextIDE
             asset: NextIDE-linux-x64
     runs-on: ${{ matrix.os }}
@@ -44,6 +63,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --locked
+      - name: Check the C library needed
+        if: runner.os == 'Linux'
+        run: |
+          needed=$(objdump -T target/release/NextIDE | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "Needs $needed"
+          [ "$(printf '%s\nGLIBC_2.35\n' "$needed" | sort -V | tail -1)" = GLIBC_2.35 ]
+      - name: Start it twice
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/smoke.ps1 -Exe (Resolve-Path target/release/NextIDE.exe)
       - name: Rename
         shell: bash
         run: cp "${{ matrix.binary }}" "${{ matrix.asset }}"

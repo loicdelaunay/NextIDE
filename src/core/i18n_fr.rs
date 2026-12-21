@@ -1589,4 +1589,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Folders", "Dossiers"),
     ("The solution and its projects", "La solution et ses projets"),
     ("The folders and files on disk", "Les dossiers et fichiers sur le disque"),
+    ("An internal error stopped a background task: {0} (details in logs/crash.log)", "Une erreur interne a arrêté une tâche de fond : {0} (détails dans logs/crash.log)"),
+    ("{0} stopped: it is started again.", "{0} s'est arrêté : il est relancé."),
+    ("{0} keeps stopping: it is left off. Restart it from Settings > SDKs.", "{0} s'arrête sans cesse : il reste arrêté. Relancez-le depuis Réglages > SDK."),
 ];

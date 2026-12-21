@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(items(&lenses, "area"), ["1 usage", "1 implementation"]);
 
         let animals = file("animals.ts", "export interface Animal { speak(): string; }\nexport class Dog implements Animal {\n  speak() { return 'woof'; }\n}\nexport class Puppy extends Dog {}\n");
-        let lenses = compute(&animals, &[animals.clone()]);
+        let lenses = compute(&animals, std::slice::from_ref(&animals));
         assert_eq!(items(&lenses, "Animal"), ["1 usage", "2 implementations"]);
         assert_eq!(items(&lenses, "Dog"), ["1 usage", "1 inheritor"]);
     }

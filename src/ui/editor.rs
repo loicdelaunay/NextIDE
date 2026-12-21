@@ -211,6 +211,8 @@ struct HoverProbe {
     word: Range<usize>,
     /// When the pointer last moved (the delay counts from there).
     since: f64,
+    /// Something holds the card back (typing, a key, a menu, another window in front).
+    held: bool,
     pos: Pos2,
     requested: bool,
     word_rect: Rect,
@@ -2430,16 +2432,22 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
                     let right = x0 + column_x(&galley, to_display(word.end.saturating_sub(line_start), &hints));
                     let top = m.origin.y + ((pos.y - m.origin.y - m.line_offset(line)) / m.row_height).floor().max(0.0) * m.row_height + m.line_offset(line);
                     let word_rect = Rect::from_min_max(pos2(left, top), pos2(right, top + m.row_height));
-                    doc.hover_probe = Some(HoverProbe { word: word.clone(), since: now, pos, requested, word_rect });
+                    doc.hover_probe = Some(HoverProbe { word: word.clone(), since: now, held: false, pos, requested, word_rect });
+                }
+                // Waiting starts once the pointer, the keyboard and the menus are quiet.
+                if let Some(p) = doc.hover_probe.as_mut() {
+                    if p.held && !blocked {
+                        p.since = now;
+                    }
+                    p.held = blocked;
                 }
                 let probe = doc.hover_probe.clone().expect("set above");
                 if blocked {
-                    // Waiting restarts once the pointer, the keyboard and the menus are quiet.
-                    if let Some(p) = doc.hover_probe.as_mut() {
-                        p.since = now;
-                    }
-                    if !doc.hover.is_some() || !inside_current {
-                        ui.ctx().request_repaint_after_secs(0.2);
+                    // What holds it back ends with an event, which draws a frame; only the pause
+                    // after typing ends by itself.
+                    if typing && delay > 0.0 && window_focused && !inside_current {
+                        let quiet_at = doc.last_key_time.max(doc.last_edit_time) + 1.2;
+                        ui.ctx().request_repaint_after_secs((quiet_at - now).max(0.02) as f32);
                     }
                 } else if !probe.requested && !inside_current {
                     if now - probe.since >= delay {
@@ -2775,14 +2783,19 @@ pub fn show(ui: &mut Ui, th: &Theme, doc: &mut Doc, lsp_ready: bool) -> Vec<Edit
         if let Some(caret) = caret_rect {
             doc.caret_screen = Some(caret);
             if focused {
-                let blink = ((now - doc.caret_moved_at) % 1.1) < 0.6;
+                // The caret blinks while the window has the focus; behind another application it
+                // stays on, and nothing is redrawn for it (each blink redraws the whole window).
+                let window_focused = ui.input(|i| i.focused);
+                let blink = !window_focused || ((now - doc.caret_moved_at) % 1.1) < 0.6;
                 if blink {
                     painter.rect_filled(caret, 1.0, c.primary);
                     for other in &extra_carets {
                         painter.rect_filled(*other, 1.0, c.primary);
                     }
                 }
-                ui.ctx().request_repaint_after_secs(0.55);
+                if window_focused {
+                    ui.ctx().request_repaint_after_secs(0.55);
+                }
                 ui.ctx().output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput { rect, cursor_rect: caret, purpose: Default::default(), should_interrupt_composition: false });
                 });

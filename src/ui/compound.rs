@@ -100,7 +100,7 @@ impl App {
         let configuration = self.configuration.clone();
         let projects = solution.projects.clone();
         let prefixed = members.len() > 1;
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::RunFinished(Err(e)), move |tx, ctx| {
             let mut handles = Vec::new();
             let mut tokens: Vec<CancelToken> = Vec::new();
             for (index, member) in members.into_iter().enumerate() {

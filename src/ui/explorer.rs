@@ -394,7 +394,7 @@ impl Explorer {
             let expanded = self.expanded.contains(&key);
             rows.push(Row { key, depth, kind: RowKind::Project(index), label: project.name.clone(), detail: String::new(), path: project.path.clone(), expandable: true, expanded });
             if expanded {
-                self.push_dir(rows, &project.dir().to_path_buf(), depth + 1, Some(&project.path));
+                self.push_dir(rows, project.dir(), depth + 1, Some(&project.path));
             }
         }
     }

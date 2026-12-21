@@ -548,7 +548,7 @@ impl App {
         self.debugger.test_host_wanted = true;
         self.run_log.clear();
         let (paths, env) = (self.paths.clone(), self.env.clone());
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::TestsFinished { cancelled: false, error: Some(e) }, move |tx, ctx| {
             let (out_tx, out_ctx) = (tx.clone(), ctx.clone());
             let (event_tx, event_ctx) = (tx.clone(), ctx.clone());
             let attached = std::sync::atomic::AtomicBool::new(false);

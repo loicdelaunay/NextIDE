@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(store.by_adapter_id(1).map(|(_, b)| b.line), Some(4));
 
         store.set(&path, Breakpoint { line: 20, temporary: true, ..Breakpoint::default() });
-        assert_eq!(store.remove_temporary(), [path.clone()]);
+        assert_eq!(store.remove_temporary(), std::slice::from_ref(&path));
         assert!(store.get(&path, 20).is_none());
         assert!(!store.toggle(&path, 4));
         assert_eq!(store.count(), 2);

@@ -73,27 +73,29 @@ impl App {
         }
     }
 
-    /// The server's tokens for a version of a document: decoded, placed in the text.
-    pub(super) fn apply_semantic_tokens(&mut self, path: &Path, version: u64, value: &Value) {
-        let Some(index) = self.doc_index(path) else { return };
+    /// The server's tokens for a version of a document: decoded and placed in the text on a
+    /// thread of their own (hundreds of thousands in a very large file).
+    pub(super) fn apply_semantic_tokens(&mut self, path: PathBuf, version: u64, value: Value) {
+        let Some(index) = self.doc_index(&path) else { return };
         let Some(legend) = self.server_kind(index).and_then(|k| self.client(k)).and_then(|c| c.semantic_legend()) else { return };
-        let doc = &mut self.docs[index];
         // An answer for an older text, or no answer (projects still loading): asked again.
-        if doc.buffer.version != version || value.get("data").is_none() {
+        if self.docs[index].buffer.version != version || value.get("data").is_none() {
             return;
         }
-        let rope = &doc.buffer.rope;
-        let mut spans: Vec<Styled> = semantic::decode(&semantic::data_of(value), &legend)
-            .into_iter()
-            .filter(|t| t.line < doc.buffer.line_count() && t.length > 0)
-            .map(|t| {
-                let (start, end) = (doc.buffer.from_lsp(t.line, t.start), doc.buffer.from_lsp(t.line, t.start + t.length));
-                (rope.char_to_byte(start)..rope.char_to_byte(end), t.token, t.italic)
-            })
-            .filter(|(r, _, _)| !r.is_empty())
-            .collect();
-        spans.sort_by_key(|(r, _, _)| r.start);
-        spans.dedup_by(|next, kept| next.0.start < kept.0.end);
+        let rope = self.docs[index].buffer.rope.clone(); // shares the text
+        self.spawn(move |tx, _| {
+            let spans = semantic::place(&semantic::decode(&semantic::data_of(&value), &legend), &rope);
+            super::tech::send(tx, move |app| app.show_semantic_tokens(&path, version, spans));
+        });
+    }
+
+    /// The tokens placed: shown when the text did not change meanwhile (else asked again).
+    fn show_semantic_tokens(&mut self, path: &Path, version: u64, spans: Vec<Styled>) {
+        let Some(index) = self.doc_index(path) else { return };
+        let doc = &mut self.docs[index];
+        if doc.buffer.version != version {
+            return;
+        }
         doc.semantic_tokens = Arc::new(spans);
         doc.semantic_version = Some(version);
         doc.semantic_generation += 1;

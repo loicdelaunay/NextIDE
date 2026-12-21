@@ -248,6 +248,23 @@ impl App {
         self.start_server(kind);
     }
 
+    /// Starts again the servers that stopped on their own (a crash, a kill), a few times at
+    /// most: a server that keeps stopping stays off, with how to restart it.
+    pub(super) fn restart_stopped_servers(&mut self) {
+        let mut stopped = std::mem::take(&mut self.stopped_servers);
+        stopped.sort();
+        stopped.dedup();
+        for kind in stopped {
+            if self.server_restarts.entry(kind).or_default().allow(std::time::Instant::now()) {
+                self.tools_log.push((format!("{} stopped: starting it again.", kind.label()), OutputKind::Warning));
+                self.toast(trf("{0} stopped: it is started again.", &[tr(kind.label())]), None);
+                self.restart_server(kind);
+            } else {
+                self.error(trf("{0} keeps stopping: it is left off. Restart it from Settings > SDKs.", &[tr(kind.label())]));
+            }
+        }
+    }
+
     /// Handles the lifecycle events of a non-C# server. Returns false for the events shared
     /// with the C# server (diagnostics, responses), handled by the caller.
     pub(super) fn handle_server_event(&mut self, kind: ServerKind, event: &LspEvent) -> bool {
@@ -281,6 +298,10 @@ impl App {
                 server.client = None;
                 server.failed = true;
                 let refused = server.recent.iter().rev().find(|l| l.starts_with("The server refused to start")).cloned();
+                // One that refused to start would refuse again.
+                if refused.is_none() {
+                    self.stopped_servers.push(kind);
+                }
                 server.state = LspState::Off(refused.unwrap_or_else(|| trf("{0} stopped. Restart it from Settings > SDKs.", &[tr(kind.label())])));
                 let recent: Vec<String> = server.recent.drain(..).collect();
                 self.tools_log.push((format!("{} stopped.", kind.label()), OutputKind::Error));

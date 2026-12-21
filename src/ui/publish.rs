@@ -71,7 +71,7 @@ impl App {
         let cancel = CancelToken::new();
         self.build_cancel = Some(cancel.clone());
         let env = self.env.clone();
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::BuildFinished(Err(e)), move |tx, ctx| {
             let output = {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
                 move |line: String, kind: OutputKind| {

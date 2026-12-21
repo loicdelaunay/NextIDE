@@ -64,6 +64,7 @@ pub mod langs;
 pub mod livetemplates;
 pub mod lsp;
 pub mod markdown;
+pub mod memory;
 pub mod media;
 pub mod mobile;
 pub mod navhistory;

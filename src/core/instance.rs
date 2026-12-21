@@ -245,6 +245,18 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    /// The requests received, once there are `count` of them: the instance answers before it
+    /// handles a request, on its own thread.
+    fn requests(received: &Mutex<Vec<Request>>, count: usize) -> Vec<Request> {
+        for _ in 0..200 {
+            if received.lock().unwrap().len() >= count {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        received.lock().unwrap().clone()
+    }
+
     #[test]
     fn a_second_launch_hands_its_request_to_the_running_instance() {
         let dir = std::env::temp_dir().join(format!("nextide-instance-{}", std::process::id()));
@@ -262,7 +274,7 @@ mod tests {
         let other = dir.join("other.json");
         std::fs::write(&other, serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone(), title: String::new() }).unwrap()).unwrap();
         assert!(send(&other, Some(&request)));
-        assert_eq!(received.lock().unwrap().as_slice(), &[request.clone()]);
+        assert_eq!(requests(&received, 1), std::slice::from_ref(&request));
         // A wrong token is not obeyed.
         std::fs::write(&other, serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: "nope".into(), title: String::new() }).unwrap()).unwrap();
         assert!(!send(&other, Some(&request)));
@@ -286,7 +298,7 @@ mod tests {
         std::fs::write(dir.join(ALL).join("1.json"), serde_json::to_string(&Record { pid: record.pid + 1, port: record.port, token: record.token.clone(), title: String::new() }).unwrap()).unwrap();
         std::fs::write(dir.join(ALL).join("2.json"), serde_json::to_string(&Record { pid: record.pid + 2, port: 1, token: "gone".into(), title: String::new() }).unwrap()).unwrap();
         assert_eq!(quit_others(&dir, Duration::from_millis(300)), 1);
-        assert_eq!(received.lock().unwrap().as_slice(), &[Request { quit: true, ..Default::default() }]);
+        assert_eq!(requests(&received, 1), &[Request { quit: true, ..Default::default() }]);
         assert!(!dir.join(ALL).join("2.json").exists(), "a record left by a NextIDE gone is removed");
         drop(listener);
         assert!(!dir.join(ALL).join(format!("{}.json", std::process::id())).exists());
@@ -311,7 +323,7 @@ mod tests {
         assert!(!dir.join(ALL).join("2.json").exists(), "a NextIDE gone is forgotten");
         assert!(!show(&list[0]), "this window is shown directly, not through its port");
         assert!(show(&list[1]));
-        assert_eq!(received.lock().unwrap().as_slice(), &[Request::default()]);
+        assert_eq!(requests(&received, 1), &[Request::default()]);
         drop(listener);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -403,7 +403,7 @@ impl App {
                             run = Some(Command::RemoveMigration);
                         }
                         if widgets::button(ui, th, Btn::Outlined, Some(icons::DESCRIPTION), "SQL script").on_hover_text(tr("Generate the SQL of every migration and open it in a tab")).clicked() {
-                            let output = efcore::script_path(&window.project.parent().unwrap_or(Path::new(".")).to_path_buf(), &window.context, None, None);
+                            let output = efcore::script_path(window.project.parent().unwrap_or(Path::new(".")), &window.context, None, None);
                             run = Some(Command::Script { from: None, to: None, idempotent: window.idempotent, output });
                         }
                         if widgets::button(ui, th, Btn::Danger, Some(icons::DELETE_SWEEP), "Drop database…").clicked() {

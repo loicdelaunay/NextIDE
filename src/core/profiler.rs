@@ -62,7 +62,7 @@ pub fn install(env: &super::sdk::DotnetEnv, paths: &WorkspacePaths, tool: DiagTo
     if output.ok() && executable(paths, tool).is_some() {
         Ok(output.stdout.lines().find(|l| l.contains("installed") || l.contains("updated")).unwrap_or("").trim().to_string())
     } else {
-        Err(format!("{} could not be installed: {}", tool.package(), output.stdout.lines().chain(output.stderr.lines()).filter(|l| !l.trim().is_empty()).last().unwrap_or("dotnet tool failed")))
+        Err(format!("{} could not be installed: {}", tool.package(), output.stdout.lines().chain(output.stderr.lines()).filter(|l| !l.trim().is_empty()).next_back().unwrap_or("dotnet tool failed")))
     }
 }
 
@@ -288,7 +288,7 @@ pub fn monitor_counters(
                 if let Some(mut err) = child.stderr.take() {
                     let _ = err.read_to_string(&mut message);
                 }
-                let last = message.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string();
+                let last = message.lines().filter(|l| !l.trim().is_empty()).next_back().unwrap_or("").to_string();
                 on_error(format!("dotnet-counters stopped ({status}): {last}"));
             }
             break;
@@ -494,7 +494,7 @@ pub fn record_cpu(env: &super::sdk::DotnetEnv, exe: &Path, pid: u32, seconds: u3
         if interrupted && cfg!(windows) {
             return Err("The recording was stopped: on Windows a recording only keeps its data when it runs for its whole duration.".into());
         }
-        let last = text.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("no output").trim().to_string();
+        let last = text.lines().filter(|l| !l.trim().is_empty()).next_back().unwrap_or("no output").trim().to_string();
         return Err(format!("dotnet-trace failed ({status}): {last}"));
     }
     Err("dotnet-trace knows no CPU sampling profile.".into())
@@ -572,7 +572,7 @@ pub fn heap_snapshot(env: &super::sdk::DotnetEnv, exe: &Path, pid: u32, output: 
     let collect = tool_process(env, exe, vec!["collect".into(), "-p".into(), pid.to_string(), "-o".into(), output.to_string_lossy().to_string()], &dir);
     let result = super::process::capture(&collect)?;
     if !output.is_file() {
-        return Err(format!("dotnet-gcdump failed: {}", result.stdout.lines().chain(result.stderr.lines()).filter(|l| !l.trim().is_empty()).last().unwrap_or("no output")));
+        return Err(format!("dotnet-gcdump failed: {}", result.stdout.lines().chain(result.stderr.lines()).filter(|l| !l.trim().is_empty()).next_back().unwrap_or("no output")));
     }
     heap_report(env, exe, output)
 }

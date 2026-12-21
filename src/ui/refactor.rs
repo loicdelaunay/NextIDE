@@ -457,7 +457,7 @@ impl App {
         self.replace_doc_text(index, &moved.remaining);
         self.write_doc(index);
         self.journal_changes(&trf("Move {0} to {1}.cs", &[&moved.name, &moved.name]), vec![(path, text)], vec![(target.clone(), None, Some(content))]);
-        self.files_changed(&[target.clone()]);
+        self.files_changed(std::slice::from_ref(&target));
         self.toast(trf("{0} moved to {1}.cs.", &[&moved.name, &moved.name]), None);
     }
 

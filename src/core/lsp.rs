@@ -1309,9 +1309,41 @@ pub fn apply_text_edits(buffer: &mut super::buffer::Buffer, edits: &[TextEdit]) 
     }
 }
 
+/// When a server that stopped on its own is started again: a few times, then no more (it would
+/// stop again and again), until some time has passed.
+#[derive(Default)]
+pub struct Restarts {
+    times: Vec<std::time::Instant>,
+}
+
+impl Restarts {
+    pub const MAX: usize = 3;
+    pub const WINDOW: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+    /// Whether the server may be started again at `now`; counts it when it may.
+    pub fn allow(&mut self, now: std::time::Instant) -> bool {
+        self.times.retain(|t| now.saturating_duration_since(*t) < Self::WINDOW);
+        if self.times.len() >= Self::MAX {
+            return false;
+        }
+        self.times.push(now);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_keeps_stopping_is_not_started_forever() {
+        let mut restarts = Restarts::default();
+        let start = std::time::Instant::now();
+        let at = |s: u64| start + std::time::Duration::from_secs(s);
+        assert!(restarts.allow(at(0)) && restarts.allow(at(1)) && restarts.allow(at(2)));
+        assert!(!restarts.allow(at(3)), "three times in five minutes");
+        assert!(restarts.allow(at(302)), "later, it is tried again");
+    }
 
     #[test]
     fn uris_round_trip() {

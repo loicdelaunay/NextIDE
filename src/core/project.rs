@@ -460,7 +460,7 @@ fn extension(path: &Path) -> String {
 }
 
 fn resolve(base: &Path, relative: &str) -> PathBuf {
-    let normalized = relative.replace('\\', std::path::MAIN_SEPARATOR_STR).replace('/', std::path::MAIN_SEPARATOR_STR);
+    let normalized = relative.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR);
     normalize(&base.join(normalized))
 }
 
@@ -510,7 +510,7 @@ pub fn read_project(path: &Path, solution_folder: &str) -> Project {
             .filter(|n| n.parent().map(|p| p.tag_name().name() == "PropertyGroup").unwrap_or(false))
             .filter_map(|n| n.text().map(|t| t.trim().to_string()))
             .filter(|t| !t.is_empty())
-            .last()
+            .next_back()
     };
     let is_true = |value: Option<String>| value.map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false);
 

@@ -39,6 +39,8 @@ pub enum Log {
 
 /// Results of background work, delivered to the UI thread.
 pub enum Msg {
+    /// A background job stopped on an internal error (its text).
+    WorkerPanicked(String),
     Output(Log, String, OutputKind),
     BuildFinished(Result<BuildResult, String>),
     RunFinished(Result<Option<i32>, String>),
@@ -441,6 +443,9 @@ pub struct App {
     restoring: bool,
     /// Language servers of the other languages (clangd, rust-analyzer, gopls, TypeScript).
     pub(super) servers: HashMap<ServerKind, super::servers::LangServer>,
+    /// Servers that stopped on their own, to start again once the events are handled.
+    pub(super) stopped_servers: Vec<ServerKind>,
+    pub(super) server_restarts: HashMap<ServerKind, lsp::Restarts>,
     pub(super) toolchains: HashMap<Toolchain, toolchain::Status>,
     pub(super) toolchains_scanning: bool,
 
@@ -662,6 +667,8 @@ impl App {
             pending: HashMap::new(),
             restoring: false,
             servers: HashMap::new(),
+            stopped_servers: Vec::new(),
+            server_restarts: HashMap::new(),
             toolchains: HashMap::new(),
             toolchains_scanning: false,
             search: SearchPanel::default(),
@@ -777,13 +784,19 @@ impl App {
 
     // ------------------------------------------------------------------ helpers
 
+    /// Runs `work` on a thread of its own. A panic there is reported (it is written to
+    /// logs/crash.log by the panic hook) instead of silently ending the thread.
     pub(super) fn spawn(&self, work: impl FnOnce(&Sender<Msg>, &egui::Context) + Send + 'static) {
+        self.spawn_or(|_| None, work);
+    }
+
+    /// As `spawn`, for work whose end message the interface waits for (a run, a build, the
+    /// tests, an install…): when it panics, `fallback` gives that message, with the error, so
+    /// that the interface is not left waiting ("a run is already in progress" until restart).
+    pub(super) fn spawn_or<M: Into<Option<Msg>>>(&self, fallback: impl FnOnce(String) -> M + Send + 'static, work: impl FnOnce(&Sender<Msg>, &egui::Context) + Send + 'static) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            work(&tx, &ctx);
-            ctx.request_repaint();
-        });
+        std::thread::spawn(move || guarded(&tx, &ctx, fallback, work));
     }
 
     pub(super) fn toast(&mut self, text: impl Into<String>, severity: Option<Severity>) {
@@ -1146,7 +1159,7 @@ impl App {
         self.index_cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.index_cancel.clone();
         self.index_progress = Some((0, 0));
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::IndexDone(Err(e)), move |tx, ctx| {
             let progress_tx = tx.clone();
             let progress_ctx = ctx.clone();
             let result = index.update(&solution.root, &cancel, &move |done, total| {
@@ -1288,7 +1301,7 @@ impl App {
                         doc.synced_version = Some(doc.buffer.version);
                         client.did_save(&path);
                     } else {
-                        client.files_changed(&[path.clone()]);
+                        client.files_changed(std::slice::from_ref(&path));
                     }
                 }
                 self.code_vision_outdated();
@@ -1380,7 +1393,7 @@ impl App {
             self.lsp_status = "Restoring NuGet packages…".into();
             let env = self.env.clone();
             let target = solution.build_target().to_path_buf();
-            self.spawn(move |tx, ctx| {
+            self.spawn_or(|e| Msg::Restored(Err(e)), move |tx, ctx| {
                 let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
                 let result = build::run_build(&env, BuildAction::Restore, &target, "Debug", Default::default(), &CancelToken::new(), move |line, kind| {
                     let _ = line_tx.send(Msg::Output(Log::Tools, line, kind));
@@ -1961,6 +1974,7 @@ impl App {
                     self.lsp = None;
                     self.lsp_state = LspState::Off("The C# language server stopped. Restart it from the SDK panel.".into());
                     self.pending.retain(|(k, _), _| *k != ServerKind::CSharp);
+                    self.stopped_servers.push(ServerKind::CSharp);
                 }
                 LspEvent::WorkspaceDiagnostics { source, files } => {
                     self.workspace_diagnostics.insert((kind, source), files.into_iter().collect());
@@ -2022,6 +2036,7 @@ impl App {
                 }
             }
         }
+        self.restart_stopped_servers();
     }
 
     fn handle_response(&mut self, pending: Pending, value: serde_json::Value) {
@@ -2159,7 +2174,7 @@ impl App {
                 }
             }
             Pending::DocumentHighlight { path, version, at } => self.apply_document_highlights(&path, version, at, &value),
-            Pending::SemanticTokens { path, version } => self.apply_semantic_tokens(&path, version, &value),
+            Pending::SemanticTokens { path, version } => self.apply_semantic_tokens(path, version, value),
             Pending::Command | Pending::Then(_) => {}
         }
     }
@@ -2378,7 +2393,7 @@ impl App {
             (Some(_), Some(project)) if project.is_dotnet() => project.path.clone(),
             _ => solution.build_target().to_path_buf(),
         };
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::BuildFinished(Err(e)), move |tx, ctx| {
             let output = {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
                 move |line: String, kind: OutputKind| {
@@ -2513,7 +2528,7 @@ impl App {
         let launch = config.resolve();
         self.run_log.push((format!("Run configuration: {}", config.name), OutputKind::Info));
         let packaged = crate::core::winapp::packaged_framework(&project, launch.framework.as_deref());
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::RunFinished(Err(e)), move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
             let output = move |line, kind| {
                 let _ = line_tx.send(Msg::Output(Log::Run, line, kind));
@@ -2579,7 +2594,7 @@ impl App {
         let paths = self.paths.clone();
         let channel = channel.to_string();
         let known = self.sdk.channels.as_ref().and_then(|c| c.as_ref().ok()).and_then(|list| list.iter().find(|c| c.version == channel).cloned());
-        self.spawn(move |tx, ctx| {
+        self.spawn_or({ let key = key.clone(); move |e| Msg::InstallDone(key, Err(e)) }, move |tx, ctx| {
             let result = (|| {
                 // Prefer the release metadata (exact version and checksum); if it cannot be
                 // reached, fall back to Microsoft's permanent "latest of the channel" link.
@@ -2631,7 +2646,7 @@ impl App {
         self.lsp = None;
         self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
         let paths = self.paths.clone();
-        self.spawn(move |tx, ctx| {
+        self.spawn_or({ let key = key.clone(); move |e| Msg::InstallDone(key, Err(e)) }, move |tx, ctx| {
             let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
             let result = sdk::install_language_server(&paths, &CancelToken::new(), &move |progress| {
                 let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
@@ -2678,7 +2693,7 @@ impl App {
         }
         self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
         let paths = self.paths.clone();
-        self.spawn(move |tx, ctx| {
+        self.spawn_or({ let key = key.clone(); move |e| Msg::InstallDone(key, Err(e)) }, move |tx, ctx| {
             let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
             let result = crate::core::toolchain::install_grpcurl(&paths, &CancelToken::new(), &move |progress| {
                 let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
@@ -2695,7 +2710,7 @@ impl App {
         }
         self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
         let paths = self.paths.clone();
-        self.spawn(move |tx, ctx| {
+        self.spawn_or({ let key = key.clone(); move |e| Msg::InstallDone(key, Err(e)) }, move |tx, ctx| {
             let (progress_tx, progress_ctx, progress_key) = (tx.clone(), ctx.clone(), key.clone());
             let result = sdk::install_debugger(&paths, &CancelToken::new(), &move |progress| {
                 let _ = progress_tx.send(Msg::InstallProgress(progress_key.clone(), progress));
@@ -2724,7 +2739,7 @@ impl App {
         self.db.set_setting(keys::UPDATE_LAST_CHECK, &now.to_string());
         self.update = UpdateState::Checking;
         let skipped = self.db.setting(keys::UPDATE_SKIP).filter(|v| !v.is_empty());
-        self.spawn(move |tx, _| {
+        self.spawn_or(move |e| Msg::UpdateChecked { result: Err(e), manual }, move |tx, _| {
             let _ = tx.send(Msg::UpdateChecked { result: update::check(skipped.as_deref()), manual });
         });
     }
@@ -2737,7 +2752,7 @@ impl App {
         // Back to an earlier version: the one left is not offered again (a later one is).
         self.db.set_setting(keys::UPDATE_SKIP, &update::skipped_after_switch(update::CURRENT_VERSION, &release.version).unwrap_or_default());
         self.update = UpdateState::Downloading(release.clone(), 0.0);
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::UpdateInstalled(Err(e)), move |tx, ctx| {
             let (progress_tx, progress_ctx) = (tx.clone(), ctx.clone());
             let result = update::install(&release, &executable, &CancelToken::new(), &move |progress| {
                 let _ = progress_tx.send(Msg::UpdateProgress(progress));
@@ -3063,6 +3078,7 @@ impl App {
                 Msg::ExternalToolDone(name, result) => self.on_external_tool_done(name, result),
                 Msg::Remote(apply) => apply(self),
                 Msg::Http(apply) => apply(self),
+                Msg::WorkerPanicked(text) => self.error(trf("An internal error stopped a background task: {0} (details in logs/crash.log)", &[&text])),
                 Msg::DebugReady(result) => match result {
                     Ok((program, launch)) => self.launch_debugger(program, launch),
                     Err(error) => self.error(error),
@@ -3172,5 +3188,44 @@ fn inlay_from_lsp(buffer: &Buffer, hint: lsp::InlayHint) -> super::editor::Inlay
         pad_right: hint.padding_right,
         // `new()` → `new Customer()`: the type of what `new` creates.
         target: (hint.kind == 1).then(|| at.saturating_sub(1)),
+    }
+}
+
+/// Runs a background job; when it panics, tells it and sends the message that ends it.
+fn guarded<M: Into<Option<Msg>>>(tx: &Sender<Msg>, ctx: &egui::Context, fallback: impl FnOnce(String) -> M, work: impl FnOnce(&Sender<Msg>, &egui::Context)) {
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(tx, ctx))) {
+        let text = panic_text(payload.as_ref());
+        let _ = tx.send(Msg::WorkerPanicked(text.clone()));
+        if let Some(message) = fallback(text).into() {
+            let _ = tx.send(message);
+        }
+    }
+    ctx.request_repaint();
+    crate::core::memory::release_soon();
+}
+
+/// The message of a panic.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown error".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_in_a_background_job_ends_it_with_an_error() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        // A run whose worker panics: the interface gets the error and the end of the run.
+        guarded(&tx, &ctx, |e| Msg::RunFinished(Err(e)), |_, _| panic!("index out of bounds"));
+        assert!(matches!(rx.try_recv(), Ok(Msg::WorkerPanicked(text)) if text == "index out of bounds"));
+        assert!(matches!(rx.try_recv(), Ok(Msg::RunFinished(Err(text))) if text == "index out of bounds"));
+        // A job that ends well sends what it sends, nothing else.
+        guarded(&tx, &ctx, |_| None, |tx, _| {
+            let _ = tx.send(Msg::IndexProgress(1, 2));
+        });
+        assert!(matches!(rx.try_recv(), Ok(Msg::IndexProgress(1, 2))));
+        assert!(rx.try_recv().is_err());
     }
 }

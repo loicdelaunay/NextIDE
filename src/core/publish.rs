@@ -55,7 +55,7 @@ impl Profile {
 
     /// The output folder on disk.
     pub fn output_dir(&self, project_dir: &Path) -> PathBuf {
-        let relative = self.output.replace('\\', std::path::MAIN_SEPARATOR_STR).replace('/', std::path::MAIN_SEPARATOR_STR);
+        let relative = self.output.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR);
         let relative = relative.trim_end_matches(std::path::MAIN_SEPARATOR);
         if relative.is_empty() {
             return project_dir.join("bin").join("publish");

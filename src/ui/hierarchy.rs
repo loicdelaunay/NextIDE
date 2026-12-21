@@ -111,7 +111,7 @@ fn search_level(index: &CodeIndex, root: &Path, item: &Item, mode: Mode) -> Vec<
             files.dedup();
             let mut found = Vec::new();
             for path in files {
-                for declaration in hierarchy::csharp_types(&read(&path)).into_iter().filter(|t| t.bases.iter().any(|b| *b == item.name)) {
+                for declaration in hierarchy::csharp_types(&read(&path)).into_iter().filter(|t| t.bases.contains(&item.name)) {
                     found.push(Item { name: declaration.name, detail: declaration.container, kind: declaration.kind, path: Some(path.clone()), line: declaration.line, column: declaration.column, raw: serde_json::Value::Null, calls: 0, sites: Vec::new() });
                 }
             }

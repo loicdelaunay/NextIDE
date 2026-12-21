@@ -82,7 +82,7 @@ pub fn parameters(declaration: &str, language: Language) -> Vec<String> {
                 }
                 Language::JavaScript => part.trim_start_matches("...").split([':', ' ']).next().unwrap_or("").to_string(),
                 // Type first: the last identifier.
-                _ => part.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).last().unwrap_or("").to_string(),
+                _ => part.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).next_back().unwrap_or("").to_string(),
             };
             let name = name.trim_start_matches("...").trim_start_matches('&').to_string();
             // Rust: `mut x: i32`.

@@ -530,7 +530,7 @@ impl App {
         self.sdk.installs.insert(key.clone(), InstallProgress::Downloading { done: 0, total: 0 });
         let paths = self.paths.clone();
         let gpu = self.ai.gpu.clone().flatten();
-        self.spawn(move |tx, ctx| {
+        self.spawn_or({ let key = key.clone(); move |e| Msg::InstallDone(key, Err(e)) }, move |tx, ctx| {
             let report = |progress: InstallProgress| {
                 let _ = tx.send(Msg::InstallProgress(key.clone(), progress));
                 ctx.request_repaint();

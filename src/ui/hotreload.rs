@@ -58,7 +58,7 @@ impl App {
         let (input, keys) = crossbeam_channel::unbounded();
         let alive = Arc::new(AtomicBool::new(true));
         self.debugger.hot_reload = Some(HotReload { input, alive: alive.clone() });
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::RunFinished(Err(e)), move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
             let result = hotreload::run_in_terminal(&spec, &cancel, keys, move |line| {
                 let kind = if line.starts_with("dotnet watch") { if line.contains("error") || line.contains("failed") { OutputKind::Error } else { OutputKind::Info } } else { OutputKind::Standard };

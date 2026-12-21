@@ -247,7 +247,7 @@ impl App {
         }
         if !launch.build {
             // Not built first: the output of the last build is launched.
-            self.spawn(move |tx, _| {
+            self.spawn_or(|e| Msg::DebugReady(Err(e)), move |tx, _| {
                 let target = build::resolve_target_path(&env, &project, &configuration, launch.framework.as_deref()).map(|dll| (dll, launch));
                 let _ = tx.send(Msg::DebugReady(target));
             });
@@ -258,7 +258,7 @@ impl App {
         self.show_tool(Tool::Build);
         let cancel = CancelToken::new();
         self.build_cancel = Some(cancel.clone());
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::BuildFinished(Err(e)), move |tx, ctx| {
             let (line_tx, line_ctx) = (tx.clone(), ctx.clone());
             let result = build::run_build(&env, BuildAction::Build, &project.path, &configuration, Default::default(), &cancel, move |line, kind| {
                 let _ = line_tx.send(Msg::Output(Log::Build, line, kind));
@@ -283,7 +283,7 @@ impl App {
         let env = self.env.clone();
         let configuration = self.configuration.clone();
         let name = project.name.clone();
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::RunFinished(Err(e)), move |tx, ctx| {
             let (line_tx, line_ctx, attach_tx) = (tx.clone(), ctx.clone(), tx.clone());
             let output = move |line, kind| {
                 let _ = line_tx.send(Msg::Output(Log::Run, line, kind));
@@ -336,7 +336,9 @@ impl App {
             self.build_cancel = Some(cancel.clone());
         }
         let (paths, configuration) = (self.paths.clone(), self.configuration.clone());
-        self.spawn(move |tx, ctx| {
+        // A panic while building ends the build (when one was started) and says so.
+        let building = native && launch.build;
+        self.spawn_or(move |e| building.then(|| Msg::BuildFinished(Err(e))), move |tx, ctx| {
             let send = |msg: DebugMsg| {
                 let _ = tx.send(Msg::Debug(msg));
             };

@@ -170,7 +170,7 @@ fn csharp_language_server_end_to_end() {
     let messy_path = root.join("Demo.App/Messy.cs");
     let messy = "class   Messy{void M( ){int x=1;}}";
     write(&messy_path, messy);
-    client.files_changed(&[messy_path.clone()]);
+    client.files_changed(std::slice::from_ref(&messy_path));
     client.sync(&messy_path, messy);
     let edits = parse_text_edits(&response(&client, client.formatting(&messy_path, 4, true, false, false)));
     let mut buffer = Buffer::from_text(messy);

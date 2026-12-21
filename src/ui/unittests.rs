@@ -328,7 +328,7 @@ impl App {
         }
         self.refresh_test_marks();
         let (paths, env) = (self.paths.clone(), self.env.clone());
-        self.spawn(move |tx, ctx| {
+        self.spawn_or(|e| Msg::TestsFinished { cancelled: false, error: Some(e) }, move |tx, ctx| {
             let mut failure = None;
             let mut coverage = crate::core::coverage::CoverageReport::default();
             let mut without_collector: Vec<PathBuf> = Vec::new();

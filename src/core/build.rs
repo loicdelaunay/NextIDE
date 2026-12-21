@@ -369,7 +369,7 @@ pub fn resolve_target_path(env: &DotnetEnv, project: &Project, configuration: &s
         args.push(framework);
     }
     let output = process::capture(&env.dotnet(&args, Some(project.dir()))?)?;
-    let target = output.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
+    let target = output.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).next_back().unwrap_or("").to_string();
     if !output.ok() || target.is_empty() {
         return Err(format!("Could not determine the output of {}.", project.name));
     }

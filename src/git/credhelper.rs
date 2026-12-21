@@ -121,6 +121,11 @@ pub fn windows_vault(url: &str) -> Option<(String, String)> {
         if score == 0 || best.as_ref().map(|b| b.0 >= score).unwrap_or(false) {
             continue;
         }
+        // A credential without a secret has no blob (a null pointer, which no slice may hold).
+        if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+            continue;
+        }
+        // SAFETY: the blob of a credential CredEnumerateW returned, of its stated size.
         let blob = unsafe { std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize) };
         // Git Credential Manager stores UTF-8, git-credential-wincred stores UTF-16
         let looks_utf16 = blob.len() >= 2 && blob.len() % 2 == 0 && blob.iter().skip(1).step_by(2).all(|b| *b == 0);

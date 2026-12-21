@@ -102,6 +102,36 @@ pub fn data_of(result: &Value) -> Vec<u64> {
 /// A span to paint: byte range, class, italic.
 pub type Styled = (Range<usize>, Token, bool);
 
+/// The byte ranges of tokens in the text they were given for, sorted, without overlaps. Each
+/// line is walked once, whatever its number of tokens.
+pub fn place(tokens: &[SemanticToken], rope: &ropey::Rope) -> Vec<Styled> {
+    let mut spans: Vec<Styled> = Vec::with_capacity(tokens.len());
+    // The byte each UTF-16 position of the current line is at (the last one: the line's end).
+    let mut offsets: Vec<usize> = Vec::new();
+    let mut current = None;
+    for token in tokens.iter().filter(|t| t.line < rope.len_lines() && t.length > 0) {
+        if current != Some(token.line) {
+            current = Some(token.line);
+            offsets.clear();
+            let mut byte = rope.line_to_byte(token.line);
+            offsets.push(byte);
+            for c in rope.line(token.line).chars().take_while(|c| !matches!(c, '\n' | '\r')) {
+                byte += c.len_utf8();
+                // Inside a surrogate pair: after the character.
+                offsets.extend(std::iter::repeat_n(byte, c.len_utf16()));
+            }
+        }
+        let at = |unit: usize| offsets[unit.min(offsets.len() - 1)];
+        let range = at(token.start)..at(token.start.saturating_add(token.length));
+        if !range.is_empty() {
+            spans.push((range, token.token, token.italic));
+        }
+    }
+    spans.sort_by_key(|(r, _, _)| r.start);
+    spans.dedup_by(|next, kept| next.0.start < kept.0.end);
+    spans
+}
+
 /// Lays semantic spans (byte ranges, sorted, not overlapping) over the syntax spans: they
 /// win where they are, except over comments and strings (tokens left from an older text).
 pub fn overlay(syntax: &[(Range<usize>, Token)], semantic: &[Styled]) -> Vec<Styled> {
@@ -197,6 +227,23 @@ mod tests {
         // A token over part of a span splits it.
         let out = overlay(&[(0..10, Token::Variable)], &[(3..5, Token::Field, false)]);
         assert_eq!(out, vec![(0..3, Token::Variable, false), (3..5, Token::Field, false), (5..10, Token::Variable, false)]);
+    }
+
+    #[test]
+    fn tokens_are_placed_in_the_text() {
+        // Accents take two bytes, the emoji four (two UTF-16 units).
+        let buffer = crate::core::buffer::Buffer::from_text("var été = 1;\nvar 😀a = été;\nx");
+        let token = |line, start, length| SemanticToken { line, start, length, token: Token::Field, italic: false };
+        let tokens = [token(0, 4, 3), token(1, 4, 2), token(1, 6, 1), token(1, 10, 3), token(1, 10, 1), token(1, 13, 90), token(2, 0, 1), token(2, 5, 1), token(9, 0, 1)];
+        let spans = place(&tokens, &buffer.rope);
+        let texts: Vec<String> = spans.iter().map(|(r, _, _)| buffer.rope.byte_slice(r.clone()).to_string()).collect();
+        assert_eq!(texts, ["été", "😀", "a", "été", ";", "x"], "one per place, what is out of the text left out");
+        // As the buffer converts the positions one by one.
+        for t in &tokens[..4] {
+            let (start, end) = (buffer.from_lsp(t.line, t.start), buffer.from_lsp(t.line, t.start + t.length));
+            let range = buffer.rope.char_to_byte(start)..buffer.rope.char_to_byte(end);
+            assert!(spans.iter().any(|(r, _, _)| *r == range), "{range:?}");
+        }
     }
 
     #[test]
