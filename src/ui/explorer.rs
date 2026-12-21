@@ -91,6 +91,14 @@ impl Default for ExplorerOptions {
     }
 }
 
+/// The key of a folder or file in the tree, the same however its path is written (Windows takes
+/// `/` and `\\`, and any case: a path from a project file or a language server mixes them).
+fn dir_key(path: &Path) -> String {
+    let written: PathBuf = path.components().collect();
+    let written = written.to_string_lossy();
+    format!("dir:{}", if cfg!(windows) { written.to_lowercase() } else { written.to_string() })
+}
+
 /// The key of the solution's folder at the top of the folder view.
 const FOLDER_ROOT: &str = "folder-root";
 
@@ -176,7 +184,7 @@ impl Explorer {
             explorer.expanded.insert(format!("proj:{}", project.path.display()));
         }
         if solution.source == SolutionSource::Folder && solution.projects.is_empty() {
-            explorer.expanded.insert(format!("dir:{}", solution.root.display()));
+            explorer.expanded.insert(dir_key(&solution.root));
         }
         explorer
     }
@@ -223,7 +231,7 @@ impl Explorer {
             self.expanded.insert(FOLDER_ROOT.into());
             let mut dir = path.parent();
             while let Some(current) = dir.filter(|d| d.starts_with(&solution.root) && *d != solution.root) {
-                self.expanded.insert(format!("dir:{}", current.display()));
+                self.expanded.insert(dir_key(current));
                 dir = current.parent();
             }
         } else if let Some(project) = solution.project_for_file(path) {
@@ -233,7 +241,7 @@ impl Explorer {
                 if current == project.dir() {
                     break;
                 }
-                self.expanded.insert(format!("dir:{}", current.display()));
+                self.expanded.insert(dir_key(current));
                 dir = current.parent();
             }
         }
@@ -274,7 +282,7 @@ impl Explorer {
             if Some(entry.path.as_path()) == skip {
                 continue;
             }
-            let key = format!("dir:{}", entry.path.display());
+            let key = dir_key(&entry.path);
             let with_members = !entry.is_dir && self.options.show_members && has_members(&entry.path);
             let expanded = (entry.is_dir || with_members) && self.expanded.contains(&key);
             rows.push(Row {
@@ -367,7 +375,7 @@ impl Explorer {
             if covered {
                 continue;
             }
-            let key = format!("dir:{}", entry.path.display());
+            let key = dir_key(&entry.path);
             let expanded = entry.is_dir && self.expanded.contains(&key);
             rows.push(Row { key, depth: 1, kind: if entry.is_dir { RowKind::Dir } else { RowKind::File }, label: entry.name.clone(), detail: String::new(), path: entry.path.clone(), expandable: entry.is_dir, expanded });
             if expanded {
@@ -744,6 +752,16 @@ pub fn class_template(solution: Option<&Solution>, directory: &Path, name: &str)
 mod tests {
     use super::*;
     use crate::core::db::tests::TempDir;
+
+    #[test]
+    fn a_folder_has_one_key_however_its_path_is_written() {
+        assert_eq!(dir_key(Path::new("/work//Shop/./Services/")), dir_key(Path::new("/work/Shop/Services")));
+        if cfg!(windows) {
+            assert_eq!(dir_key(Path::new(r"c:\work/Shop\Services")), dir_key(Path::new(r"C:\Work\Shop\Services")));
+        } else {
+            assert_ne!(dir_key(Path::new("/work/shop")), dir_key(Path::new("/work/Shop")));
+        }
+    }
 
     #[test]
     fn tree_lists_solution_folders_projects_and_files_without_build_output() {

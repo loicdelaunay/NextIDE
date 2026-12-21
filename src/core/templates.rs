@@ -152,8 +152,10 @@ mod tests {
         assert_eq!(plan.solution.as_deref(), Some(Path::new("/work/projects/Shop.Api/Shop.Api.sln")));
         assert_eq!(plan.project, Path::new("/work/projects/Shop.Api/Shop.Api/Shop.Api.csproj"));
         assert_eq!(plan.commands.len(), 3);
-        assert_eq!(plan.commands[1], ["new", "webapi", "-n", "Shop.Api", "-o", "/work/projects/Shop.Api/Shop.Api", "-f", "net9.0", "--use-controllers"]);
-        assert_eq!(plan.commands[2], ["sln", "/work/projects/Shop.Api/Shop.Api.sln", "add", "/work/projects/Shop.Api/Shop.Api/Shop.Api.csproj"]);
+        // Compared as paths: Windows writes its own separators.
+        let words = |command: &[String]| command.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(words(&plan.commands[1]), ["new", "webapi", "-n", "Shop.Api", "-o", "/work/projects/Shop.Api/Shop.Api", "-f", "net9.0", "--use-controllers"].map(PathBuf::from));
+        assert_eq!(words(&plan.commands[2]), ["sln", "/work/projects/Shop.Api/Shop.Api.sln", "add", "/work/projects/Shop.Api/Shop.Api/Shop.Api.csproj"].map(PathBuf::from));
     }
 
     #[test]

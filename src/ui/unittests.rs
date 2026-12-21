@@ -196,31 +196,34 @@ fn format_duration(seconds: f64) -> String {
 /// location in a stack trace or a failure message. `files`: the source files of the solution,
 /// for paths relative to a project folder.
 pub fn find_location(line: &str, root: Option<&Path>, files: &[PathBuf]) -> Option<(PathBuf, usize)> {
-    static PATTERNS: std::sync::OnceLock<[regex::Regex; 2]> = std::sync::OnceLock::new();
-    let patterns = PATTERNS.get_or_init(|| {
-        [
-            regex::Regex::new(r"in (?P<path>[^\s:][^:]*?\.[A-Za-z]+):line (?P<line>\d+)").expect("valid"),
-            regex::Regex::new(r"(?P<path>(?:[A-Za-z]:)?[\w./\\-]+\.(?:rs|go|ts|tsx|js|jsx|mjs|cjs|cs|fs|vb|cpp|cc|c|h|hpp|py)):(?P<line>\d+)").expect("valid"),
-        ]
-    });
-    for pattern in patterns {
-        if let Some(captures) = pattern.captures(line) {
-            let path = PathBuf::from(captures.name("path")?.as_str().trim_start_matches("file://"));
-            let number: usize = captures.name("line")?.as_str().parse().ok()?;
-            let resolved = if path.is_absolute() { path } else { root.map(|r| r.join(&path)).unwrap_or(path) };
-            if resolved.is_file() {
-                return Some((resolved, number));
-            }
-            // Relative to a project folder below the root.
-            let written = Path::new(captures.name("path")?.as_str().trim_start_matches("./"));
-            if written.is_relative() {
-                if let Some(found) = files.iter().find(|p| p.ends_with(written)) {
-                    return Some((found.clone(), number));
-                }
+    for (written, number) in written_locations(line) {
+        let path = PathBuf::from(written.trim_start_matches("file://"));
+        let resolved = if path.is_absolute() { path } else { root.map(|r| r.join(&path)).unwrap_or(path) };
+        if resolved.is_file() {
+            return Some((resolved, number));
+        }
+        // Relative to a project folder below the root.
+        let written = Path::new(written.trim_start_matches("./"));
+        if written.is_relative() {
+            if let Some(found) = files.iter().find(|p| p.ends_with(written)) {
+                return Some((found.clone(), number));
             }
         }
     }
     None
+}
+
+/// The locations a line writes, as they are written: .NET's "in <path>:line N" (a drive and
+/// spaces allowed), then "<path>:N".
+fn written_locations(line: &str) -> Vec<(&str, usize)> {
+    static PATTERNS: std::sync::OnceLock<[regex::Regex; 2]> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [
+            regex::Regex::new(r"in (?P<path>(?:[A-Za-z]:)?[^\s:][^:]*?\.[A-Za-z]+):line (?P<line>\d+)").expect("valid"),
+            regex::Regex::new(r"(?P<path>(?:[A-Za-z]:)?[\w./\\~@+-]+\.(?:rs|go|ts|tsx|js|jsx|mjs|cjs|cs|fs|vb|cpp|cc|c|h|hpp|py)):(?P<line>\d+)").expect("valid"),
+        ]
+    });
+    patterns.iter().filter_map(|p| p.captures(line)).filter_map(|c| Some((c.name("path")?.as_str(), c.name("line")?.as_str().parse().ok()?))).collect()
 }
 
 impl App {
@@ -1219,6 +1222,9 @@ mod tests {
         // Relative to a project below the root.
         assert_eq!(find_location("--> lib.rs:3:1", Some(Path::new("/nowhere")), std::slice::from_ref(&file)), Some((file.clone(), 3)));
         assert_eq!(find_location("no location here", Some(&dir), &[]), None);
+        // Windows paths: a drive, spaces, a short name.
+        assert_eq!(written_locations(r"   at Calc.Add() in C:\Users\Jane Doe\Calc\Add.cs:line 14"), [(r"C:\Users\Jane Doe\Calc\Add.cs", 14)]);
+        assert_eq!(written_locations(r"panicked at C:\Users\JANEDO~1\calc\src\lib.rs:9:9:"), [(r"C:\Users\JANEDO~1\calc\src\lib.rs", 9)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

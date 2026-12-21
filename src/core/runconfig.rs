@@ -373,8 +373,9 @@ mod tests {
         let args = RunConfig { project: project.clone(), launch_profile: Some("args".into()), ..Default::default() }.resolve();
         assert_eq!(args.arguments, ["--seed", "demo data"]);
         assert_eq!(args.working_directory, dir.join("data"));
-        let own = RunConfig { project, launch_profile: Some("args".into()), arguments: "--fast".into(), working_directory: "/tmp".into(), ..Default::default() }.resolve();
-        assert_eq!((own.arguments, own.working_directory), (vec!["--fast".to_string()], PathBuf::from("/tmp")));
+        let elsewhere = std::env::temp_dir();
+        let own = RunConfig { project, launch_profile: Some("args".into()), arguments: "--fast".into(), working_directory: elsewhere.to_string_lossy().to_string(), ..Default::default() }.resolve();
+        assert_eq!((own.arguments, own.working_directory), (vec!["--fast".to_string()], elsewhere));
         let _ = std::fs::remove_dir_all(&dir);
 
         let mut saved = RunConfigs { configs: vec![http.clone()], selected: "Api: http".into() };

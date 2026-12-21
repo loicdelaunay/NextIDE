@@ -868,11 +868,11 @@ mod tests {
         let env = DotnetEnv::new(WorkspacePaths::new(&dir.0));
         let installation = Installation { root: dir.0.join("workspace/sdks/dotnet"), in_workspace: true };
         let vars = env.environment(Some(&installation));
-        assert_eq!(vars["NUGET_PACKAGES"], dir.0.join("workspace/packages/nuget").to_string_lossy());
-        assert_eq!(vars["NUGET_PLUGINS_CACHE_PATH"], dir.0.join("workspace/packages/plugins-cache").to_string_lossy());
-        assert_eq!(vars["NUGET_SCRATCH"], dir.0.join("workspace/cache/nuget-scratch").to_string_lossy());
-        assert_eq!(vars["DOTNET_CLI_HOME"], dir.0.join("workspace/cache/dotnet-home").to_string_lossy());
-        assert_eq!(vars["DOTNET_ROOT"], installation.root.to_string_lossy());
+        assert_eq!(Path::new(&vars["NUGET_PACKAGES"]), dir.0.join("workspace/packages/nuget"));
+        assert_eq!(Path::new(&vars["NUGET_PLUGINS_CACHE_PATH"]), dir.0.join("workspace/packages/plugins-cache"));
+        assert_eq!(Path::new(&vars["NUGET_SCRATCH"]), dir.0.join("workspace/cache/nuget-scratch"));
+        assert_eq!(Path::new(&vars["DOTNET_CLI_HOME"]), dir.0.join("workspace/cache/dotnet-home"));
+        assert_eq!(Path::new(&vars["DOTNET_ROOT"]), installation.root);
         assert!(vars["PATH"].starts_with(&*installation.root.to_string_lossy()));
         assert_eq!(vars["DOTNET_CLI_TELEMETRY_OPTOUT"], "1");
     }

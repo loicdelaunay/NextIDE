@@ -595,6 +595,8 @@ mod tests {
             let mut options = git2::RepositoryInitOptions::new();
             options.initial_head("main");
             let repo = Repository::init_opts(&dir, &options).unwrap();
+            // Whatever Git's settings on this machine (Windows often turns \n into \r\n).
+            repo.config().unwrap().set_str("core.autocrlf", "false").unwrap();
             let mut config = repo.config().unwrap();
             config.set_str("user.name", "Test").unwrap();
             config.set_str("user.email", "test@example.com").unwrap();

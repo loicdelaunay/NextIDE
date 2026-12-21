@@ -1420,7 +1420,7 @@ mod tests {
         let single = json!({ "uri": "file:///src/Greeter.cs", "range": range });
         assert_eq!(parse_locations(&single)[0].path, Path::new("/src/Greeter.cs"));
         let links = json!([{ "targetUri": "file:///src/A.cs", "targetRange": range, "targetSelectionRange": range }, { "uri": "file:///src/B.cs", "range": range }]);
-        assert_eq!(parse_locations(&links).iter().map(|l| l.path.to_string_lossy().to_string()).collect::<Vec<_>>(), ["/src/A.cs", "/src/B.cs"]);
+        assert_eq!(parse_locations(&links).iter().map(|l| l.path.as_path()).collect::<Vec<_>>(), [Path::new("/src/A.cs"), Path::new("/src/B.cs")]);
         assert!(parse_locations(&Value::Null).is_empty());
 
         let edit = json!({

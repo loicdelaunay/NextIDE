@@ -448,6 +448,7 @@ mod tests {
         let mut cfg = repo.config().unwrap();
         cfg.set_str("user.name", "t").unwrap();
         cfg.set_str("user.email", "t@t").unwrap();
+        cfg.set_str("core.autocrlf", "false").unwrap();
         std::fs::write(dir.join("f.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").unwrap();
         super::super::status::stage_all(&repo).unwrap();
         super::super::ops::commit(&repo, "init", false, None, None).unwrap();
