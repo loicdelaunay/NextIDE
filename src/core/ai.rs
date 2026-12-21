@@ -1141,9 +1141,11 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         let _ = child.wait();
     }
 
+    // The stand-in for the server is a shell script.
+    #[cfg(unix)]
     #[test]
     fn the_local_server_is_started_and_stopped() {
-        if !python() || cfg!(windows) {
+        if !python() {
             return;
         }
         let dir = TempDir::new();
