@@ -60,7 +60,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # One cache per system: C libraries built on a later Ubuntu do not link on an earlier one.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
       - name: Build
         run: cargo build --release --locked
       - name: Check the C library needed
